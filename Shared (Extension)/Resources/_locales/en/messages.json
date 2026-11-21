@@ -1,0 +1,10 @@
+{
+    "extension_name": {
+        "message": "Trace",
+        "description": "The display name for the extension."
+    },
+    "extension_description": {
+        "message": "Save stories from AO3 and FanFiction.net, track which chapter you're on, and see your Library while you browse.",
+        "description": "Description of what the extension does."
+    }
+}

@@ -1,0 +1,4802 @@
+const USES_BROWSER_PROMISE_API = typeof browser !== "undefined";
+const ext = USES_BROWSER_PROMISE_API ? browser : chrome;
+const STATUS_KEY = "traceAuthState";
+const PREF_AUTO_TRACK_KEY = "prefAutoTrackEnabled";
+const PREF_LIBRARY_INLAY_KEY = "prefLibraryInlayEnabled";
+const PREF_AO3_SAVED_FILTERS_KEY = "prefAo3SavedFiltersEnabled";
+const PREF_METADATA_IMPROVE_KEY = "prefMetadataImproveEnabled";
+const PREF_KEEP_A_COPY_KEY = "prefKeepACopyEnabled";
+const KEEP_A_COPY_AVAILABLE =
+  globalThis.TRACE_KEEP_A_COPY === true && Boolean(ext?.downloads);
+const TRACE_USER_PRO_KEY = "traceUserPro";
+const TRACE_FIRST_SAVE_SEEN_KEY = "traceFirstSaveSeen";
+const TRACE_LIBRARY_COUNT_KEY = "traceLibraryCount";
+const DEFAULT_TRACE_WEB_ORIGIN = "https://tracefiction.com";
+const TRACE_WEB_ORIGIN = configuredTraceWebOrigin();
+const TRACE_SESSION_MODE = globalThis.TRACE_SESSION_MODE;
+const KERNEL_SESSION_ACTIVE = TRACE_SESSION_MODE === "kernel";
+const SESSION_DISABLED = TRACE_SESSION_MODE === "disabled";
+const TRACE_HOME_URL = `${TRACE_WEB_ORIGIN}/`;
+const TRACE_UPGRADE_URL = `${TRACE_HOME_URL}?upgrade=1&source=extension_cap`;
+const TRACE_IOS_SETUP_URL = `${DEFAULT_TRACE_WEB_ORIGIN}/apps#safari-ios-setup`;
+const TRACE_IOS_APP_CONNECT_URL = "traceauth://open?destination=extension-connect";
+const TRACE_IOS_APP_LIBRARY_URL = "traceauth://open?destination=library";
+const TRACE_IOS_APP_UNLIMITED_URL = "traceauth://open?destination=unlimited";
+const FREE_LIMIT_HEADS_UP_KEY = "traceFreeLimitHeadsUpV1";
+const FREE_LIMIT_HEADS_UP_SHARE = 0.8;
+const FREE_LIMIT_HEADS_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
+const STORY_CONFIRMATION_PATIENCE_MS = 20000;
+const AO3_WORKS_URL = "https://archiveofourown.org/works";
+const FFN_HOME_URL = "https://www.fanfiction.net/";
+const IOS_SIGN_IN_GUIDANCE =
+  "In Safari, enable Trace in Extensions, allow it on tracefiction.com, AO3, and FFN, then sign in on tracefiction.com. Return to a supported story page to use Add to Trace or import.";
+const IOS_PERMISSION_GUIDANCE =
+  "If Safari still blocks Trace, enable the extension and allow it on tracefiction.com, AO3, and FFN. Then refresh the supported story page and use Add to Trace or import.";
+
+function configuredTraceWebOrigin() {
+  const configured =
+    typeof globalThis !== "undefined" &&
+    typeof globalThis.TRACE_EXTENSION_WEB_ORIGIN === "string"
+      ? globalThis.TRACE_EXTENSION_WEB_ORIGIN.trim()
+      : "";
+  try {
+    const URLCtor =
+      typeof URL !== "undefined"
+        ? URL
+        : typeof window !== "undefined"
+          ? window.URL
+          : null;
+    if (!URLCtor) return DEFAULT_TRACE_WEB_ORIGIN;
+    return new URLCtor(configured || DEFAULT_TRACE_WEB_ORIGIN).origin;
+  } catch {
+    return DEFAULT_TRACE_WEB_ORIGIN;
+  }
+}
+
+const isLikelyIosExtensionUi = (() => {
+  try {
+    return /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+  } catch {
+    return false;
+  }
+})();
+
+if (isLikelyIosExtensionUi) {
+  document.body.dataset.tracePlatform = "ios";
+  document.documentElement.dataset.tracePlatform = "ios";
+}
+
+function isSafariExtensionUi() {
+  try {
+    if (typeof location !== "undefined" && location.protocol === "safari-web-extension:") return true;
+    const ua = navigator.userAgent || "";
+    return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
+  } catch {
+    return false;
+  }
+}
+
+let upgradeOpensTraceApp = (() => {
+  if (isLikelyIosExtensionUi) return true;
+  try {
+    return /Macintosh/i.test(navigator.userAgent || "") && (navigator.maxTouchPoints || 0) > 1;
+  } catch {
+    return false;
+  }
+})();
+const upgradePlatformReady = (async () => {
+  if (upgradeOpensTraceApp) return;
+  let os = null;
+  if (typeof ext?.runtime?.getPlatformInfo === "function") {
+    try {
+      const info = await extensionPromiseCall(ext.runtime, "getPlatformInfo");
+      os = typeof info?.os === "string" ? info.os : null;
+    } catch {
+      os = null;
+    }
+  }
+  if (os === "ios" || (os === null && isSafariExtensionUi())) upgradeOpensTraceApp = true;
+})();
+
+function openUnlimited(webUrl = TRACE_UPGRADE_URL) {
+  return upgradePlatformReady.then(() =>
+    openTraceApp(upgradeOpensTraceApp ? TRACE_IOS_APP_UNLIMITED_URL : webUrl));
+}
+
+function upgradeDestinationUrl() {
+  return upgradeOpensTraceApp ? TRACE_IOS_APP_UNLIMITED_URL : TRACE_UPGRADE_URL;
+}
+
+function accountLibraryLimit(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function libraryFullLead(limit) {
+  const size = accountLibraryLimit(limit);
+  return `${size === null ? "Nothing you’ve saved is removed." : `Free holds ${size} stories, and nothing you’ve saved is removed.`} To add more, remove a story or get Trace Unlimited.`;
+}
+
+function freePlanLine({ pro, libraryCount, limit, headsUpShownAt = null, now = Date.now() }) {
+  if (pro !== false || !Number.isSafeInteger(libraryCount) || libraryCount < 0) return null;
+  if (!Number.isSafeInteger(limit) || limit <= 0) return null;
+  const nearLimit = libraryCount >= Math.ceil(limit * FREE_LIMIT_HEADS_UP_SHARE) && libraryCount < limit;
+  const headsUp = nearLimit &&
+    (headsUpShownAt == null || (now >= headsUpShownAt && now - headsUpShownAt < FREE_LIMIT_HEADS_UP_WINDOW_MS));
+  return {
+    text: headsUp
+      ? `You’ve saved ${libraryCount} of ${limit} stories. Trace Unlimited has no story limit.`
+      : `${libraryCount} of ${limit} stories kept`,
+    headsUp,
+    nearLimit,
+  };
+}
+
+let freeLimitHeadsUpShownAt;
+const freePlanSlots = { sheet: false, reader: false };
+
+function currentFreePlanLine(model) {
+  if (freeLimitHeadsUpShownAt === undefined) return null;
+  const line = freePlanLine({
+    pro: model.pro,
+    libraryCount: model.libraryCount,
+    limit: model.libraryLimit,
+    headsUpShownAt: freeLimitHeadsUpShownAt,
+  });
+  if (!line) return null;
+  if (line.headsUp && freeLimitHeadsUpShownAt === null) {
+    freeLimitHeadsUpShownAt = Date.now();
+    void extensionPromiseCall(ext.storage?.local, "set",
+      [{ [FREE_LIMIT_HEADS_UP_KEY]: { shownAt: freeLimitHeadsUpShownAt } }]).catch(() => {});
+  } else if (!line.nearLimit && freeLimitHeadsUpShownAt !== null && model.libraryCount < model.libraryLimit) {
+    freeLimitHeadsUpShownAt = null;
+    void extensionPromiseCall(ext.storage?.local, "set", [{ [FREE_LIMIT_HEADS_UP_KEY]: null }]).catch(() => {});
+  }
+  return line;
+}
+
+function renderFreePlanLines() {
+  const visible = freePlanSlots.sheet || freePlanSlots.reader;
+  const line = visible ? currentFreePlanLine(popupModel) : null;
+  for (const [id, slot] of [["popup-plan", "sheet"], ["popup-earned-plan", "reader"]]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const shown = Boolean(line && freePlanSlots[slot]);
+    el.hidden = !shown;
+    el.textContent = shown ? line.text : "";
+    if (shown) el.dataset.headsUp = String(line.headsUp);
+    else delete el.dataset.headsUp;
+  }
+}
+
+void (async () => {
+  try {
+    const stored = await extensionPromiseCall(ext.storage?.local, "get", [[FREE_LIMIT_HEADS_UP_KEY]]);
+    const shownAt = stored?.[FREE_LIMIT_HEADS_UP_KEY]?.shownAt;
+    freeLimitHeadsUpShownAt = Number.isSafeInteger(shownAt) ? shownAt : null;
+  } catch {
+    freeLimitHeadsUpShownAt = null;
+  }
+  renderFreePlanLines();
+})();
+
+const EARNED_PERMISSION_ONBOARDING =
+  globalThis.TRACE_IOS_EARNED_PERMISSION_ONBOARDING &&
+  typeof globalThis.TRACE_IOS_EARNED_PERMISSION_ONBOARDING === "object"
+    ? globalThis.TRACE_IOS_EARNED_PERMISSION_ONBOARDING
+    : null;
+const EARNED_PERMISSION_STATE_KEY = "traceEarnedPermissionOnboardingV1";
+const SETUP_STEPS_KEY = "traceSetupStepsV1";
+const OLD_SETUP_STEPS_KEY = "traceEarnedPermissionFunnelV1";
+const ARCHIVE_READINESS_KEY = "traceArchiveReadiness";
+const MAX_SETUP_STEPS = 32;
+let earnedPreparedContext = null;
+let earnedAwaitingStory = null;
+let earnedCurrentPage = null;
+let earnedSetupFinishedOnStory = false;
+let kernelPopupInitialized = false;
+let nativeImportContinuation = null;
+let openTabsBusy = false;
+let nativeImportGeneration = 0;
+let readerImportOffered = null;
+let popupStorySavePending = false;
+
+const fallbackStatus = {
+  state: "signed_out",
+  message: isLikelyIosExtensionUi
+    ? IOS_SIGN_IN_GUIDANCE
+    : "Open Trace in this browser and sign in. Then return to an AO3 or FFN story page to save your first story.",
+  helpUrl: isLikelyIosExtensionUi
+    ? TRACE_IOS_SETUP_URL
+    : TRACE_HOME_URL,
+};
+
+const popupModel = {
+  authState: fallbackStatus,
+  firstSaveSeen: false,
+  libraryCount: null,
+  libraryLimit: null,
+  pro: null,
+  activeTab: { kind: "unknown" },
+  capacity: null,
+  nativeImport: false,
+};
+
+function usefulActionUrl(rawUrl) {
+  try {
+    const URLCtor = typeof URL !== "undefined" ? URL : window.URL;
+    const url = new URLCtor(rawUrl || TRACE_HOME_URL, TRACE_HOME_URL);
+    if (url.pathname === "/apps" && url.hash === "#safari-ios-setup") {
+      return url.href;
+    }
+    if (url.pathname === "/apps" || url.pathname === "/apps/") {
+      url.pathname = "/";
+      url.search = "";
+      url.hash = "";
+    }
+    return url.href;
+  } catch {
+    return TRACE_HOME_URL;
+  }
+}
+
+function mergePopupModel(patch) {
+  if (!patch || typeof patch !== "object") return;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) popupModel[key] = value;
+  }
+}
+
+function recoveryHeading(state) {
+  switch (state) {
+    case "unknown":
+      return "Checking Trace…";
+    case "upgrade_required":
+      return "Your Library is full";
+    case "reconnect_required":
+      return "Sign in again";
+    case "error":
+      return "Check Trace connection";
+    case "signed_out":
+      return "Connect Trace";
+    default:
+      return "Connect Trace";
+  }
+}
+
+function recoveryCtaLabel(state) {
+  if (
+    isLikelyIosExtensionUi &&
+    (state === "signed_out" ||
+      state === "reconnect_required" ||
+      state === "error")
+  ) {
+    return "Safari setup help";
+  }
+  switch (state) {
+    case "unknown":
+      return "Open Trace";
+    case "upgrade_required":
+      return "See Trace Unlimited";
+    case "reconnect_required":
+      return "Open Trace to reconnect";
+    case "error":
+      return "Open Trace for help";
+    case "signed_out":
+      return isLikelyIosExtensionUi ? "Safari setup help" : "Open Trace to sign in";
+    default:
+      return "Open Trace";
+  }
+}
+
+function recoveryLead(auth, message) {
+  if (!isLikelyIosExtensionUi) return message || fallbackStatus.message;
+  if (auth === "signed_out") return IOS_SIGN_IN_GUIDANCE;
+  if (auth === "reconnect_required" || auth === "error") {
+    return message
+      ? `${message} ${IOS_PERMISSION_GUIDANCE}`
+      : IOS_PERMISSION_GUIDANCE;
+  }
+  return message || fallbackStatus.message;
+}
+
+function recoveryCtaUrl(auth, helpUrl) {
+  if (auth === "upgrade_required" && upgradeOpensTraceApp) return TRACE_IOS_APP_UNLIMITED_URL;
+  if (
+    isLikelyIosExtensionUi &&
+    (auth === "signed_out" ||
+      auth === "reconnect_required" ||
+      auth === "error")
+  ) {
+    return TRACE_IOS_SETUP_URL;
+  }
+  return helpUrl || fallbackStatus.helpUrl;
+}
+
+function activeTabSiteName(activeTab) {
+  if (!activeTab || activeTab.site === "ao3") return "AO3";
+  if (activeTab.site === "ffn") return "FFN";
+  return "AO3/FFN";
+}
+
+function hasFirstSaveSignal(model) {
+  const authState = model.authState || {};
+  return Boolean(
+    model.firstSaveSeen === true ||
+      authState.firstSaveSeen === true ||
+      authState.lastQuickAddAt ||
+      authState.lastTrackSuccessAt ||
+      authState.lastReaderStatusAt ||
+      (typeof model.libraryCount === "number" && model.libraryCount > 0),
+  );
+}
+
+function connectedImportLabel(activeTab) {
+  if (!activeTab) return "Import from this page";
+  if (activeTab.kind === "supported_story") return "Import this story";
+  if (activeTab.kind === "supported_archive") return "Import this page";
+  return "Import from this page";
+}
+
+function firstRunStoryLead(site) {
+  const base = `Use Add to Trace on this ${site} page, or import it into Trace.`;
+  return isLikelyIosExtensionUi
+    ? `${base} If Add to Trace is missing in Safari, allow Trace for this site and refresh.`
+    : base;
+}
+
+function firstRunArchiveLead(site) {
+  const base = `Import this ${site} page, then save one story in Trace.`;
+  return isLikelyIosExtensionUi
+    ? `${base} If Safari prompts, allow Trace for this site.`
+    : base;
+}
+
+function firstRunOpenArchiveLead() {
+  return isLikelyIosExtensionUi
+    ? "In Safari, allow Trace on AO3 and FFN, then open a supported story page and use Add to Trace or import from this popup."
+    : "Open a supported story page, then use Add to Trace or import from this popup.";
+}
+
+function buildPopupUi(model) {
+  const authState = model.authState || fallbackStatus;
+  const auth = authState.state || fallbackStatus.state;
+  const activeTab = model.activeTab || { kind: "unknown" };
+
+  if (auth === "connected" && model.capacity?.blocked === true) {
+    return {
+      visualState: "upgrade_required",
+      statusState: "connected",
+      eyebrow: "",
+      heading: "Your Library is full",
+      glyph: "tray",
+      lead: libraryFullLead(model.libraryLimit),
+      leadHidden: false,
+      ctaHidden: false,
+      ctaLabel: "See Trace Unlimited",
+      ctaUrl: upgradeDestinationUrl(),
+      ctaUnlimited: true,
+      ctaEmphasis: "primary",
+      archiveLinksHidden: true,
+      importHidden: true,
+      importDisabled: true,
+      importLabel: "Import from this page",
+      importTitle: `Your Library is full. ${libraryFullLead(model.libraryLimit)}`,
+    };
+  }
+
+  if (auth !== "connected") {
+    return {
+      visualState: auth,
+      statusState: auth,
+      eyebrow: "",
+      heading: recoveryHeading(auth),
+      glyph: auth === "unknown" ? "" : auth === "upgrade_required" ? "tray" : "person",
+      lead: auth === "upgrade_required"
+        ? libraryFullLead(model.libraryLimit)
+        : recoveryLead(auth, authState.message),
+      leadHidden: false,
+      ctaHidden: false,
+      ctaLabel: recoveryCtaLabel(auth),
+      ctaUrl: recoveryCtaUrl(auth, authState.helpUrl),
+      ctaUnlimited: auth === "upgrade_required",
+      ctaEmphasis: "primary",
+      archiveLinksHidden: true,
+      importHidden: true,
+      importDisabled: true,
+      importLabel: "Import from this page",
+      importTitle: "Sign in to Trace before importing from AO3 or FFN.",
+    };
+  }
+
+  const firstSaveSeen = hasFirstSaveSignal(model);
+  if (!firstSaveSeen) {
+    if (activeTab.kind === "supported_story") {
+      const site = activeTabSiteName(activeTab);
+      return {
+        visualState: "connected_first_run",
+        statusState: "connected",
+        eyebrow: "",
+        heading: "Save this story",
+        lead: firstRunStoryLead(site),
+        leadHidden: false,
+        ctaHidden: false,
+        ctaLabel: "Open Library",
+        ctaUrl: TRACE_HOME_URL,
+        ctaEmphasis: "secondary",
+        archiveLinksHidden: true,
+        importHidden: false,
+        importDisabled: false,
+        importLabel: "Import this story",
+        importTitle: "Open Trace import for this story page.",
+      };
+    }
+    if (activeTab.kind === "supported_archive") {
+      const site = activeTabSiteName(activeTab);
+      return {
+        visualState: "connected_first_run",
+        statusState: "connected",
+        eyebrow: "",
+        heading: "Import this page",
+        lead: firstRunArchiveLead(site),
+        leadHidden: false,
+        ctaHidden: false,
+        ctaLabel: "Open Library",
+        ctaUrl: TRACE_HOME_URL,
+        ctaEmphasis: "secondary",
+        archiveLinksHidden: true,
+        importHidden: false,
+        importDisabled: false,
+        importLabel: "Import this page",
+        importTitle: "Open Trace import for this supported archive page.",
+      };
+    }
+    if (activeTab.kind === "blocked_archive") {
+      return {
+        visualState: "connected_first_run",
+        statusState: "connected",
+        eyebrow: "",
+        heading: "Open a story page",
+        lead: "Trace saves from supported AO3/FFN story and listing pages, not sign-in pages.",
+        leadHidden: false,
+        ctaHidden: true,
+        ctaLabel: "Open Library",
+        ctaUrl: TRACE_HOME_URL,
+        ctaEmphasis: "secondary",
+        archiveLinksHidden: false,
+        importHidden: true,
+        importDisabled: true,
+        importLabel: "Import from this page",
+        importTitle: "Open a supported AO3 or FFN story page before importing.",
+      };
+    }
+    return {
+      visualState: "connected_first_run",
+      statusState: "connected",
+      eyebrow: "",
+      heading: "Open AO3 or FFN",
+      lead: firstRunOpenArchiveLead(),
+      leadHidden: false,
+      ctaHidden: true,
+      ctaLabel: "Open Library",
+      ctaUrl: TRACE_HOME_URL,
+      ctaEmphasis: "secondary",
+      archiveLinksHidden: false,
+      importHidden: true,
+      importDisabled: true,
+      importLabel: "Import from this page",
+      importTitle: "Open a supported AO3 or FFN story page before importing.",
+    };
+  }
+
+  const canImport =
+    activeTab.kind === "supported_story" ||
+    activeTab.kind === "supported_archive" ||
+    activeTab.kind === "unknown";
+
+  return {
+    visualState: "connected_saved",
+    statusState: "connected",
+    eyebrow: "",
+    heading: "Trace is on",
+    lead: "",
+    leadHidden: true,
+    ctaHidden: false,
+    ctaLabel: "Open Library",
+    ctaUrl: TRACE_HOME_URL,
+    ctaEmphasis: "secondary",
+    archiveLinksHidden: true,
+    importHidden: !canImport,
+    importDisabled: false,
+    importLabel: connectedImportLabel(activeTab),
+    importTitle: canImport
+      ? "Open Trace import for this page."
+      : "Open a supported AO3 or FFN page before importing.",
+  };
+}
+
+function importUiFor(model) {
+  const ui = buildPopupUi(model);
+  if (readerImportOffered === null) return ui;
+  return {
+    ...ui,
+    importHidden: ui.importHidden || readerImportOffered !== true,
+    importLabel: "Import from this page",
+  };
+}
+
+function renderStatus(patch) {
+  setImportRecoveryHelp();
+  mergePopupModel(patch);
+  const ui = buildPopupUi(popupModel);
+  const importUi = importUiFor(popupModel);
+  const statusEl = document.getElementById("popup-status");
+  const leadEl = document.getElementById("popup-lead");
+  const ctaEl = document.getElementById("popup-cta");
+  const importEl = document.getElementById("popup-import");
+  const archiveLinksEl = document.getElementById("popup-archive-links");
+  const settingsEl = document.getElementById("popup-pro-settings");
+  const preferencesEl = document.getElementById("popup-preferences");
+  const eyebrowEl = document.querySelector(".popup-eyebrow");
+  document.body.dataset.tracePopupState = ui.visualState;
+
+  if (statusEl) {
+    statusEl.dataset.state = ui.statusState;
+    statusEl.textContent = ui.heading;
+  }
+  setStatusGlyph(ui.glyph || "", ui.glyphTone || "");
+
+  if (eyebrowEl) {
+    eyebrowEl.hidden = !ui.eyebrow;
+    eyebrowEl.textContent = ui.eyebrow || "";
+  }
+
+  if (leadEl) {
+    leadEl.hidden = ui.leadHidden;
+    leadEl.textContent = ui.leadHidden ? "" : ui.lead;
+  }
+
+  if (ctaEl) {
+    ctaEl.hidden = ui.ctaHidden;
+    ctaEl.dataset.externalUrl = usefulActionUrl(ui.ctaUrl);
+    if (ui.ctaUnlimited) ctaEl.dataset.unlimited = "1";
+    else delete ctaEl.dataset.unlimited;
+    delete ctaEl.dataset.sessionAction;
+    ctaEl.textContent = ui.ctaLabel;
+    ctaEl.dataset.emphasis = ui.ctaEmphasis;
+  }
+
+  if (archiveLinksEl) {
+    archiveLinksEl.hidden = ui.archiveLinksHidden;
+  }
+
+  if (importEl) {
+    importEl.hidden = importUi.importHidden;
+    importEl.disabled = importUi.importDisabled;
+    importEl.textContent = importUi.importLabel;
+    importEl.title = importUi.importTitle || "";
+  }
+
+  if (settingsEl && ui.statusState !== "connected") {
+    settingsEl.classList.add("hidden");
+  }
+  freePlanSlots.sheet = ui.visualState === "connected_saved";
+  renderFreePlanLines();
+  if (preferencesEl) preferencesEl.hidden = ui.statusState !== "connected";
+  renderNativeImportContinuation(popupModel.authState);
+}
+
+function updatePreferenceSummary() {
+  const countEl = document.getElementById("popup-preferences-count");
+  if (!countEl) return;
+  const inputs = Array.from(
+    document.querySelectorAll("#popup-preferences input[type='checkbox']"),
+  ).filter((input) => !input.closest(".popup-switch-row")?.hidden);
+  const enabled = inputs.filter((input) => input.checked).length;
+  countEl.textContent = `${enabled} of ${inputs.length} on`;
+}
+
+function applyLocalUi(ao3SavedFilters) {
+  const ao3SavedFiltersEl = document.getElementById("pref-ao3-saved-filters");
+  if (!ao3SavedFiltersEl) return;
+  ao3SavedFiltersEl.checked = ao3SavedFilters !== false;
+  updatePreferenceSummary();
+}
+
+function applyProUi(pro, autoTrack, libraryInlay, metadataImprove) {
+  const section = document.getElementById("popup-pro-settings");
+  const autoEl = document.getElementById("pref-auto-track");
+  const inlayEl = document.getElementById("pref-library-inlay");
+  const metadataEl = document.getElementById("pref-metadata-improve");
+  if (!section || !autoEl || !inlayEl || !metadataEl) return;
+  if ((popupModel.authState || {}).state === "connected") {
+    section.classList.remove("hidden");
+  } else {
+    section.classList.add("hidden");
+  }
+  autoEl.checked = Boolean(autoTrack);
+  inlayEl.checked = Boolean(libraryInlay);
+  metadataEl.checked = metadataImprove !== false;
+  updatePreferenceSummary();
+  renderKeepACopy();
+}
+
+const KEEP_A_COPY_OFF_LINE = "Keep AO3’s EPUB of your Library stories, in Downloads › Trace";
+
+function keepACopyTime(at) {
+  return new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+function keepACopyWhen(at) {
+  const day = (date) => date.toDateString();
+  const then = new Date(at);
+  const today = new Date();
+  if (day(then) === day(today)) return keepACopyTime(at);
+  today.setDate(today.getDate() - 1);
+  if (day(then) === day(today)) return `yesterday, ${keepACopyTime(at)}`;
+  return `${then.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${keepACopyTime(at)}`;
+}
+
+function keepACopyLine(view) {
+  const kept = Math.max(0, Number(view.kept) || 0);
+  const withCopy = Math.min(kept, Math.max(0, Number(view.withCopy) || 0));
+  const count = `${withCopy.toLocaleString("en-US")} of ${kept.toLocaleString("en-US")}`;
+  if (view.stopped?.code === "save_failed") return "Paused: several files could not be saved. Trace tries again later.";
+  if (view.stopped?.code === "unreadable") return "AO3 couldn’t make the file";
+  if (view.stopped?.code === "format_off") return "AO3 isn’t offering EPUB downloads right now";
+  if (view.stopped?.unavailable) return `Waiting for AO3 · ${count}`;
+  if (view.stopped) return `Paused by AO3 until ${keepACopyTime(view.stopped.until)}`;
+  if (kept === 0) return KEEP_A_COPY_OFF_LINE;
+  if (view.htmlInstead === true) return `Saving HTML copies while AO3 isn’t offering EPUB · ${count}`;
+  const last = Number(view.lastCopyAt) > 0 ? ` · last copy ${keepACopyWhen(view.lastCopyAt)}` : "";
+  return `${count} ${kept === 1 ? "story" : "stories"}${last}`;
+}
+
+function renderKeepACopy() {
+  const row = document.getElementById("popup-keep-a-copy-row");
+  const input = document.getElementById("pref-keep-a-copy");
+  const detail = document.getElementById("popup-keep-a-copy-detail");
+  if (!row || !input || !detail) return;
+  row.hidden = !KEEP_A_COPY_AVAILABLE;
+  if (!KEEP_A_COPY_AVAILABLE) return;
+  ext.storage.local.get([PREF_KEEP_A_COPY_KEY], (r) => {
+    if (ext.runtime.lastError) return;
+    input.checked = r?.[PREF_KEEP_A_COPY_KEY] === true;
+    updatePreferenceSummary();
+    if (!input.checked) {
+      detail.textContent = KEEP_A_COPY_OFF_LINE;
+      return;
+    }
+    ext.runtime.sendMessage({ type: "KEEP_A_COPY_VIEW" }, (view) => {
+      if (ext.runtime.lastError || !view || typeof view !== "object") return;
+      detail.textContent = keepACopyLine(view);
+    });
+  });
+}
+
+function fetchPopupState() {
+  ext.runtime.sendMessage({ type: "TRACE_POPUP_GET_STATE" }, (s) => {
+    if (ext.runtime.lastError || !s) return;
+    renderStatus({
+      authState: s.authState || undefined,
+      firstSaveSeen: s.firstSaveSeen === true,
+      libraryCount:
+        typeof s.libraryCount === "number" ? s.libraryCount : undefined,
+      libraryLimit: accountLibraryLimit(s.libraryLimit),
+      pro: typeof s.pro === "boolean" ? s.pro : undefined,
+      activeTab: s.activeTab || undefined,
+      capacity: s.capacity ?? null,
+    });
+    applyLocalUi(s.ao3SavedFiltersEnabled);
+    applyProUi(
+      s.pro,
+      s.autoTrackEnabled,
+      s.libraryInlayEnabled,
+      s.metadataImproveEnabled,
+    );
+  });
+}
+
+function applyProUiFromStorage() {
+  ext.storage.local.get(
+    [
+      TRACE_USER_PRO_KEY,
+      PREF_AUTO_TRACK_KEY,
+      PREF_LIBRARY_INLAY_KEY,
+      PREF_AO3_SAVED_FILTERS_KEY,
+      PREF_METADATA_IMPROVE_KEY,
+    ],
+    (r) => {
+      if (ext.runtime.lastError) return;
+      const pro = r[TRACE_USER_PRO_KEY] === true;
+      applyLocalUi(r[PREF_AO3_SAVED_FILTERS_KEY] !== false);
+      applyProUi(
+        pro,
+        r[PREF_AUTO_TRACK_KEY] !== false,
+        r[PREF_LIBRARY_INLAY_KEY] !== false,
+        r[PREF_METADATA_IMPROVE_KEY] !== false,
+      );
+    },
+  );
+}
+
+function readAndRender() {
+  ext.storage.local.get(
+    [STATUS_KEY, TRACE_FIRST_SAVE_SEEN_KEY, TRACE_LIBRARY_COUNT_KEY],
+    (result) => {
+      renderStatus({
+        authState: result?.[STATUS_KEY] || fallbackStatus,
+        firstSaveSeen: result?.[TRACE_FIRST_SAVE_SEEN_KEY] === true,
+        libraryCount:
+          typeof result?.[TRACE_LIBRARY_COUNT_KEY] === "number"
+            ? result[TRACE_LIBRARY_COUNT_KEY]
+            : null,
+      });
+    },
+  );
+}
+
+function resetImportButtonAfterFailure(button, error) {
+  renderStatus();
+  button.title =
+    error ||
+    "Open an AO3 or FanFiction.net tab and refresh it after updating the extension.";
+}
+
+function currentImportLabel() {
+  return importUiFor(popupModel).importLabel || "Import from this page";
+}
+
+function currentImportTitle() {
+  return importUiFor(popupModel).importTitle || "";
+}
+
+function isImportCurrentlyAvailable() {
+  const ui = importUiFor(popupModel);
+  return !ui.importHidden && !ui.importDisabled;
+}
+
+function restoreImportButton(button) {
+  setImportRecoveryHelp();
+  const ui = importUiFor(popupModel);
+  button.hidden = ui.importHidden;
+  button.disabled = ui.importDisabled;
+  button.textContent = ui.importLabel;
+  button.title = ui.importTitle || "";
+}
+
+function classifyStoryUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    const host = url.hostname.toLowerCase();
+    const ao3Host =
+      host === "archiveofourown.org" ||
+      host.endsWith(".archiveofourown.org") ||
+      host === "archiveofourown.gay" ||
+      host.endsWith(".archiveofourown.gay") ||
+      host === "archive.transformativeworks.org";
+    const ao3Path = url.pathname.replace(/^\/collections\/[A-Za-z0-9_]{1,255}(?=\/works\/)/, "");
+    if (ao3Host && /^\/works\/[1-9][0-9]*(?:\/chapters\/[1-9][0-9]*)?\/?$/.test(ao3Path)) {
+      return { ok: true, site: "AO3" };
+    }
+    const ffnHost = host === "www.fanfiction.net" || host === "m.fanfiction.net";
+    if (ffnHost && /^\/s\/[1-9][0-9]*(?:\/[1-9][0-9]*)?(?:\/[^/]+)?\/?$/.test(url.pathname)) {
+      return { ok: true, site: "FanFiction.net" };
+    }
+  } catch {
+  }
+  return { ok: false, site: null };
+}
+
+function classifyEarnedPage(rawUrl) {
+  const story = classifyStoryUrl(rawUrl);
+  if (story.ok) return { ...story, kind: "story" };
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "https:") return { ok: false, site: null };
+    const host = url.hostname.toLowerCase();
+    const ao3Host =
+      host === "archiveofourown.org" ||
+      host.endsWith(".archiveofourown.org") ||
+      host === "archiveofourown.gay" ||
+      host.endsWith(".archiveofourown.gay") ||
+      host === "archive.transformativeworks.org";
+    if (ao3Host && !/^\/users\/(?:login|sign_up|password|auth\/|logout)/i.test(url.pathname)) {
+      return { ok: true, kind: "archive", site: "AO3" };
+    }
+    if (
+      (host === "www.fanfiction.net" || host === "m.fanfiction.net") &&
+      !/^\/(?:login\.php|signup\.php|account\/(?:login|signup)|auth\/)/i.test(url.pathname)
+    ) {
+      return { ok: true, kind: "archive", site: "FanFiction.net" };
+    }
+  } catch {
+  }
+  return { ok: false, site: null };
+}
+
+async function queryActiveTab() {
+  if (!ext?.tabs?.query) throw new Error("active_tab_unavailable");
+  if (USES_BROWSER_PROMISE_API) {
+    const tabs = await ext.tabs.query({ active: true, currentWindow: true });
+    return Array.isArray(tabs) ? tabs[0] : null;
+  }
+  return await new Promise((resolve, reject) => {
+    ext.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (ext.runtime.lastError) reject(new Error("active_tab_unavailable"));
+      else resolve(Array.isArray(tabs) ? tabs[0] : null);
+    });
+  });
+}
+
+async function sendTabMessage(tabId, message) {
+  if (KERNEL_SESSION_ACTIVE) {
+    return extensionPromiseCall(ext.runtime, "sendMessage", [{
+      type: "TRACE_POPUP_PAGE_RELAY", tabId, command: message,
+    }]);
+  }
+  if (!ext?.tabs?.sendMessage) throw new Error("message_unavailable");
+  if (USES_BROWSER_PROMISE_API) return await ext.tabs.sendMessage(tabId, message);
+  return await new Promise((resolve, reject) => {
+    ext.tabs.sendMessage(tabId, message, (response) => {
+      if (ext.runtime.lastError) reject(new Error("message_unavailable"));
+      else resolve(response);
+    });
+  });
+}
+
+function setStepCheck(id, state, label) {
+  const row = document.getElementById(id);
+  if (!row) return;
+  row.dataset.state = state;
+  const value = row.querySelector(".popup-step-check-value");
+  if (value) value.textContent = label;
+}
+
+function extensionPromiseCall(target, method, args = []) {
+  if (!target || typeof target[method] !== "function") {
+    return Promise.reject(new Error(`${method}_unavailable`));
+  }
+  if (USES_BROWSER_PROMISE_API) {
+    try {
+      return Promise.resolve(target[method](...args));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+  return new Promise((resolve, reject) => {
+    try {
+      target[method](...args, (value) => {
+        const message = ext.runtime.lastError?.message;
+        if (message) reject(new Error(message));
+        else resolve(value);
+      });
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+function earnedStorageGet(keys) {
+  return extensionPromiseCall(ext.storage?.local, "get", [keys]);
+}
+
+function earnedStorageSet(patch) {
+  return extensionPromiseCall(ext.storage?.local, "set", [patch]);
+}
+
+let setupStepsWrite = Promise.resolve();
+
+function recordEarnedEvent(event) {
+  const at = Date.now();
+  setupStepsWrite = setupStepsWrite.then(() => writeSetupStep(event, at));
+  return setupStepsWrite;
+}
+
+async function writeSetupStep(event, at) {
+  try {
+    const values = await earnedStorageGet([SETUP_STEPS_KEY, OLD_SETUP_STEPS_KEY]);
+    const hasOld = values && Object.prototype.hasOwnProperty.call(values, OLD_SETUP_STEPS_KEY);
+    const stepsAt = (key) => (Array.isArray(values?.[key]) ? values[key] : []);
+    const previous = Array.isArray(values?.[SETUP_STEPS_KEY])
+      ? values[SETUP_STEPS_KEY]
+      : stepsAt(OLD_SETUP_STEPS_KEY);
+    const next = [
+      ...previous.filter(
+        (entry) =>
+          entry &&
+          typeof entry.event === "string" &&
+          typeof entry.at === "number",
+      ),
+      { event, at },
+    ].slice(-MAX_SETUP_STEPS);
+    await earnedStorageSet({ [SETUP_STEPS_KEY]: next });
+    if (hasOld) await extensionPromiseCall(ext.storage?.local, "remove", [OLD_SETUP_STEPS_KEY]);
+  } catch {
+  }
+}
+
+function normalizedEarnedState(value) {
+  if (!value || typeof value !== "object") return {};
+  return {
+    firstSaveAt:
+      typeof value.firstSaveAt === "number" && value.firstSaveAt > 0
+        ? value.firstSaveAt
+        : null,
+    grantAt:
+      typeof value.grantAt === "number" && value.grantAt > 0
+        ? value.grantAt
+        : null,
+    registrationVersion:
+      Number.isInteger(value.registrationVersion) && value.registrationVersion > 0
+        ? value.registrationVersion
+        : null,
+    promptResult:
+      value.promptResult === "granted" || value.promptResult === "declined"
+        ? value.promptResult
+        : null,
+    completedAt:
+      typeof value.completedAt === "number" && value.completedAt > 0
+        ? value.completedAt
+        : null,
+  };
+}
+
+function earnedGrantPredatesThisVersion(onboarding) {
+  const version = EARNED_PERMISSION_ONBOARDING?.version;
+  return EARNED_PERMISSION_ONBOARDING?.registrationMode === "dynamic" && Number.isInteger(version) &&
+    onboarding?.promptResult === "granted" && Number.isInteger(onboarding.registrationVersion) &&
+    onboarding.registrationVersion < version;
+}
+
+async function readEarnedState() {
+  const values = await earnedStorageGet([
+    EARNED_PERMISSION_STATE_KEY,
+    ARCHIVE_READINESS_KEY,
+  ]);
+  return {
+    onboarding: normalizedEarnedState(values?.[EARNED_PERMISSION_STATE_KEY]),
+    readiness:
+      values?.[ARCHIVE_READINESS_KEY] &&
+      typeof values[ARCHIVE_READINESS_KEY] === "object"
+        ? values[ARCHIVE_READINESS_KEY]
+        : {},
+  };
+}
+
+async function writeEarnedState(patch) {
+  const current = await readEarnedState();
+  const next = { ...current.onboarding, ...patch };
+  await earnedStorageSet({ [EARNED_PERMISSION_STATE_KEY]: next });
+  return next;
+}
+
+function earnedOrigins() {
+  return Array.isArray(EARNED_PERMISSION_ONBOARDING?.origins)
+    ? EARNED_PERMISSION_ONBOARDING.origins.filter(
+        (origin) => typeof origin === "string" && origin.length > 0,
+      )
+    : [];
+}
+
+async function readGrantedOrigins() {
+  try {
+    const response = await extensionPromiseCall(ext.permissions, "getAll");
+    return Array.isArray(response?.origins)
+      ? response.origins.filter((origin) => typeof origin === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function hasCompleteEarnedGrant(grantedOrigins) {
+  const granted = new Set(grantedOrigins);
+  const required = earnedOrigins();
+  return required.length > 0 && required.every((origin) => granted.has(origin));
+}
+
+async function readCompleteEarnedGrant(grantedOrigins = null) {
+  const required = earnedOrigins();
+  if (required.length === 0) return false;
+  if (typeof ext.permissions?.contains === "function") {
+    try {
+      return (
+        (await extensionPromiseCall(ext.permissions, "contains", [
+          { origins: required },
+        ])) === true
+      );
+    } catch {
+    }
+  }
+  const snapshot = Array.isArray(grantedOrigins)
+    ? grantedOrigins
+    : await readGrantedOrigins();
+  return hasCompleteEarnedGrant(snapshot);
+}
+
+function setEarnedCheck(id, state, label, rowLabel = null) {
+  setStepCheck(id, state, label);
+  if (rowLabel) {
+    const labelEl = document
+      .getElementById(id)
+      ?.querySelector(".popup-step-check-label");
+    if (labelEl) labelEl.textContent = rowLabel;
+  }
+}
+
+const POPUP_GLYPHS = Object.freeze({
+  check: { viewBox: "0 0 15 12", width: "2.2", path: ["M1.5 6.5 5.5 10.5 13.5 1.5"] },
+  globe: { viewBox: "0 0 16 16", width: "1.4", circle: ["8", "8", "6.5"],
+    path: ["M1.5 8h13M8 1.5c2 2 2 11 0 13M8 1.5c-2 2-2 11 0 13"] },
+  alert: { viewBox: "0 0 20 18", width: "1.6", path: [
+    "M8.7 1.8a1.5 1.5 0 0 1 2.6 0l7.4 13a1.5 1.5 0 0 1-1.3 2.2H2.6a1.5 1.5 0 0 1-1.3-2.2z",
+    "M10 6.3v4.6",
+  ], dot: ["10", "13.4", ".6"] },
+  info: { viewBox: "0 0 16 16", width: "1.5", circle: ["8", "8", "6.3"], path: ["M8 7.2v4"], dot: ["8", "4.9", ".7"] },
+  person: { viewBox: "0 0 16 16", width: "1.5", circle: ["8", "5.3", "2.7"],
+    path: ["M2.8 14c.6-2.8 2.7-4.3 5.2-4.3s4.6 1.5 5.2 4.3"] },
+  tray: { viewBox: "0 0 16 16", width: "1.5", path: ["M2 9.5l1.8-6h8.4l1.8 6v3.5H2z", "M2 9.5h3.5l1 1.5h3l1-1.5H14"] },
+  wifiOff: { viewBox: "0 0 16 16", width: "1.5", path: [
+    "M1.5 6a9.5 9.5 0 0 1 13 0M4 8.7a6 6 0 0 1 8 0M6.4 11.2a2.5 2.5 0 0 1 3.2 0", "M2 2l12 12",
+  ] },
+  menuCheck: { viewBox: "0 0 16 16", width: "2", path: ["M3 8.5l3.2 3.2L13 4.8"] },
+  progress: { viewBox: "0 0 16 16", width: "1.8", path: ["M8 1.8a6.2 6.2 0 1 1-6.2 6.2"] },
+});
+
+function setGlyphSlot(slot, name, tone) {
+  if (!slot) return;
+  slot.hidden = !name;
+  if (tone) slot.dataset.tone = tone;
+  else delete slot.dataset.tone;
+  slot.replaceChildren(...(name ? [popupGlyph(name)] : []));
+}
+
+function setStatusGlyph(name, tone) {
+  setGlyphSlot(document.getElementById("popup-status-glyph"), name, tone);
+}
+
+function popupSvg(viewBox, width = "1.8") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", viewBox);
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", width);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  return svg;
+}
+
+function popupSvgShape(svg, name, attributes) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  svg.appendChild(node);
+}
+
+function popupGlyph(name) {
+  const definition = POPUP_GLYPHS[name] || POPUP_GLYPHS.check;
+  const svg = popupSvg(definition.viewBox, definition.width);
+  if (definition.circle) {
+    const [cx, cy, r] = definition.circle;
+    popupSvgShape(svg, "circle", { cx, cy, r });
+  }
+  for (const d of definition.path) popupSvgShape(svg, "path", { d });
+  if (definition.dot) {
+    const [cx, cy, r] = definition.dot;
+    popupSvgShape(svg, "circle", { cx, cy, r, fill: "currentColor" });
+  }
+  return svg;
+}
+
+function setEarnedEmphasizedCopy(element, markup) {
+  element.replaceChildren();
+  const parts = String(markup).split(/(<b>[^<]*<\/b>)/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("<b>") && part.endsWith("</b>")) {
+      const bold = document.createElement("b");
+      bold.textContent = part.slice(3, -4);
+      element.appendChild(bold);
+    } else {
+      element.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
+let lastEarnedAnnouncement = "";
+let earnedAnnouncementTimer = null;
+
+function storyNameForAnnouncement() {
+  const headingEl = document.getElementById("popup-earned-heading");
+  const title = headingEl?.dataset.recordTitle === "true" ? headingEl.textContent?.trim() || "" : "";
+  const byline = document.getElementById("popup-earned-record-byline")?.textContent?.trim() || "";
+  const author = byline.includes(" · ") ? byline.split(" · ")[0].trim() : "";
+  if (!title) return "";
+  return author ? `${title} by ${author}` : title;
+}
+
+function earnedAnnouncementForState(code, heading, detail) {
+  switch (code) {
+    case "saving-story": return "Saving this story. Keep reading. You’ll see a note on the page once it’s saved.";
+    case "story-saved": {
+      const already = heading.startsWith("Already");
+      const name = storyNameForAnnouncement();
+      const said = `${already ? "Already in your Library" : "Saved to your Library"}${name ? `: ${name}` : ""}.`;
+      return already ? said : `${said} Trace will update your chapter as you read.`;
+    }
+    case "still-saving": return "Still saving. Keep reading. If it’s not in your Library in a minute, reload this page.";
+    case "finish-setup": return "Finish setup in the Trace app. Create an account or sign in, then come back.";
+    case "connecting-account": return "Connecting to your account.";
+    case "account-unreachable": return "Trace couldn’t connect to your account. Open Trace, then come back.";
+    case "open-a-story": return [heading, detail].filter(Boolean).join(" ");
+    case "story-unavailable": return "This story isn’t available. Nothing was saved.";
+    case "auto-save-off": return `Automatic saving is off. ${document.getElementById("popup-earned-record-title")?.textContent?.trim() || "This story"} is not in your Library.`;
+    case "in-library": return "";
+    default: return [heading, detail].filter(Boolean).join(" ");
+  }
+}
+
+function setEarnedResult(state, heading, detail) {
+  const result = document.getElementById("popup-earned-result");
+  if (!result) return;
+  result.dataset.state = state;
+  const code = document.body.dataset.tracePopupStateCode || "";
+  const announcement = earnedAnnouncementForState(code, heading || "", detail || "");
+  const signature = `${code}\u0000${announcement}`;
+  if (signature === lastEarnedAnnouncement) return;
+  lastEarnedAnnouncement = signature;
+  if (earnedAnnouncementTimer !== null) clearTimeout(earnedAnnouncementTimer);
+  result.textContent = "";
+  if (announcement) {
+    earnedAnnouncementTimer = setTimeout(() => {
+      earnedAnnouncementTimer = null;
+      result.textContent = announcement;
+    }, 0);
+  }
+}
+
+function focusEarnedHeadingIfLost(element) {
+  if (!element || element === document.body) return;
+  if (element.isConnected && !element.hidden && !element.disabled && !element.closest("[hidden]")) return;
+  document.getElementById("popup-earned-heading")?.focus({ preventScroll: true });
+}
+
+function refreshEarnedLayout() {
+  const section = document.getElementById("popup-earned-permission");
+  const pin = document.getElementById("popup-earned-pin");
+  if (!section || section.hidden || !pin) return;
+  section.classList.remove("popup-earned-fixed-pin");
+  const bodySize = parseFloat(window.getComputedStyle(document.body).fontSize) || 17;
+  const textAx = bodySize >= 28;
+  const scroll = section.querySelector(".popup-earned-scroll");
+  const shortSheet = Boolean(document.body.dataset.traceFirstTapState) &&
+    placeFirstTapSecondary(scroll, pin, textAx);
+  const pinHeight = pin.getBoundingClientRect().height;
+  const ax = !shortSheet && (textAx || pinHeight > window.innerHeight * 0.3);
+  section.classList.toggle("popup-earned-ax", ax);
+  section.classList.toggle("popup-earned-text-ax", textAx);
+  const needsPin = shortSheet || (!ax && !pin.hidden && scroll &&
+    scroll.scrollHeight + pinHeight > window.innerHeight + 1);
+  section.style.setProperty("--trace-pin-height", `${Math.ceil(pinHeight)}px`);
+  section.classList.toggle("popup-earned-fixed-pin", Boolean(needsPin));
+}
+
+function placeImportInReaderView() {
+  const extras = document.getElementById("popup-earned-extras");
+  const settings = document.getElementById("popup-earned-settings-row");
+  if (!extras || !settings || settings.parentNode !== extras) return;
+  for (const id of ["popup-import", "popup-import-recovery-help", "popup-import-open-tabs", "popup-open-tabs-help", "popup-import-open-native"]) {
+    const element = document.getElementById(id);
+    if (element && element.parentNode !== extras) extras.insertBefore(element, settings);
+  }
+}
+
+function setReaderImport(offered) {
+  placeImportInReaderView();
+  const next = offered === true && popupModel.nativeImport === true;
+  const changed = readerImportOffered !== next;
+  readerImportOffered = next;
+  const button = document.getElementById("popup-import");
+  const link = document.getElementById("popup-import-open-native");
+  if (!button) return false;
+  if (!next) {
+    setImportRecoveryHelp();
+    button.hidden = true;
+  } else if (changed || (button.hidden && (!link || link.hidden))) {
+    restoreImportButton(button);
+  }
+  renderNativeImportContinuation(popupModel.authState);
+  return !button.hidden || Boolean(link && !link.hidden) || !document.getElementById("popup-import-open-tabs")?.hidden;
+}
+
+function earnedLeadRow() {
+  return document.getElementById("popup-earned-lead-row") || document.getElementById("popup-earned-lead");
+}
+
+function placeEarnedRecord(afterBody, afterKicker = false) {
+  const record = document.getElementById("popup-earned-record");
+  const anchor = afterKicker
+    ? document.getElementById("popup-earned-kicker")
+    : afterBody ? earnedLeadRow() : document.getElementById("popup-earned-heading-row");
+  if (record && anchor && anchor.nextElementSibling !== record) anchor.after(record);
+}
+
+function resetEarnedSheetExtras() {
+  placeEarnedRecord(false);
+  for (const id of ["popup-earned-ask", "popup-earned-note", "popup-earned-prompt"]) {
+    const box = document.getElementById(id);
+    if (box) box.hidden = true;
+  }
+  document.getElementById("popup-earned-primary")?.removeAttribute("aria-describedby");
+}
+
+function setEarnedCopy({
+  stateCode = "",
+  kicker = "",
+  kickerIcon = "",
+  glyph = "",
+  glyphTone = "",
+  failure = null,
+  heading = "",
+  headingMarkup = "",
+  lead = "",
+  leadMarkup = "",
+  record = null,
+  ruleMarkup = "",
+  duplicateRule = false,
+  helpLabel = "Need another way?",
+  disclosure = "",
+  returning = false,
+  importable = false,
+}) {
+  const previouslyFocused = document.activeElement;
+  document.body.dataset.tracePopupStateCode = stateCode;
+  freePlanSlots.reader = false;
+  renderFreePlanLines();
+  setEarnedRecord(record);
+  resetEarnedSheetExtras();
+  const section = document.getElementById("popup-earned-permission");
+  const kickerEl = document.getElementById("popup-earned-kicker");
+  const kickerText = document.getElementById("popup-earned-kicker-text");
+  const kickerGlyph = document.getElementById("popup-earned-kicker-icon");
+  const headingEl = document.getElementById("popup-earned-heading");
+  const leadEl = document.getElementById("popup-earned-lead");
+  const ruleEl = document.getElementById("popup-earned-rule");
+  const helpEl = document.getElementById("popup-earned-help");
+  const extrasEl = document.getElementById("popup-earned-extras");
+  if (kickerEl) kickerEl.hidden = !kicker;
+  if (kickerText) kickerText.textContent = kicker;
+  if (kickerGlyph) kickerGlyph.replaceChildren(...(kickerIcon ? [popupGlyph(kickerIcon)] : []));
+  setGlyphSlot(document.getElementById("popup-earned-heading-glyph"), glyph, glyphTone);
+  const headingRow = document.getElementById("popup-earned-heading-row");
+  if (headingRow) headingRow.dataset.recordTitle = record && record.heading ? "true" : "false";
+  if (headingEl) {
+    if (headingMarkup) setEarnedEmphasizedCopy(headingEl, headingMarkup);
+    else headingEl.textContent = heading;
+    headingEl.dataset.recordTitle = record && record.heading ? "true" : "false";
+  }
+  setEarnedFailure(failure);
+  if (leadEl) {
+    leadEl.hidden = !(lead || leadMarkup);
+    if (leadMarkup) setEarnedEmphasizedCopy(leadEl, leadMarkup);
+    else leadEl.textContent = lead;
+  }
+  if (ruleEl) {
+    ruleEl.hidden = !ruleMarkup;
+    setEarnedEmphasizedCopy(ruleEl, ruleMarkup);
+    if (duplicateRule) ruleEl.setAttribute("aria-hidden", "true");
+    else ruleEl.removeAttribute("aria-hidden");
+  }
+  const importShowing = setReaderImport(importable);
+  if (extrasEl) extrasEl.hidden = !(returning || importShowing);
+  const helpSummaryEl = document.getElementById("popup-earned-help-summary");
+  const disclosureEl = document.getElementById("popup-earned-disclosure");
+  if (helpSummaryEl) helpSummaryEl.textContent = helpLabel;
+  if (disclosureEl) disclosureEl.textContent = disclosure;
+  if (helpEl) {
+    helpEl.hidden = !disclosure;
+    if (!disclosure) helpEl.open = false;
+  }
+  if (section) section.hidden = false;
+  refreshEarnedLayout();
+  focusEarnedHeadingIfLost(previouslyFocused);
+}
+
+const POPUP_STATUS_CHOICES = Object.freeze(["SAVED", "READING", "CAUGHT_UP", "PAUSED", "FINISHED", "DROPPED"]);
+let popupStatusPending = false;
+
+const RECORD_STATUS_LABELS = Object.freeze({
+  PLANNING: "Saved",
+  SAVED: "Saved",
+  READING: "Reading",
+  CAUGHT_UP: "Caught up",
+  PAUSED: "Paused",
+  COMPLETED: "Finished",
+  FINISHED: "Finished",
+  DROPPED: "Dropped",
+});
+
+function recordStatusKey(entry) {
+  const raw =
+    entry?.canonicalReaderStatus || entry?.readerStatus || entry?.status || "SAVED";
+  const canonical = raw === "PLANNING" ? "SAVED" : raw === "COMPLETED" ? "FINISHED" : raw;
+  return RECORD_STATUS_LABELS[canonical] ? canonical : "SAVED";
+}
+
+function recordLine(entry) {
+  const key = recordStatusKey(entry);
+  const label = RECORD_STATUS_LABELS[key];
+  const current = entry?.chapters?.current;
+  const total = entry?.chapters?.total;
+  if (!Number.isInteger(current) || current <= 0) return { key, label, place: "" };
+  const place = Number.isInteger(total) && total > 0
+    ? `Chapter ${current} of ${total}`
+    : `Chapter ${current}`;
+  return { key, label: `${label} · ${place}`, place };
+}
+
+function setEarnedRecord(record) {
+  const box = document.getElementById("popup-earned-record");
+  if (!box) return;
+  box.hidden = !record;
+  if (!record) return;
+  const title = document.getElementById("popup-earned-record-title");
+  const byline = document.getElementById("popup-earned-record-byline");
+  const label = document.getElementById("popup-earned-record-label");
+  const dot = document.getElementById("popup-earned-record-dot");
+  const stateLine = box.querySelector(".popup-earned-record-state");
+  if (title) {
+    title.hidden = !record.title;
+    title.textContent = record.title || "";
+  }
+  if (byline) {
+    byline.textContent = record.byline || "";
+    byline.hidden = !record.byline;
+  }
+  if (label) label.textContent = record.label || "";
+  if (dot) dot.dataset.status = record.status || "SAVED";
+  if (stateLine) {
+    stateLine.hidden = !record.label;
+    if (record.tone) stateLine.dataset.tone = record.tone;
+    else delete stateLine.dataset.tone;
+  }
+}
+
+function setEarnedFailure(failure) {
+  const section = document.getElementById("popup-earned-permission");
+  const scroll = section?.querySelector(".popup-earned-scroll");
+  let box = document.getElementById("popup-earned-failure");
+  if (!failure) {
+    if (box) box.hidden = true;
+    return;
+  }
+  if (!box && scroll) {
+    box = document.createElement("p");
+    box.id = "popup-earned-failure";
+    box.className = "popup-earned-failure";
+    const lead = earnedLeadRow();
+    scroll.insertBefore(box, lead ? lead.nextSibling : null);
+  }
+  if (!box) return;
+  const glyph = document.createElement("span");
+  glyph.className = "popup-earned-failure-glyph";
+  glyph.setAttribute("aria-hidden", "true");
+  glyph.appendChild(popupGlyph("alert"));
+  const text = document.createElement("span");
+  const title = document.createElement("strong");
+  title.textContent = failure.title || "";
+  text.appendChild(title);
+  if (failure.detail) {
+    const detail = document.createElement("span");
+    detail.textContent = failure.detail;
+    text.appendChild(detail);
+  }
+  box.replaceChildren(glyph, text);
+  box.hidden = false;
+}
+
+function earnedGrantCoverage(grantedOrigins) {
+  const granted = new Set(grantedOrigins || []);
+  const required = earnedOrigins();
+  const grantedCount = required.filter((origin) => granted.has(origin)).length;
+  return {
+    required: required.length,
+    granted: grantedCount,
+    complete: required.length > 0 && grantedCount === required.length,
+  };
+}
+
+async function readActiveStoryIdentity() {
+  let timer;
+  try {
+    const response = await Promise.race([
+      (async () => {
+        const tab = await queryActiveTab();
+        if (!tab || !Number.isInteger(tab.id)) return { error: "page_unavailable" };
+        return sendTabMessage(tab.id, { type: "TRACE_STORY_IDENTITY_GET" });
+      })(),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ error: "page_unavailable" }), 1500); }),
+    ]);
+    if (!response || response.error === "page_unavailable") return { pageUnavailable: true };
+    if (response.ok !== true || typeof response.title !== "string") return null;
+    return {
+      title: response.title,
+      author: typeof response.author === "string" ? response.author : null,
+      site: typeof response.site === "string" ? response.site : null,
+    };
+  } catch {
+    return { pageUnavailable: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function storyByline(identity, story) {
+  const rawSite = identity?.site || story?.site || "";
+  const site = rawSite === "ffn" || rawSite === "FFN" ? "FanFiction.net" : rawSite === "ao3" ? "AO3" : rawSite;
+  return identity?.author ? `${identity.author} · ${site}` : site;
+}
+
+function setEarnedAction(button, { hidden = false, disabled = false, label = "", action = "", emphasis = "primary" }) {
+  if (!button) return;
+  const hadFocus = document.activeElement === button;
+  button.hidden = hidden;
+  button.disabled = disabled;
+  if (hadFocus && (hidden || disabled)) focusEarnedHeadingIfLost(button);
+  button.textContent = label;
+  button.dataset.earnedAction = action;
+  button.dataset.emphasis = emphasis;
+  refreshEarnedLayout();
+}
+
+function configureEarnedActions(primary, secondary = null) {
+  setEarnedAction(document.getElementById("popup-earned-primary"), primary);
+  setEarnedAction(
+    document.getElementById("popup-earned-secondary"),
+    secondary || { hidden: true },
+  );
+  const pin = document.getElementById("popup-earned-pin");
+  const rule = document.getElementById("popup-earned-rule");
+  if (pin) pin.hidden = Boolean(primary.hidden && (!secondary || secondary.hidden) && (!rule || rule.hidden));
+  refreshEarnedLayout();
+}
+
+function resetEarnedLedger() {
+  setEarnedCheck("popup-earned-story", "checking", "Checking", "Story page");
+  setEarnedCheck("popup-earned-access", "waiting", "Waiting", "Website access");
+  setEarnedCheck("popup-earned-save", "waiting", "Waiting", "Saved to Trace");
+}
+
+async function reloadEarnedStory() {
+  try {
+    const tab = await queryActiveTab();
+    if (!tab || !Number.isInteger(tab.id)) throw new Error("no_active_tab");
+    await extensionPromiseCall(ext.tabs, "reload", [tab.id]);
+    void recordEarnedEvent("automation_verification_reload");
+  } catch {
+    setEarnedCopy({
+      stateCode: "reload",
+      glyph: "alert",
+      glyphTone: "warning",
+      heading: "Reload this page",
+      lead: "Trace couldn’t reload it for you. Reload the page to save this story. Nothing is saved yet.",
+    });
+    setEarnedResult(
+      "failure",
+      "Reload this page.",
+      "Trace couldn’t reload it for you. Reload the page to save this story. Nothing is saved yet.",
+    );
+    configureEarnedActions({
+      label: "Try again",
+      action: "reload_to_verify",
+    });
+  }
+}
+
+function showSafariPrompt(after) {
+  let picture = document.getElementById("popup-earned-prompt");
+  if (!picture) {
+    picture = document.createElement("div");
+    picture.id = "popup-earned-prompt";
+    picture.className = "popup-earned-prompt";
+    picture.setAttribute("aria-hidden", "true");
+    const sheet = document.createElement("div");
+    sheet.className = "popup-earned-prompt-sheet";
+    for (const kind of ["title", "line", "line short"]) {
+      const bar = document.createElement("span");
+      bar.className = `popup-earned-prompt-bar ${kind}`;
+      sheet.append(bar);
+    }
+    const allBlue = safariQuestionButtonsAreAllBlue();
+    for (const [label, kind] of [
+      ["Allow for One Day", "blue"],
+      ["Always Allow", allBlue ? "chosen blue" : "chosen"],
+      ["Don’t Allow", allBlue ? "blue" : "plain"],
+    ]) {
+      const button = document.createElement("span");
+      button.className = `popup-earned-prompt-button ${kind}`;
+      button.textContent = label;
+      sheet.append(button);
+    }
+    picture.append(sheet);
+  }
+  if (!after) return;
+  if (after.nextElementSibling !== picture) after.after(picture);
+  picture.hidden = false;
+}
+
+function drawEarnedAsk(stateCode, {
+  kicker = "", kickerIcon = "", heading, body = "", bodyMarkup = "", spokenBody = "", rule = false, prompt = false,
+  primary, secondary = null, result = "checking",
+}) {
+  leaveFirstTapSheet();
+  setEarnedCopy({
+    stateCode,
+    kicker,
+    kickerIcon,
+    heading,
+    lead: body,
+    leadMarkup: bodyMarkup,
+    ruleMarkup: rule
+      ? (safariQuestionButtonsAreAllBlue() ? FIRST_TAP_WORDS.ruleEveryButtonBlue : FIRST_TAP_WORDS.rule)
+      : "",
+  });
+  if (rule) {
+    setSpokenAlternative(document.getElementById("popup-earned-rule"), FIRST_TAP_WORDS.ruleSpoken);
+    document.getElementById("popup-earned-primary")?.setAttribute("aria-describedby", "popup-earned-rule");
+  }
+  if (prompt) {
+    showSafariPrompt(document.getElementById("popup-earned-lead"));
+    document.getElementById("popup-earned-primary")?.setAttribute("aria-describedby", "popup-earned-lead");
+  }
+  setEarnedResult(result, [kicker, heading, spokenBody || body].map(firstTapSpoken).filter(Boolean).join(" "), "");
+  configureEarnedActions(primary, secondary);
+}
+
+function earnedAllow() {
+  return { label: FIRST_TAP_WORDS.allow, action: "allow_and_add", emphasis: "primary" };
+}
+
+function setEarnedAskLedger(story, access) {
+  const onStory = story?.kind === "story";
+  setEarnedCheck("popup-earned-story", onStory ? "pass" : "waiting", onStory ? story.site : "Open a story", "Story page");
+  setEarnedCheck("popup-earned-access", access === "fail" ? "fail" : "waiting", access === "fail" ? "Not allowed" : "Needed", "Website access");
+  setEarnedCheck("popup-earned-save", "waiting", access === "fail" ? "Not added" : "After access", "Saved to Trace");
+}
+
+function renderEarnedPermissionInvitation(story) {
+  setEarnedAskLedger(story, "waiting");
+  const onStory = story.kind === "story";
+  if (earnedAllowedBeforeUpdate) {
+    drawEarnedAsk(onStory ? "ask-again-on-story" : "ask-again-on-list", {
+      kicker: FIRST_TAP_WORDS.againKicker,
+      kickerIcon: "alert",
+      heading: FIRST_TAP_WORDS.againHeading,
+      body: FIRST_TAP_WORDS.againBody,
+      rule: true,
+      primary: earnedAllow(),
+      secondary: firstTapButton.notNow,
+    });
+    return;
+  }
+  drawEarnedAsk(onStory ? "ask-on-story" : "ask-on-list", {
+    heading: onStory ? FIRST_TAP_WORDS.askHeading : FIRST_TAP_WORDS.listAskHeading,
+    ...(onStory
+      ? { bodyMarkup: FIRST_TAP_WORDS.askBody, spokenBody: FIRST_TAP_WORDS.askBodySpoken, prompt: true }
+      : { body: FIRST_TAP_WORDS.listAskBody, rule: true }),
+    primary: earnedAllow(),
+    secondary: firstTapButton.notNow,
+  });
+}
+
+function renderEarnedSiteReady({ allowed = false } = {}) {
+  leaveFirstTapSheet();
+  setEarnedCopy({
+    stateCode: "open-a-story",
+    ...(allowed ? { kicker: FIRST_TAP_WORDS.allowedKicker, kickerIcon: "check" } : {}),
+    heading: FIRST_TAP_WORDS.listReadyHeading,
+    lead: FIRST_TAP_WORDS.listReadyBody,
+  });
+  setEarnedCheck("popup-earned-story", "waiting", "Open a story", "Story page");
+  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Website access");
+  setEarnedCheck("popup-earned-save", "waiting", "Not saved", "Saved to Trace");
+  setEarnedResult("success", FIRST_TAP_WORDS.listReadyHeading, FIRST_TAP_WORDS.listReadyBody);
+  configureEarnedActions({ hidden: true });
+}
+
+function renderEarnedAccessPending(story) {
+  leaveFirstTapSheet();
+  setEarnedCopy({
+    stateCode: "saving-story",
+    kicker: FIRST_TAP_WORDS.allowedKicker,
+    kickerIcon: "check",
+    heading: "Saving this story…",
+    lead: "Keep reading. You’ll see a note on the page once it’s saved.",
+  });
+  setEarnedCheck("popup-earned-story", "pass", story.site, "Story page");
+  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Website access");
+  setEarnedCheck("popup-earned-save", "checking", "Reloading", "Saved to Trace");
+  setEarnedResult("checking", "Saving this story.", "Keep reading. You’ll see a note on the page once it’s saved.");
+  configureEarnedActions({ label: "Keep reading", action: "close", emphasis: "secondary" });
+}
+
+function renderEarnedAskWaiting() {
+  configureEarnedActions(firstTapButton.waiting, firstTapButton.notNow);
+  setEarnedResult("checking", firstTapSpoken(FIRST_TAP_WORDS.waitingForSafari), "");
+}
+
+function renderEarnedPartialAccess() {
+  drawEarnedAsk("access-partial", {
+    heading: FIRST_TAP_WORDS.partialHeading,
+    body: FIRST_TAP_WORDS.partialBody,
+    rule: true,
+    primary: earnedAllow(),
+    secondary: firstTapButton.notNow,
+  });
+}
+
+function renderEarnedPermissionDeclined(story) {
+  setEarnedAskLedger(story, "fail");
+  const onRequest = !FIRST_TAP_SAVES_ON_OPEN;
+  drawEarnedAsk("access-not-allowed", {
+    heading: onRequest ? FIRST_TAP_WORDS.notAllowedOnRequestHeading : FIRST_TAP_WORDS.notAllowedHeading,
+    body: onRequest ? FIRST_TAP_WORDS.notAllowedOnRequestBody : FIRST_TAP_WORDS.notAllowedBody,
+    primary: firstTapButton.keepReading,
+    secondary: { label: FIRST_TAP_WORDS.tryAgain, action: "prepare", emphasis: "tertiary" },
+  });
+}
+
+function renderEarnedRegistrationFailure() {
+  drawEarnedAsk("access-registration-failed", {
+    kicker: FIRST_TAP_WORDS.allowedKicker,
+    kickerIcon: "check",
+    heading: FIRST_TAP_WORDS.registrationFailedHeading,
+    body: FIRST_TAP_WORDS.registrationFailedBody,
+    primary: { label: FIRST_TAP_WORDS.tryAgain, action: "allow_and_add", emphasis: "primary" },
+    result: "failure",
+  });
+}
+
+function renderEarnedUnsupportedStory() {
+  setEarnedCopy({
+    stateCode: "no-story",
+    glyph: "info",
+    heading: "Open a story to finish",
+    lead: "Go to any story on AO3 or FanFiction.net, then tap Trace in Safari’s page menu again.",
+  });
+  setEarnedCheck("popup-earned-story", "fail", "Not found", "Story page");
+  setEarnedCheck(
+    "popup-earned-access",
+    "waiting",
+    "Not requested",
+    "Website access",
+  );
+  setEarnedCheck(
+    "popup-earned-save",
+    "waiting",
+    "Not added",
+    "Saved to Trace",
+  );
+  setEarnedResult(
+    "failure",
+    "This isn’t a supported story page.",
+    "AO3 and FanFiction.net stories are supported.",
+  );
+  configureEarnedActions({ label: "Close", action: "close", emphasis: "tertiary" });
+}
+
+async function deliverFirstStoryConfirmation() {
+  try {
+    await earnedStorageSet({ traceSavedNoteFirstStoryShownV1: true });
+  } catch {
+  }
+  try {
+    const tab = await queryActiveTab();
+    if (tab && Number.isInteger(tab.id)) {
+      await sendTabMessage(tab.id, { type: "TRACE_SAVED_NOTE_DISMISS" });
+    }
+  } catch {
+  }
+}
+
+const SAVED_TITLE_RETRY_DELAYS_MS = Object.freeze([400, 1200, 2500]);
+let savedTitleLookup = null;
+
+function stopSavedTitleLookup() {
+  if (savedTitleLookup?.timer) clearTimeout(savedTitleLookup.timer);
+  savedTitleLookup = null;
+}
+
+function lookUpSavedTitle(story, work, alreadyInLibrary, attempt = 0) {
+  const delay = SAVED_TITLE_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined) return;
+  const lookup = { timer: null };
+  savedTitleLookup = lookup;
+  lookup.timer = setTimeout(() => {
+    void readActiveStoryIdentity().then((identity) => {
+      if (savedTitleLookup !== lookup || document.body.dataset.tracePopupStateCode !== "story-saved") return;
+      if (storyTitle(identity)) renderEarnedSaved(story, work, identity, alreadyInLibrary);
+      else lookUpSavedTitle(story, work, alreadyInLibrary, attempt + 1);
+    });
+  }, delay);
+}
+
+function storyTitle(identity) {
+  return typeof identity?.title === "string" ? identity.title.trim() : "";
+}
+
+function renderEarnedSaved(story, work, identity, alreadyInLibrary = false, confirmationText = null) {
+  stopSavedTitleLookup();
+  void deliverFirstStoryConfirmation();
+  const line = recordLine(work?.entry);
+  const confirmation = confirmationText ??
+    (alreadyInLibrary ? "Already in your Library" : "Saved to your Library");
+  const title = storyTitle(identity);
+  const lead = "Trace will update your chapter as you read. Find it in your Library in the Trace app.";
+  if (title) {
+    setEarnedCopy({
+      stateCode: "story-saved",
+      kicker: confirmation,
+      kickerIcon: alreadyInLibrary ? "" : "check",
+      heading: title,
+      record: { heading: true, byline: storyByline(identity, story), label: line.label, status: line.key },
+      lead,
+    });
+  } else {
+    setEarnedCopy({
+      stateCode: "story-saved",
+      glyph: "check",
+      heading: confirmation,
+      record: { byline: storyByline(null, story), label: line.label, status: line.key },
+      lead,
+    });
+    lookUpSavedTitle(story, work, alreadyInLibrary);
+  }
+  setEarnedCheck("popup-earned-save", "pass", "Saved", "Saved to Trace");
+  setEarnedResult("success", `${confirmation}.`, "Trace will update your chapter as you read.");
+  configureEarnedActions({ label: "Keep reading", action: "close", emphasis: "secondary" });
+}
+
+function renderEarnedDelayed(story) {
+  setEarnedCopy({
+    stateCode: "still-saving",
+    heading: "Still saving…",
+    lead: "Keep reading. If it’s not in your Library in a minute, reload this page.",
+  });
+  setEarnedResult("checking", "Still saving.",
+    "Keep reading. If it’s not in your Library in a minute, reload this page.");
+  configureEarnedActions(
+    { label: "Keep reading", action: "close", emphasis: "secondary" },
+    { label: "Check again", action: "check_story", emphasis: "tertiary" },
+  );
+}
+
+function renderEarnedUnavailable(story) {
+  setEarnedCopy({
+    stateCode: "story-unavailable",
+    heading: "This story isn’t available",
+    lead: "It may be deleted or locked. Nothing was saved.",
+  });
+  setEarnedCheck("popup-earned-story", "fail", "Unavailable", "Story page");
+  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Website access");
+  setEarnedCheck("popup-earned-save", "waiting", "Not saved", "Saved to Trace");
+  setEarnedResult("failure", "This story isn’t available.", "Nothing was saved.");
+  configureEarnedActions({ label: "Close", action: "close", emphasis: "tertiary" });
+}
+
+function renderEarnedConnectAccount(story) {
+  setEarnedCopy({
+    stateCode: "finish-setup",
+    heading: "Finish setup in the Trace app",
+    lead: `Create an account or sign in, then come back to ${story?.kind === "archive" ? "any story" : "this story"}. Trace saves it as you read.`,
+  });
+  setEarnedResult("failure", "Finish setup in the Trace app.", "");
+  configureEarnedActions({ label: "Open Trace", action: "open_connect", emphasis: "primary" });
+}
+
+function renderEarnedConnectingAccount() {
+  setEarnedCopy({
+    stateCode: "connecting-account",
+    heading: "Connecting to your account…",
+    lead: "Checking the Trace app for your account.",
+  });
+  setEarnedResult("checking", "Connecting to your account.", "");
+  configureEarnedActions({ hidden: true });
+}
+
+function renderEarnedAccountUnreachable(story) {
+  setEarnedCopy({
+    stateCode: "account-unreachable",
+    glyph: "alert",
+    glyphTone: "warning",
+    heading: "Trace couldn’t connect to your account",
+    lead: `Your Library is safe. Open Trace and check you’re signed in, then come back to ${story?.kind === "archive" ? "any story" : "this story"}.`,
+  });
+  setEarnedResult("failure", "Trace couldn’t connect to your account.", "");
+  configureEarnedActions(
+    { label: "Open Trace", action: "open_connect", emphasis: "primary" },
+    { label: "Try again", action: "connect_account", emphasis: "tertiary" },
+  );
+}
+
+function renderEarnedOtherAccount() {
+  setEarnedCopy({
+    stateCode: "other-account",
+    glyph: "person",
+    heading: "Safari was signed in to another account",
+    lead: "Trace signed it out so nothing mixes. Open Trace to link Safari to the account you use there. Nothing was saved.",
+  });
+  setEarnedResult("failure", "Safari was signed in to another account.", "Nothing was saved.");
+  configureEarnedActions({ label: "Open Trace", action: "open_connect", emphasis: "primary" });
+}
+
+function renderEarnedCheckingLibrary() {
+  setEarnedCopy({
+    stateCode: "checking",
+    heading: "This story",
+    record: { heading: true, label: "Checking your Library…", status: "CHECKING", tone: "secondary" },
+  });
+  const heading = document.getElementById("popup-earned-heading");
+  void readActiveStoryIdentity().then((identity) => {
+    if (document.body.dataset.tracePopupStateCode !== "checking" || !identity?.title || !heading) return;
+    heading.textContent = identity.title;
+    const byline = document.getElementById("popup-earned-record-byline");
+    if (byline) {
+      byline.textContent = storyByline(identity, earnedCurrentPage);
+      byline.hidden = !byline.textContent;
+    }
+  });
+  setEarnedResult("checking", "Checking your Library.", "");
+  configureEarnedActions({ hidden: true });
+}
+
+function renderEarnedLibraryFull(onUnsavedStory) {
+  setEarnedCopy({
+    stateCode: "library-full",
+    glyph: "tray",
+    heading: "Your Library is full",
+    lead: onUnsavedStory
+      ? `${libraryFullLead(popupModel.libraryLimit)} This story wasn’t added.`
+      : libraryFullLead(popupModel.libraryLimit),
+  });
+  setEarnedResult("failure", "Your Library is full.", onUnsavedStory ? "This story wasn’t added." : "");
+  configureEarnedActions(
+    { label: "See Trace Unlimited", action: "open_upgrade", emphasis: "primary" },
+    { label: "Manage library", action: "open_app", emphasis: "tertiary" },
+  );
+}
+
+const APP_ACCOUNT_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000]);
+const APP_ACCOUNT_RECHECK_MS = 1200;
+const APP_ACCOUNT_WAIT_LIMIT_MS = 10000;
+
+function appAccountAnswer(snapshot) {
+  const state = snapshot?.state;
+  const reason = snapshot?.reason || "none";
+  if (state === "connected") return "connected";
+  if (state === "initializing" || state === "connecting" || state === "verifying") return "pending";
+  if (state === "signed_out") return reason === "credential_absent" ? "none" : "unknown";
+  if (state === "reconnect_required") {
+    if (reason === "identity_conflict") return "other_account";
+    if (reason === "credential_absent" || reason === "credential_rejected") return "refused";
+  }
+  return state ? "other" : "unknown";
+}
+
+let accountWait = null;
+
+function accountWaitSettled(wait) {
+  return wait.view === "none" || wait.view === "unreachable" || wait.view === "other_account";
+}
+
+function clearAccountWaitTimers(wait) {
+  if (wait.timer !== null) clearTimeout(wait.timer);
+  if (wait.limit !== null) clearTimeout(wait.limit);
+  wait.timer = null;
+  wait.limit = null;
+}
+
+function endAccountWait() {
+  if (accountWait) clearAccountWaitTimers(accountWait);
+  accountWait = null;
+}
+
+function showAccountWaitView(wait, view) {
+  wait.view = view;
+  if (wait.generalView && !showAppLinkView()) return;
+  if (view === "connecting") renderEarnedConnectingAccount();
+  else if (view === "none") renderEarnedConnectAccount(wait.story);
+  else if (view === "other_account") renderEarnedOtherAccount();
+  else renderEarnedAccountUnreachable(wait.story);
+}
+
+function settleAccountWait(wait, view) {
+  clearAccountWaitTimers(wait);
+  showAccountWaitView(wait, view);
+}
+
+function armAccountWaitLimit(wait) {
+  if (wait.limit !== null) clearTimeout(wait.limit);
+  wait.limit = setTimeout(() => {
+    wait.limit = null;
+    if (accountWait !== wait) return;
+    if (!accountWaitSettled(wait)) settleAccountWait(wait, "unreachable");
+  }, APP_ACCOUNT_WAIT_LIMIT_MS);
+}
+
+function waitForAppAccount(story, { connected, other = null, generalView = false, settled = null }, firstReply) {
+  if (accountWait) return;
+  const wait = {
+    story, connected, other, generalView,
+    attempt: 0, timer: null, limit: null, asking: false, recheckedNone: false, view: null,
+  };
+  accountWait = wait;
+  if (settled) {
+    settleAccountWait(wait, settled);
+    return;
+  }
+  armAccountWaitLimit(wait);
+  if (firstReply !== undefined) takeAccountAnswer(wait, firstReply);
+  else askForAppAccount(wait);
+}
+
+function askForAppAccount(wait, { again = false } = {}) {
+  if (accountWait !== wait || (wait.asking && !again)) return;
+  if (wait.timer !== null) clearTimeout(wait.timer);
+  wait.timer = null;
+  wait.asking = true;
+  wait.reads = (wait.reads ?? 0) + 1;
+  const read = wait.reads;
+  const sequence = nextSessionSequence();
+  sendKernelRuntimeMessage({ type: "TRACE_SESSION_GET_SNAPSHOT" }, (response) => {
+    if (accountWait !== wait) return;
+    const latest = read === wait.reads;
+    if (!latest && ["unknown", "pending"].includes(appAccountAnswer(response?.snapshot))) return;
+    wait.asking = false;
+    sessionReplyTaken(sequence, response);
+    takeAccountAnswer(wait, response);
+  });
+}
+
+function takeAccountAnswer(wait, response) {
+  const answer = appAccountAnswer(response?.snapshot);
+  if (answer === "connected") {
+    endAccountWait();
+    wait.connected(response);
+    return;
+  }
+  if (answer === "other" && wait.other) {
+    endAccountWait();
+    wait.other(response);
+    return;
+  }
+  if (answer === "unknown" || answer === "pending") {
+    if (accountWaitSettled(wait)) return;
+    const delay = APP_ACCOUNT_RETRY_DELAYS_MS[wait.attempt];
+    if (delay === undefined) {
+      settleAccountWait(wait, "unreachable");
+      return;
+    }
+    wait.attempt += 1;
+    showAccountWaitView(wait, "connecting");
+    wait.timer = setTimeout(() => askForAppAccount(wait), delay);
+    return;
+  }
+  if (answer === "none") {
+    settleAccountWait(wait, "none");
+    if (!wait.recheckedNone) {
+      wait.recheckedNone = true;
+      wait.timer = setTimeout(() => askForAppAccount(wait), APP_ACCOUNT_RECHECK_MS);
+    }
+    return;
+  }
+  settleAccountWait(wait, answer === "other_account" ? "other_account" : "unreachable");
+}
+
+function accountMayHaveConnected() {
+  if (accountWait && !accountWait.asking && !accountWaitSettled(accountWait) && accountWait.attempt > 0) accountWait.attempt -= 1;
+  if (accountWait) askForAppAccount(accountWait);
+}
+
+const ACCOUNT_RESOLUTION_LIMIT = 2;
+let accountResolutions = 0;
+
+function resolveAccountForStory(story, onConnected) {
+  stopStoryConfirmation();
+  if (accountWait) return;
+  const general = kernelPopupInitialized;
+  const handlers = general
+    ? { connected: kernelAccountConnected, other: kernelAccountOther, generalView: true }
+    : { connected: onConnected };
+  accountResolutions += 1;
+  if (accountResolutions > ACCOUNT_RESOLUTION_LIMIT) {
+    waitForAppAccount(story, { ...handlers, settled: "unreachable" });
+    return;
+  }
+  if (general) {
+    kernelSnapshotProviderAttempt = 0;
+    requestKernelSnapshot();
+    return;
+  }
+  waitForAppAccount(story, handlers);
+}
+
+function retryAppAccount() {
+  accountResolutions = 0;
+  const wait = accountWait;
+  if (!wait) {
+    renderEarnedConnectingAccount();
+    kernelSnapshotProviderAttempt = 0;
+    requestKernelSnapshot();
+    return;
+  }
+  clearAccountWaitTimers(wait);
+  wait.attempt = 0;
+  wait.recheckedNone = false;
+  showAccountWaitView(wait, "connecting");
+  armAccountWaitLimit(wait);
+  askForAppAccount(wait, { again: true });
+}
+
+let storyConfirmation = null;
+
+function stopStoryConfirmation() {
+  if (storyConfirmation?.timer) clearTimeout(storyConfirmation.timer);
+  storyConfirmation = null;
+}
+
+async function checkConfirmedStory() {
+  const watch = storyConfirmation;
+  if (!watch) return;
+  const state = await new Promise((resolve) =>
+    sendKernelRuntimeMessage({ type: "TRACE_POPUP_GET_STATE" }, resolve),
+  );
+  if (storyConfirmation !== watch) return;
+  if (!state || state.ok !== true) return;
+  if (state.authState?.state && state.authState.state !== "connected" && state.authState.state !== "connecting" && state.authState.state !== "verifying") {
+    watch.render.connect();
+    return;
+  }
+  if (state.activeWork && state.activeWork.status === "saved") {
+    const identity = watch.identity?.title ? watch.identity : await readActiveStoryIdentity();
+    if (storyConfirmation !== watch) return;
+    stopStoryConfirmation();
+    void recordEarnedEvent("story_confirmed_in_popup");
+    watch.render.saved(state.activeWork, identity, watch.firstCheck);
+    return;
+  }
+  if (state.activeStoryUnavailable === true) {
+    stopStoryConfirmation();
+    watch.render.unavailable();
+    return;
+  }
+  watch.firstCheck = false;
+}
+
+function watchForConfirmedStory(story, render, { firstCheck = true } = {}) {
+  stopStoryConfirmation();
+  storyConfirmation = { story, render, identity: null, timer: null, firstCheck };
+  const watch = storyConfirmation;
+  void readActiveStoryIdentity().then((identity) => {
+    if (storyConfirmation === watch) watch.identity = identity;
+  });
+  watch.timer = setTimeout(() => {
+    if (storyConfirmation !== watch) return;
+    void checkConfirmedStory().then(() => {
+      if (storyConfirmation !== watch) return;
+      void recordEarnedEvent("story_confirmation_delayed");
+      render.delayed();
+    });
+  }, STORY_CONFIRMATION_PATIENCE_MS);
+  void checkConfirmedStory();
+}
+
+function earnedStoryRender(story) {
+  return {
+    saved: (work, identity, already) => renderEarnedSaved(story, work, identity, already),
+    delayed: () => renderEarnedDelayed(story),
+    unavailable: () => renderEarnedUnavailable(story),
+    connect: () => resolveAccountForStory(story, () => {
+      renderEarnedAccessPending(story);
+      watchForConfirmedStory(story, earnedStoryRender(story), { firstCheck: false });
+    }),
+  };
+}
+
+function earnedRunVerified(onboarding, readiness) {
+  const lastArchiveSeenAt = readiness?.lastArchiveSeenAt;
+  if (typeof lastArchiveSeenAt !== "number" || lastArchiveSeenAt <= 0) {
+    return false;
+  }
+
+  return !onboarding.grantAt || lastArchiveSeenAt > onboarding.grantAt;
+}
+
+async function reconcileEarnedRegistration() {
+  return extensionPromiseCall(ext.runtime, "sendMessage", [
+    { type: "TRACE_EARNED_PERMISSION_RECONCILE" },
+  ]);
+}
+
+function earnedWorkKey(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    const ao3 = url.pathname.match(/\/works\/(\d+)/);
+    if (ao3 && !/fanfiction\.net$/i.test(url.hostname)) return `ao3:${ao3[1]}`;
+    const ffn = url.pathname.match(/\/s\/(\d+)/);
+    if (ffn && /fanfiction\.net$/i.test(url.hostname)) return `ffn:${ffn[1]}`;
+  } catch {
+  }
+  return null;
+}
+
+async function readKnownInLibrary(rawUrl) {
+  const workKey = earnedWorkKey(rawUrl);
+  if (!workKey) return false;
+  try {
+    const stored = await earnedStorageGet(["libraryOverlayCache"]);
+    const entry = stored?.libraryOverlayCache?.entries?.[workKey];
+    return Boolean(entry && typeof entry.entryId === "string" && entry.entryId);
+  } catch {
+    return false;
+  }
+}
+
+const FIRST_TAP_SHEET = EARNED_PERMISSION_ONBOARDING?.registrationMode === "dynamic";
+const FIRST_TAP_SAVES_ON_OPEN = FIRST_TAP_SHEET && EARNED_PERMISSION_ONBOARDING?.firstTapSave === true;
+const FIRST_TAP_POPUP_PORT = "trace-first-tap-popup-v1";
+const SETUP_STEP_MESSAGE = "TRACE_SETUP_STEP";
+let setupSheetOpenedSent = false;
+let firstTapPort = null;
+let firstTapStory = null;
+let firstTapTab = null;
+let firstTapPatience = null;
+let firstTapBusy = null;
+let firstTapLooks = 0;
+let firstTapSaveDelivery = null;
+const FIRST_TAP_SAVE_ANSWER_MS = 4_000;
+const FIRST_TAP_BUSY_LIMIT_MS = 30_000;
+const FIRST_TAP_PIN_SHARE = 0.6;
+const FIRST_TAP_SCROLL_FOOT = 8;
+const FIRST_TAP_UNPINNED_GAP = 16;
+let firstTapButtonGap = 0;
+let firstTapSetAside = false;
+let firstTapLastView = null;
+let firstTapAccess = null;
+let firstTapAsk = null;
+let firstTapAccessWatched = false;
+const FIRST_TAP_ASK_REREAD_MS = 2_000;
+const FIRST_TAP_YES_LOOKS_MS = Object.freeze([1_000, 2_000, 4_000]);
+let firstTapAccessHeard = 0;
+let firstTapOrder = 0;
+let firstTapAccessTaken = 0;
+const firstTapPassingLooks = new Set();
+let firstTapAccessChecking = 0;
+const FIRST_TAP_ACCESS_CHECKING_MS = 12_000;
+let firstTapAnswerWait = null;
+const FIRST_TAP_ASK_DEADLINE_MS = 60_000;
+let firstTapSavedDrawn = false;
+let earnedAllowedBeforeUpdate = false;
+let firstTapDrawn = null;
+let firstTapConfirmationDelivered = false;
+
+const FIRST_TAP_WORDS = Object.freeze({
+  storyStandIn: "This story",
+  connecting: "Connecting to your account…",
+  accountMissingHeading: "Open the Trace app first",
+  accountMissingBody: "Safari doesn’t have your Trace sign-in yet. Open the Trace app, then come back and tap Trace again.",
+  accountUnreachableHeading: "Trace can’t reach your account right now",
+  accountUnreachableBody: "Check your connection, then try again.",
+  reconnectHeading: "Sign in again in the Trace app",
+  reconnectBody: "Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again.",
+  saveThisStory: "Save this story",
+  automaticSavingOffHeading: "Automatic saving is off",
+  turnAutomaticSavingOn: "Turn automatic saving on",
+  saving: "Saving to your Library…",
+  stillConfirmingHeading: "Still confirming your story",
+  stillConfirmingBody: "Trace hasn’t heard back yet. It may already be saved.",
+  savedKicker: "Saved to your Library",
+  alreadyKicker: "Already in your Library",
+  inLibraryKicker: "In your Library",
+  askHeading: "Let Trace save stories automatically",
+  askBody: "Tap Allow below, then <b>Always Allow</b>. Safari needs your permission before Trace can save as you read.",
+  askBodySpoken: "Tap Allow below, then Always Allow. Safari needs your permission before Trace can save as you read.",
+  rule: "Tap <b>Always Allow</b>, not the blue <b>Allow for One Day</b>.",
+  ruleEveryButtonBlue: "Tap <b>Always Allow</b>, not <b>Allow for One Day</b>.",
+  ruleSpoken: "Tap Always Allow, not Allow for One Day.",
+  allow: "Allow AO3 and FanFiction.net",
+  notNow: "Not now",
+  waitingForSafari: "Waiting for Safari…",
+  keepReading: "Keep reading",
+  tryAgain: "Try again",
+  checkAgain: "Check again",
+  checking: "Checking…",
+  close: "Close",
+  unconfirmedHeading: "Trace couldn’t confirm this save",
+  unconfirmedBody: "It may have saved anyway. Check again to find out.",
+  stillUnknownHeading: "Trace still couldn’t check",
+  stillUnknownBody: "Look for it in your Library in the Trace app, or check again later.",
+  unavailableHeading: "This story isn’t available",
+  unavailableBody: "It may be deleted or locked, so Trace can’t read it.",
+  notSentHeading: "The save wasn’t sent",
+  notSentBody: "This tap added nothing to your Library.",
+  notInLibraryHeading: "This story isn’t in your Library",
+  notInLibraryBody: "Trace checked and didn’t find it.",
+  refusedHeading: "Trace couldn’t save this story",
+  refusedBody: "It wasn’t added to your Library. Try again in a moment.",
+  allowedKicker: "AO3 and FanFiction.net allowed",
+  allowedHeading: "Trace now saves as you read",
+  allowedBody: "Any story you open on AO3 or FanFiction.net is saved, with the chapter you’re on. Find them in the Trace app.",
+  allowedOffHeading: "Automatic saving is off",
+  allowedOffBody: "Right now Trace only saves a story when you tap Save this story.",
+  registrationFailedHeading: "Automatic saving didn’t start",
+  registrationFailedBody: "Safari said yes, but Trace couldn’t start saving. Try again.",
+  notAllowedHeading: "Trace will save when you tap it",
+  notAllowedBody: "To save another story, open Trace from the Page Menu on it. You can let it save by itself any time.",
+  notAllowedOnRequestHeading: "Trace saves when you ask",
+  notAllowedOnRequestBody: "To save another story, open Trace from the Page Menu on it and tap Save this story.",
+  listAskHeading: "Let Trace save stories as you read",
+  listAskBody: "This page isn’t a story. Allow AO3 and FanFiction.net, then open any story and Trace saves it.",
+  listReadyHeading: "Open a story to save it",
+  listReadyBody: "Trace saves any story you open on AO3 or FanFiction.net.",
+  partialHeading: "Safari didn’t allow every page",
+  partialBody: "Tap Allow again and choose Always Allow, so Trace can save on every AO3 and FanFiction.net page.",
+  againKicker: "Safari needs your OK again",
+  againHeading: "Let Trace save by itself again",
+  againBody: "After the update, Safari asks once more. It lists AO3 and FanFiction.net’s 5 addresses.",
+  notKnownHeading: "Trace couldn’t tell what you chose",
+  notKnownBody: "You may have allowed AO3 and FanFiction.net already. Tap Check again, or Allow to ask again.",
+});
+
+function firstTapSend(command, detail = {}) {
+  if (!firstTapPort) return false;
+  try {
+    const order = firstTapOrder + 1;
+    firstTapPort.postMessage({ command, ...firstTapTab, ...detail, order });
+    firstTapOrder = order;
+    if (command === "access_waiting") firstTapPassingLooks.add(order);
+    return true;
+  } catch {
+    firstTapPort = null;
+    return false;
+  }
+}
+
+function firstTapTabIsPrivate(tab) {
+  const said = [tab?.incognito, ext.extension?.inIncognitoContext].filter(
+    (value) => typeof value === "boolean",
+  );
+  return said.length === 0 ? null : said.includes(true);
+}
+
+function setFirstTapState(name) {
+  document.body.dataset.traceFirstTapState = name;
+}
+
+function firstTapSpoken(words) {
+  const said = String(words || "").replace(/…$/, "").trim();
+  return !said || /[.!?]$/.test(said) ? said : `${said}.`;
+}
+
+function safariQuestionButtonsAreAllBlue() {
+  const agent = navigator.userAgent || "";
+  const safari = agent.match(/\bVersion\/(\d+)/);
+  if (safari) return Number(safari[1]) < 26;
+  const system = agent.match(/\bOS (\d+)_/);
+  return Boolean(system) && Number(system[1]) < 18;
+}
+
+function setSpokenAlternative(element, spoken) {
+  if (!element || !spoken) return;
+  const shown = document.createElement("span");
+  shown.setAttribute("aria-hidden", "true");
+  shown.append(...element.childNodes);
+  const said = document.createElement("span");
+  said.className = "popup-earned-internal";
+  said.textContent = spoken;
+  element.replaceChildren(shown, said);
+}
+
+function firstTapTextBox(name) {
+  const box = document.createElement("div");
+  box.id = `popup-earned-${name}`;
+  box.className = `popup-earned-${name}`;
+  const heading = document.createElement("h2");
+  heading.id = `popup-earned-${name}-heading`;
+  heading.className = `popup-earned-${name}-heading`;
+  const body = document.createElement("p");
+  body.id = `popup-earned-${name}-body`;
+  body.className = `popup-earned-${name}-body`;
+  box.append(heading, body);
+  return box;
+}
+
+function firstTapAskBox(create) {
+  let box = document.getElementById("popup-earned-ask");
+  if (box || !create) return box;
+  const before = document.getElementById("popup-earned-note") || earnedLeadRow();
+  if (!before) return null;
+  box = firstTapTextBox("ask");
+  box.firstElementChild.tabIndex = -1;
+  before.after(box);
+  return box;
+}
+
+function firstTapNoteBox(create) {
+  let box = document.getElementById("popup-earned-note");
+  if (box || !create) return box;
+  const lead = earnedLeadRow();
+  if (!lead) return null;
+  box = firstTapTextBox("note");
+  const action = document.createElement("button");
+  action.id = "popup-earned-note-action";
+  action.type = "button";
+  action.addEventListener("click", () => runEarnedAction(action));
+  box.append(action);
+  lead.after(box);
+  return box;
+}
+
+function firstTapScrollActions(scroll, create) {
+  let holder = document.getElementById("popup-earned-scroll-actions");
+  if (holder || !create || !scroll) return holder;
+  holder = document.createElement("div");
+  holder.id = "popup-earned-scroll-actions";
+  holder.className = "popup-earned-actions";
+  scroll.append(holder);
+  return holder;
+}
+
+function moveKeepingFocus(element, parent) {
+  if (!element || !parent || element.parentNode === parent) return;
+  const focused = document.activeElement === element;
+  parent.append(element);
+  if (focused) element.focus({ preventScroll: true });
+}
+
+function returnFirstTapSecondary() {
+  const pin = document.getElementById("popup-earned-pin");
+  moveKeepingFocus(document.getElementById("popup-earned-secondary"), pin?.querySelector(".popup-earned-actions"));
+  const holder = document.getElementById("popup-earned-scroll-actions");
+  if (holder) holder.hidden = true;
+}
+
+function placeFirstTapSecondary(scroll, pin, textAx) {
+  const primary = document.getElementById("popup-earned-primary");
+  const secondary = document.getElementById("popup-earned-secondary");
+  const home = pin.querySelector(".popup-earned-actions");
+  if (!scroll || !primary || !secondary || !home) return false;
+  const away = secondary.parentNode !== home;
+  const shown = (element) => !element.hidden && !element.closest("[hidden]");
+  let short = false;
+  if (!textAx && !pin.hidden && !primary.hidden) {
+    const second = shown(secondary) ? secondary.offsetHeight : 0;
+    if (!away && second > 0) {
+      firstTapButtonGap = Math.max(0, secondary.offsetTop - (primary.offsetTop + primary.offsetHeight));
+    }
+    const between = second > 0 ? firstTapButtonGap : 0;
+    const pinned = pin.offsetHeight - (away ? 0 : second + between);
+    const together = pinned + between + second;
+    const content = [...scroll.children].filter((child) => child.id !== "popup-earned-scroll-actions" && shown(child)).at(-1);
+    const contentHeight = content ? content.offsetTop + content.offsetHeight - scroll.offsetTop : 0;
+    const ordinary = contentHeight + FIRST_TAP_SCROLL_FOOT +
+      (together > window.innerHeight * 0.3 ? FIRST_TAP_UNPINNED_GAP : 0) + together;
+    short = ordinary > window.innerHeight + 1 && pinned <= window.innerHeight * FIRST_TAP_PIN_SHARE;
+  }
+  if (!short) {
+    if (away) returnFirstTapSecondary();
+    return false;
+  }
+  const holder = firstTapScrollActions(scroll, true);
+  if (secondary.hidden) {
+    if (holder) holder.hidden = true;
+    return true;
+  }
+  if (holder) {
+    holder.hidden = false;
+    moveKeepingFocus(secondary, holder);
+  }
+  return true;
+}
+
+const FIRST_TAP_MOTIONS = Object.freeze(["popup-first-tap-fade", "popup-first-tap-rise"]);
+
+function clearFirstTapMotion() {
+  for (const element of document.querySelectorAll(FIRST_TAP_MOTIONS.map((name) => `.${name}`).join(","))) {
+    element.classList.remove(...FIRST_TAP_MOTIONS);
+  }
+}
+
+function playFirstTapMotion(motion, elements) {
+  for (const element of elements) {
+    if (!element) continue;
+    void element.offsetWidth;
+    element.classList.add(motion);
+  }
+}
+
+function firstTapRecord(view) {
+  const identity = view?.story ? { ok: true, ...view.story } : null;
+  const title = storyTitle(identity) || FIRST_TAP_WORDS.storyStandIn;
+  const author = typeof identity?.author === "string" ? identity.author.trim() : "";
+  const site = storyByline(null, { site: identity?.site || firstTapStory?.site || "" });
+  const byline = author ? `${author} · ${site}` : site;
+  const record = {
+    title,
+    byline,
+    spokenByline: site ? (author ? `by ${author}, on ${site}.` : `on ${site}.`) : "",
+    spokenName: [title, author ? `by ${author}` : "", site ? `on ${site}` : ""].filter(Boolean).join(", "),
+  };
+  if (view?.state !== "confirmed") return record;
+  const line = recordLine(view.entry);
+  const status = RECORD_STATUS_LABELS[line.key];
+  return {
+    ...record,
+    label: line.label,
+    status: line.key,
+    spokenLabel: line.place ? `${status}. ${line.place}.` : `${status}.`,
+  };
+}
+
+function firstTapSaveKicker(view) {
+  if (view?.state !== "confirmed") return {};
+  if (view.provenance === "saved_now") return { kicker: FIRST_TAP_WORDS.savedKicker, kickerIcon: "check" };
+  if (view.provenance === "already") return { kicker: FIRST_TAP_WORDS.alreadyKicker };
+  return { kicker: FIRST_TAP_WORDS.inLibraryKicker, kickerIcon: "check" };
+}
+
+function drawFirstTapSheet(name, {
+  kicker = "",
+  kickerIcon = "",
+  heading,
+  glyph = "",
+  glyphTone = "",
+  body = "",
+  bodyMarkup = "",
+  prompt = false,
+  record = null,
+  recordAfterBody = false,
+  recordAfterKicker = false,
+  note = null,
+  ask = null,
+  rule = false,
+  primary = { hidden: true },
+  secondary = null,
+  result = "checking",
+  announce = null,
+  motion = "",
+}) {
+  const drawn = `${name}${ask ? "+ask" : ""}`;
+  const changed = firstTapDrawn !== drawn;
+  firstTapDrawn = drawn;
+  setFirstTapState(name);
+  setEarnedCopy({
+    stateCode: `first-tap-${name}`,
+    kicker,
+    kickerIcon,
+    glyph,
+    glyphTone,
+    heading,
+    lead: body,
+    leadMarkup: bodyMarkup,
+    record,
+    ruleMarkup: rule
+      ? (safariQuestionButtonsAreAllBlue() ? FIRST_TAP_WORDS.ruleEveryButtonBlue : FIRST_TAP_WORDS.rule)
+      : "",
+  });
+  placeEarnedRecord(recordAfterBody, recordAfterKicker);
+  if (record) {
+    setSpokenAlternative(document.getElementById("popup-earned-record-byline"), record.spokenByline);
+    setSpokenAlternative(document.getElementById("popup-earned-record-label"), record.spokenLabel);
+  }
+  const noteBox = firstTapNoteBox(Boolean(note));
+  if (noteBox) {
+    noteBox.hidden = !note;
+    document.getElementById("popup-earned-note-heading").textContent = note?.heading || "";
+    document.getElementById("popup-earned-note-body").textContent = note?.body || "";
+    setEarnedAction(document.getElementById("popup-earned-note-action"), note?.action || { hidden: true });
+  }
+  const askBox = firstTapAskBox(Boolean(ask));
+  if (askBox) {
+    askBox.hidden = !ask;
+    document.getElementById("popup-earned-ask-heading").textContent = ask?.heading || "";
+    const askBody = document.getElementById("popup-earned-ask-body");
+    setEarnedEmphasizedCopy(askBody, ask?.body || "");
+    if (ask) {
+      showSafariPrompt(askBody);
+      document.getElementById("popup-earned-primary")?.setAttribute("aria-describedby", "popup-earned-ask-body");
+    }
+  }
+  if (prompt) {
+    showSafariPrompt(document.getElementById("popup-earned-lead"));
+    document.getElementById("popup-earned-primary")?.setAttribute("aria-describedby", "popup-earned-lead");
+  }
+  const ruleEl = document.getElementById("popup-earned-rule");
+  const primaryButton = document.getElementById("popup-earned-primary");
+  if (rule) {
+    setSpokenAlternative(ruleEl, FIRST_TAP_WORDS.ruleSpoken);
+    primaryButton?.setAttribute("aria-describedby", "popup-earned-rule");
+  }
+  setEarnedResult(result, announce ?? [heading, body].map(firstTapSpoken).filter(Boolean).join(" "), "");
+  configureEarnedActions(primary, secondary);
+  showFirstTapBusy();
+  if (!changed) return;
+  clearFirstTapMotion();
+  const section = document.getElementById("popup-earned-permission");
+  const pin = document.getElementById("popup-earned-pin");
+  if (motion === "settled") {
+    playFirstTapMotion("popup-first-tap-fade", [section?.querySelector(".popup-earned-scroll"), pin]);
+  }
+}
+
+function leaveFirstTapSheet() {
+  firstTapDrawn = null;
+  endFirstTapBusy();
+  clearFirstTapMotion();
+  resetEarnedSheetExtras();
+  returnFirstTapSecondary();
+  delete document.body.dataset.traceFirstTapState;
+}
+
+function holdFirstTapButton(button, work, label = "", resend = null) {
+  if (firstTapBusy || !button) return;
+  firstTapLooks += 1;
+  const busy = {
+    look: firstTapLooks, timer: null, resendTimer: null, button: button.id, action: button.dataset.earnedAction, label,
+  };
+  firstTapBusy = busy;
+  busy.timer = setTimeout(() => {
+    busy.timer = null;
+    if (firstTapBusy === busy && !firstTapSetAside) redrawFirstTapAloud();
+  }, FIRST_TAP_BUSY_LIMIT_MS);
+  if (resend) {
+    busy.resendTimer = setTimeout(() => {
+      busy.resendTimer = null;
+      if (firstTapBusy === busy && !firstTapSetAside) resend(busy.look);
+    }, FIRST_TAP_SAVE_ANSWER_MS);
+  }
+  showFirstTapBusy();
+  if (label) setEarnedResult("checking", firstTapSpoken(label), "");
+  work(busy.look);
+}
+
+function showFirstTapBusy() {
+  const busy = firstTapBusy;
+  const button = busy ? document.getElementById(busy.button) : null;
+  if (!button || button.hidden || button.dataset.earnedAction !== busy.action) return;
+  setEarnedAction(button, {
+    label: busy.label || button.textContent, action: "", disabled: true, emphasis: button.dataset.emphasis,
+  });
+}
+
+function endFirstTapBusy() {
+  const busy = firstTapBusy;
+  if (!busy) return false;
+  if (busy.timer !== null) clearTimeout(busy.timer);
+  if (busy.resendTimer) clearTimeout(busy.resendTimer);
+  firstTapBusy = null;
+  return true;
+}
+
+function redrawFirstTapAloud() {
+  endFirstTapBusy();
+  lastEarnedAnnouncement = "";
+  drawFirstTap();
+}
+
+function firstTapLook(command, look) {
+  if (!firstTapPort && firstTapStory && firstTapTab) {
+    endFirstTapBusy();
+    startFirstTap(firstTapStory, firstTapTab);
+    return;
+  }
+  firstTapSend(command, { look });
+}
+
+function resendFirstTapLook(command, look) {
+  if (!firstTapStory || !firstTapTab) return;
+  dropFirstTapPort();
+  if (!connectFirstTapPort()) return;
+  if (command !== "open") firstTapSend("open");
+  firstTapSend(command, { look });
+}
+
+function focusFirstTapAsk() {
+  const ask = document.getElementById("popup-earned-ask");
+  const heading = ask && !ask.hidden
+    ? document.getElementById("popup-earned-ask-heading")
+    : document.getElementById("popup-earned-heading");
+  heading?.focus();
+}
+
+const firstTapButton = Object.freeze({
+  keepReading: Object.freeze({ label: FIRST_TAP_WORDS.keepReading, action: "close", emphasis: "secondary" }),
+  notNow: Object.freeze({ label: FIRST_TAP_WORDS.notNow, action: "close", emphasis: "tertiary" }),
+  allow: Object.freeze({ label: FIRST_TAP_WORDS.allow, action: "first_tap_allow", emphasis: "primary" }),
+  waiting: Object.freeze({ label: FIRST_TAP_WORDS.waitingForSafari, action: "", disabled: true, emphasis: "secondary" }),
+});
+
+function drawFirstTapConfirmed(view, { waiting = false } = {}) {
+  const name = view.provenance === "saved_now" ? "saved"
+    : view.provenance === "already" ? "already-in-library" : "in-library";
+  const confirmation = firstTapSaveKicker(view);
+  const arriving = !firstTapSavedDrawn && !waiting;
+  firstTapSavedDrawn = true;
+  if (!firstTapConfirmationDelivered) {
+    firstTapConfirmationDelivered = true;
+    void deliverFirstStoryConfirmation();
+  }
+  setEarnedCheck("popup-earned-save", "pass", "Saved", "Saved to Trace");
+  if (earnedAllowedBeforeUpdate) {
+    drawFirstTapSheet(waiting ? "access-waiting" : `${name}-again`, {
+      kicker: FIRST_TAP_WORDS.againKicker,
+      kickerIcon: "alert",
+      record: firstTapRecord(view),
+      recordAfterKicker: true,
+      heading: FIRST_TAP_WORDS.againHeading,
+      body: FIRST_TAP_WORDS.againBody,
+      rule: true,
+      primary: waiting ? firstTapButton.waiting : firstTapButton.allow,
+      secondary: firstTapButton.notNow,
+      result: "success",
+      announce: waiting
+        ? firstTapSpoken(FIRST_TAP_WORDS.waitingForSafari)
+        : [FIRST_TAP_WORDS.againKicker, FIRST_TAP_WORDS.againHeading, FIRST_TAP_WORDS.againBody].map(firstTapSpoken).join(" "),
+      motion: arriving ? "settled" : "",
+    });
+    return;
+  }
+  drawFirstTapSheet(waiting ? "access-waiting" : name, {
+    ...confirmation,
+    heading: FIRST_TAP_WORDS.askHeading,
+    bodyMarkup: FIRST_TAP_WORDS.askBody,
+    prompt: true,
+    primary: waiting ? firstTapButton.waiting : firstTapButton.allow,
+    secondary: firstTapButton.notNow,
+    result: "success",
+    announce: waiting
+      ? firstTapSpoken(FIRST_TAP_WORDS.waitingForSafari)
+      : `${firstTapSpoken(confirmation.kicker)} ${firstTapSpoken(FIRST_TAP_WORDS.askHeading)} ${FIRST_TAP_WORDS.askBodySpoken}`,
+    motion: arriving ? "settled" : "",
+  });
+}
+
+function renderFirstTapAccess(access, view) {
+  const confirmation = firstTapSaveKicker(view);
+  const allowedKicker = { kicker: FIRST_TAP_WORDS.allowedKicker, kickerIcon: "check" };
+  const savedRecord = view?.state === "confirmed" ? firstTapRecord(view) : null;
+  switch (access.state) {
+    case "waiting":
+      if (view?.state === "confirmed" || view?.state === "saving") {
+        renderFirstTapView(view, { waiting: true });
+        return;
+      }
+      setFirstTapState("access-waiting");
+      configureEarnedActions(firstTapButton.waiting, firstTapButton.notNow);
+      setEarnedResult("checking", firstTapSpoken(FIRST_TAP_WORDS.waitingForSafari), "");
+      return;
+    case "allowed":
+      if (access.account === "connected" && access.automaticSaving === "on") {
+        drawFirstTapSheet("access-allowed", {
+          ...allowedKicker,
+          heading: FIRST_TAP_WORDS.allowedHeading,
+          body: FIRST_TAP_WORDS.allowedBody,
+          record: savedRecord,
+          recordAfterBody: true,
+          primary: firstTapButton.keepReading,
+          result: "success",
+          announce: [FIRST_TAP_WORDS.allowedKicker, FIRST_TAP_WORDS.allowedHeading, FIRST_TAP_WORDS.allowedBody]
+            .map(firstTapSpoken).join(" "),
+          motion: "settled",
+        });
+      } else if (access.account === "missing" || access.account === "reconnect_required") {
+        const missing = access.account === "missing";
+        const heading = missing ? FIRST_TAP_WORDS.accountMissingHeading : FIRST_TAP_WORDS.reconnectHeading;
+        const body = missing ? FIRST_TAP_WORDS.accountMissingBody : FIRST_TAP_WORDS.reconnectBody;
+        drawFirstTapSheet(missing ? "access-allowed-account-missing" : "access-allowed-account-reconnect", {
+          ...allowedKicker,
+          heading,
+          body,
+          primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_access_check", emphasis: "primary" },
+          secondary: firstTapButton.keepReading,
+          result: "failure",
+          announce: [FIRST_TAP_WORDS.allowedKicker, heading, body].map(firstTapSpoken).join(" "),
+          motion: "settled",
+        });
+      } else if (access.automaticSaving === "off") {
+        drawFirstTapSheet("access-allowed-automatic-saving-off", {
+          ...allowedKicker,
+          heading: FIRST_TAP_WORDS.allowedOffHeading,
+          body: FIRST_TAP_WORDS.allowedOffBody,
+          primary: { label: FIRST_TAP_WORDS.turnAutomaticSavingOn, action: "first_tap_automatic_saving_on", emphasis: "primary" },
+          secondary: firstTapButton.keepReading,
+          announce: [FIRST_TAP_WORDS.allowedKicker, FIRST_TAP_WORDS.allowedOffHeading, FIRST_TAP_WORDS.allowedOffBody]
+            .map(firstTapSpoken).join(" "),
+          motion: "settled",
+        });
+      } else {
+        drawFirstTapAllowedOnly("access-allowed-unconfirmed", savedRecord, null);
+      }
+      return;
+    case "registration_unknown":
+      drawFirstTapAllowedOnly("access-registration-unknown", savedRecord, {
+        label: FIRST_TAP_WORDS.checkAgain, action: "first_tap_access_check", emphasis: "tertiary",
+      });
+      return;
+    case "registration_failed":
+      drawFirstTapSheet("access-registration-failed", {
+        ...allowedKicker,
+        heading: FIRST_TAP_WORDS.registrationFailedHeading,
+        body: FIRST_TAP_WORDS.registrationFailedBody,
+        primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_access_check", emphasis: "primary" },
+        result: "failure",
+      });
+      return;
+    case "partial":
+      drawFirstTapSheet("access-partial", {
+        ...confirmation,
+        heading: FIRST_TAP_WORDS.partialHeading,
+        body: FIRST_TAP_WORDS.partialBody,
+        rule: true,
+        primary: firstTapButton.allow,
+        secondary: firstTapButton.notNow,
+      });
+      return;
+    case "not_allowed":
+    case "could_not_ask": {
+      const onRequest = access.automaticSaving === "off" || !FIRST_TAP_SAVES_ON_OPEN;
+      drawFirstTapSheet("access-not-allowed", {
+        ...confirmation,
+        heading: onRequest ? FIRST_TAP_WORDS.notAllowedOnRequestHeading : FIRST_TAP_WORDS.notAllowedHeading,
+        body: onRequest ? FIRST_TAP_WORDS.notAllowedOnRequestBody : FIRST_TAP_WORDS.notAllowedBody,
+        primary: firstTapButton.keepReading,
+        secondary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_show_ask", emphasis: "tertiary" },
+      });
+      return;
+    }
+    default:
+      drawFirstTapSheet("access-not-known", {
+        ...confirmation,
+        heading: FIRST_TAP_WORDS.notKnownHeading,
+        body: FIRST_TAP_WORDS.notKnownBody,
+        rule: true,
+        primary: firstTapButton.allow,
+        secondary: { label: FIRST_TAP_WORDS.checkAgain, action: "first_tap_access_check", emphasis: "tertiary" },
+      });
+  }
+}
+
+function drawFirstTapAllowedOnly(name, savedRecord, secondary) {
+  drawFirstTapSheet(name, savedRecord
+    ? {
+        kicker: FIRST_TAP_WORDS.allowedKicker,
+        kickerIcon: "check",
+        heading: savedRecord.title,
+        record: { ...savedRecord, title: "", heading: true },
+        primary: firstTapButton.keepReading,
+        secondary,
+        announce: firstTapSpoken(FIRST_TAP_WORDS.allowedKicker),
+        motion: "settled",
+      }
+    : {
+        glyph: "check",
+        heading: FIRST_TAP_WORDS.allowedKicker,
+        primary: firstTapButton.keepReading,
+        secondary,
+        motion: "settled",
+      });
+}
+
+function renderFirstTapView(view, { waiting = false } = {}) {
+  const story = firstTapStory;
+  if (!view || !story) return;
+  if (view.state !== "confirmed") {
+    firstTapSavedDrawn = false;
+  }
+  stopStoryConfirmation();
+  const record = firstTapRecord(view);
+  const tryAgainAccount = { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_open", emphasis: "primary" };
+  const checkAgain = { label: FIRST_TAP_WORDS.checkAgain, action: "first_tap_check", emphasis: "primary" };
+  switch (view.state) {
+    case "opening":
+    case "account_changed":
+      drawFirstTapSheet("connecting", {
+        glyph: "progress",
+        glyphTone: "progress",
+        heading: FIRST_TAP_WORDS.connecting,
+      });
+      if (view.state === "account_changed") firstTapSend("open");
+      return;
+    case "account_missing":
+      drawFirstTapSheet("account-missing", {
+        heading: FIRST_TAP_WORDS.accountMissingHeading,
+        body: FIRST_TAP_WORDS.accountMissingBody,
+        primary: tryAgainAccount,
+        result: "failure",
+      });
+      return;
+    case "account_unknown":
+      drawFirstTapSheet("account-unreachable", {
+        heading: FIRST_TAP_WORDS.accountUnreachableHeading,
+        body: FIRST_TAP_WORDS.accountUnreachableBody,
+        primary: tryAgainAccount,
+      });
+      return;
+    case "account_reconnect_required":
+      drawFirstTapSheet("account-reconnect", {
+        heading: FIRST_TAP_WORDS.reconnectHeading,
+        body: FIRST_TAP_WORDS.reconnectBody,
+        primary: tryAgainAccount,
+        result: "failure",
+      });
+      return;
+    case "awaiting_request": {
+      const save = { label: FIRST_TAP_WORDS.saveThisStory, action: "first_tap_save", emphasis: "primary" };
+      if (view.preference === "off") {
+        drawFirstTapSheet("automatic-saving-off", {
+          heading: FIRST_TAP_WORDS.automaticSavingOffHeading,
+          record,
+          primary: save,
+          secondary: { label: FIRST_TAP_WORDS.turnAutomaticSavingOn, action: "first_tap_automatic_saving_on", emphasis: "tertiary" },
+          announce: `${firstTapSpoken(FIRST_TAP_WORDS.automaticSavingOffHeading)} ${firstTapSpoken(record.spokenName)}`,
+        });
+      } else {
+        drawFirstTapSheet("save-on-request", {
+          heading: record.title,
+          record: { ...record, title: "", heading: true },
+          primary: save,
+          announce: firstTapSpoken(record.spokenName),
+        });
+      }
+      return;
+    }
+    case "saving":
+      if (waiting || firstTapPatienceFor(view.startedAt).spent) {
+        drawFirstTapSheet(waiting ? "access-waiting" : "still-confirming", {
+          heading: record.title,
+          record: { ...record, title: "", heading: true },
+          note: {
+            heading: FIRST_TAP_WORDS.stillConfirmingHeading,
+            body: FIRST_TAP_WORDS.stillConfirmingBody,
+            action: { label: FIRST_TAP_WORDS.checkAgain, action: "first_tap_check", emphasis: "tertiary" },
+          },
+          ask: earnedAllowedBeforeUpdate
+            ? { heading: FIRST_TAP_WORDS.againHeading, body: FIRST_TAP_WORDS.againBody }
+            : { heading: FIRST_TAP_WORDS.askHeading, body: FIRST_TAP_WORDS.askBody },
+          rule: earnedAllowedBeforeUpdate,
+          primary: waiting ? firstTapButton.waiting : firstTapButton.allow,
+          secondary: firstTapButton.keepReading,
+          announce: waiting
+            ? firstTapSpoken(FIRST_TAP_WORDS.waitingForSafari)
+            : `${firstTapSpoken(FIRST_TAP_WORDS.stillConfirmingHeading)} ${FIRST_TAP_WORDS.stillConfirmingBody}`,
+        });
+        return;
+      }
+      drawFirstTapSheet("saving", {
+        heading: record.title,
+        record: {
+          ...record, title: "", heading: true, label: FIRST_TAP_WORDS.saving, status: "CHECKING", tone: "secondary",
+          spokenLabel: firstTapSpoken(FIRST_TAP_WORDS.saving),
+        },
+        announce: firstTapSpoken(FIRST_TAP_WORDS.saving),
+      });
+      return;
+    case "confirmed":
+      drawFirstTapConfirmed(view, { waiting });
+      return;
+    case "failed": {
+      if (view.reason === "story_unavailable") {
+        drawFirstTapSheet("story-unavailable", {
+          heading: FIRST_TAP_WORDS.unavailableHeading,
+          body: FIRST_TAP_WORDS.unavailableBody,
+          primary: { label: FIRST_TAP_WORDS.close, action: "close", emphasis: "tertiary" },
+          result: "failure",
+        });
+        return;
+      }
+      if (view.reason === "free_limit_reached") {
+        leaveFirstTapSheet();
+        setFirstTapState("library-full");
+        renderEarnedLibraryFull(true);
+        return;
+      }
+      if (view.dispatch === "sent_unconfirmed") {
+        drawFirstTapSheet("save-unconfirmed", {
+          heading: FIRST_TAP_WORDS.unconfirmedHeading,
+          body: FIRST_TAP_WORDS.unconfirmedBody,
+          primary: checkAgain,
+        });
+        return;
+      }
+      if (view.reason === "not_authenticated") {
+        drawFirstTapSheet("save-reconnect", {
+          heading: FIRST_TAP_WORDS.reconnectHeading,
+          body: FIRST_TAP_WORDS.reconnectBody,
+          primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_save", emphasis: "primary" },
+          result: "failure",
+        });
+        return;
+      }
+      if (view.dispatch === "not_in_library") {
+        drawFirstTapSheet("save-not-in-library", {
+          heading: FIRST_TAP_WORDS.notInLibraryHeading,
+          body: FIRST_TAP_WORDS.notInLibraryBody,
+          primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_save", emphasis: "primary" },
+          result: "failure",
+        });
+        return;
+      }
+      const added = view.dispatch !== "never_sent";
+      drawFirstTapSheet(added ? "save-refused" : "save-not-sent", {
+        heading: added ? FIRST_TAP_WORDS.refusedHeading : FIRST_TAP_WORDS.notSentHeading,
+        body: added ? FIRST_TAP_WORDS.refusedBody : FIRST_TAP_WORDS.notSentBody,
+        primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_save", emphasis: "primary" },
+        secondary: firstTapButton.notNow,
+        result: "failure",
+      });
+      return;
+    }
+    case "presence_unknown":
+      drawFirstTapSheet("still-unknown", {
+        heading: FIRST_TAP_WORDS.stillUnknownHeading,
+        body: FIRST_TAP_WORDS.stillUnknownBody,
+        primary: checkAgain,
+        secondary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_save", emphasis: "tertiary" },
+      });
+      return;
+    default:
+      firstTapSetAside = true;
+      if (firstTapPatience && firstTapPatience.timer !== null) clearTimeout(firstTapPatience.timer);
+      firstTapPatience = null;
+      stopWaitOnAnswer();
+      leaveFirstTapSheet();
+      void prepareEarnedPermissionFlow();
+  }
+}
+
+function firstTapPatienceFor(startedAt) {
+  if (firstTapPatience?.startedAt === startedAt) return firstTapPatience;
+  if (firstTapPatience && firstTapPatience.timer !== null) clearTimeout(firstTapPatience.timer);
+  const patience = { startedAt, spent: false, timer: null };
+  patience.timer = setTimeout(() => {
+    patience.timer = null;
+    patience.spent = true;
+    const view = firstTapLastView;
+    if (
+      firstTapPatience === patience && view?.state === "saving" && view.startedAt === startedAt &&
+      !firstTapAccess && !firstTapSetAside
+    ) {
+      drawFirstTap();
+    }
+  }, STORY_CONFIRMATION_PATIENCE_MS);
+  firstTapPatience = patience;
+  return patience;
+}
+
+async function turnOnAutomaticSavingFromFirstTap(look) {
+  try {
+    await earnedStorageSet({ [PREF_AUTO_TRACK_KEY]: true, prefAutoTrackSetAt: Date.now() });
+  } catch {
+  }
+  let stored = null;
+  try {
+    stored = (await earnedStorageGet([PREF_AUTO_TRACK_KEY]))?.[PREF_AUTO_TRACK_KEY];
+  } catch {
+  }
+  const input = document.getElementById("pref-auto-track");
+  if (input && typeof stored === "boolean") input.checked = stored;
+  if (stored !== true) {
+    if (!firstTapSetAside) redrawFirstTapAloud();
+    return;
+  }
+  if (firstTapAccess) void observeStorySiteAccess("access_check", { look });
+  else firstTapLook("open", look);
+}
+
+function drawFirstTap() {
+  const view = firstTapLastView;
+  const access = firstTapAccess;
+  if (!access || access.state === "not_asked") {
+    firstTapAccess = null;
+    if (view) renderFirstTapView(view);
+    return;
+  }
+  if (firstTapSaveFailed(view) && !FIRST_TAP_ALLOWED_STATES.includes(access.state)) {
+    if (access.state !== "waiting") firstTapAccess = null;
+    renderFirstTapView(view);
+    return;
+  }
+  renderFirstTapAccess(access, view);
+}
+
+const FIRST_TAP_ALLOWED_STATES = Object.freeze(["allowed", "registration_failed", "registration_unknown"]);
+
+function firstTapSaveFailed(view) {
+  return view?.state === "failed" || view?.state === "presence_unknown";
+}
+
+function endFirstTapAsk(ask) {
+  if (ask.timer !== null) clearTimeout(ask.timer);
+  ask.timer = null;
+  if (firstTapAsk === ask) firstTapAsk = null;
+}
+
+function askForStorySites() {
+  if (firstTapAsk) return;
+  const ask = { timer: null, waitedMs: 0 };
+  firstTapAsk = ask;
+  const request = extensionPromiseCall(ext.permissions, "request", [{ origins: earnedOrigins() }]);
+  firstTapSend("access_asking");
+  void recordEarnedEvent("website_access_requested");
+
+  const lookAgain = () => {
+    ask.timer = null;
+    if (firstTapAsk !== ask) return;
+    ask.waitedMs += FIRST_TAP_ASK_REREAD_MS;
+    if (ask.waitedMs >= FIRST_TAP_ASK_DEADLINE_MS) {
+      endFirstTapAsk(ask);
+      firstTapAccess = { state: "not_known" };
+      drawFirstTap();
+      void observeStorySiteAccess("access_unanswered");
+      return;
+    }
+    void observeStorySiteAccess("access_waiting", {}, { onlyIfAllowed: true });
+    ask.timer = setTimeout(lookAgain, FIRST_TAP_ASK_REREAD_MS);
+  };
+  ask.timer = setTimeout(lookAgain, FIRST_TAP_ASK_REREAD_MS);
+
+  void request
+    .then(
+      (returned) => ({ returned }),
+      () => ({ threw: true }),
+    )
+    .then((answer) => {
+      if (firstTapAsk && firstTapAsk !== ask) {
+        return observeStorySiteAccess("access_waiting", {}, { onlyIfAllowed: true });
+      }
+      if (answer.threw !== true && answer.returned !== true && answer.returned !== false) {
+        setTimeout(() => {
+          if (!firstTapAsk && firstTapAccess?.state === "not_known") {
+            void observeStorySiteAccess("access_unanswered");
+          }
+        }, FIRST_TAP_ASK_REREAD_MS);
+      }
+      if (answer.returned === true) lookAgainAfterYes();
+      return observeStorySiteAccess("access_answered", answer).then((order) => {
+        waitOnAnswer(order, answer);
+      });
+    })
+    .catch(() => undefined);
+}
+
+function waitOnAnswer(order, answer) {
+  stopWaitOnAnswer();
+  const heard = firstTapAccessHeard;
+  const port = firstTapPort;
+  const wait = { order, timer: null, checking: false };
+  wait.unheard = () => firstTapAnswerWait === wait &&
+    firstTapAccessHeard === heard && firstTapPort === port && !firstTapSetAside;
+  wait.sendAgain = (final) => {
+    wait.timer = null;
+    if (!wait.unheard()) return;
+    const stillWanted = () => final || (!wait.checking && wait.unheard());
+    void observeStorySiteAccess("access_answered", answer, { freshPort: true, stillWanted }).then(() => {
+      if (firstTapAnswerWait === wait && (final || !wait.checking)) firstTapAnswerWait = null;
+    });
+  };
+  wait.timer = setTimeout(() => wait.sendAgain(false), FIRST_TAP_SAVE_ANSWER_MS);
+  firstTapAnswerWait = wait;
+  if (order !== null && firstTapAccessChecking >= order) answerIsBeingChecked(order);
+}
+
+function answerIsBeingChecked(order) {
+  const wait = firstTapAnswerWait;
+  if (!wait || wait.checking || wait.order === null || order < wait.order || !wait.unheard()) return;
+  wait.checking = true;
+  if (wait.timer !== null) clearTimeout(wait.timer);
+  wait.timer = setTimeout(() => wait.sendAgain(true), FIRST_TAP_ACCESS_CHECKING_MS);
+}
+
+function stopWaitOnAnswer() {
+  const wait = firstTapAnswerWait;
+  firstTapAnswerWait = null;
+  if (wait && wait.timer !== null) clearTimeout(wait.timer);
+}
+
+function lookAgainAfterYes() {
+  let at = 0;
+  const look = () => {
+    if (firstTapSetAside) return;
+    const state = firstTapAccess?.state ?? null;
+    if (state !== null && state !== "not_known" && state !== "waiting") return;
+    if (!firstTapAsk && state === "not_known") void observeStorySiteAccess("access_unanswered");
+    at += 1;
+    if (at < FIRST_TAP_YES_LOOKS_MS.length) setTimeout(look, FIRST_TAP_YES_LOOKS_MS[at]);
+  };
+  setTimeout(look, FIRST_TAP_YES_LOOKS_MS[0]);
+}
+
+async function observeStorySiteAccess(
+  command, answer = {}, { onlyIfAllowed = false, freshPort = false, stillWanted = null } = {},
+) {
+  if (await readCompleteEarnedGrant().catch(() => false)) {
+    await reconcileEarnedRegistration().catch(() => null);
+  } else if (onlyIfAllowed) {
+    return null;
+  }
+  if (stillWanted && !stillWanted()) return null;
+  if (freshPort && firstTapStory && firstTapTab) {
+    dropFirstTapPort();
+    if (connectFirstTapPort()) firstTapSend("open");
+  }
+  if (!firstTapPort && firstTapStory && firstTapTab) startFirstTap(firstTapStory, firstTapTab);
+  return firstTapSend(command, answer) ? firstTapOrder : null;
+}
+
+function reobserveStorySiteAccess(permissionChanged) {
+  if (!firstTapPort || firstTapSetAside) return;
+  if (firstTapAsk) {
+    void observeStorySiteAccess("access_waiting", {}, { onlyIfAllowed: true });
+    return;
+  }
+  const state = firstTapAccess?.state ?? null;
+  if (state === "not_known") {
+    void observeStorySiteAccess("access_unanswered");
+  } else if (state === "allowed" || state === "registration_failed" || state === "registration_unknown") {
+    void observeStorySiteAccess("access_check");
+  } else if (permissionChanged && (state !== null || firstTapLastView?.state === "confirmed")) {
+    void observeStorySiteAccess("access_check");
+  }
+}
+
+function watchStorySiteAccess() {
+  if (firstTapAccessWatched) return;
+  firstTapAccessWatched = true;
+  try {
+    ext.permissions?.onAdded?.addListener(() => reobserveStorySiteAccess(true));
+    ext.permissions?.onRemoved?.addListener(() => reobserveStorySiteAccess(true));
+  } catch {
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) reobserveStorySiteAccess(false);
+  });
+  window.addEventListener("focus", () => reobserveStorySiteAccess(false));
+}
+
+function receiveStorySiteAccess(access, order) {
+  if (Number.isSafeInteger(order)) {
+    const passing = firstTapPassingLooks.delete(order);
+    if (order < firstTapAccessTaken) return false;
+    if (!passing || access.state === "allowed") {
+      firstTapAccessTaken = order;
+      for (const look of firstTapPassingLooks) if (look < order) firstTapPassingLooks.delete(look);
+    }
+  }
+  const asked = firstTapAsk;
+  if (!asked && access.state === "waiting") return false;
+  if (asked && access.state !== "waiting") endFirstTapAsk(asked);
+  if (access.state === "not_asked" && firstTapAccess === null) return false;
+  firstTapAccess = access;
+  return true;
+}
+
+function startFirstTap(story, tab) {
+  firstTapStory = story;
+  firstTapTab = Number.isInteger(tab?.tabId)
+    ? tab
+    : { tabId: tab.id, url: tab.url, private: firstTapTabIsPrivate(tab) };
+  if (!firstTapPort) {
+    if (!connectFirstTapPort()) return false;
+    watchStorySiteAccess();
+    renderFirstTapView({ state: "opening" });
+  }
+  firstTapSend("open");
+  return true;
+}
+
+function connectFirstTapPort() {
+  let port = null;
+  try {
+    port = ext.runtime.connect({ name: FIRST_TAP_POPUP_PORT });
+  } catch {
+    port = null;
+  }
+  if (!port?.postMessage || !port.onMessage) return false;
+  firstTapPort = port;
+  port.onMessage.addListener((message) => {
+    if (message && port === firstTapPort) receiveFirstTapMessage(message);
+  });
+  port.onDisconnect?.addListener(() => {
+    if (firstTapPort === port) firstTapPort = null;
+  });
+  return true;
+}
+
+function dropFirstTapPort() {
+  const port = firstTapPort;
+  firstTapPort = null;
+  try {
+    port?.disconnect?.();
+  } catch {
+  }
+}
+
+function receiveFirstTapMessage(message) {
+  if (Number.isSafeInteger(message.checking)) {
+    firstTapAccessChecking = Math.max(firstTapAccessChecking, message.checking);
+    answerIsBeingChecked(message.checking);
+    return;
+  }
+  const delivery = firstTapSaveDelivery;
+  const view = message.view?.state === "awaiting_request" && firstTapLastView?.state === "confirmed" &&
+    firstTapLastView.workKey === message.view.workKey
+    ? undefined
+    : message.view;
+  if (delivery && (message.answered === delivery.look || (view && view.state !== "awaiting_request"))) {
+    endFirstTapSaveDelivery(delivery);
+    if (firstTapBusy?.look === delivery.look && message.answered !== delivery.look) endFirstTapBusy();
+  }
+  if (message.access) firstTapAccessHeard += 1;
+  const accessChanged = message.access ? receiveStorySiteAccess(message.access, message.order) : false;
+  if (view) firstTapLastView = view;
+  if (firstTapBusy && message.answered === firstTapBusy.look) redrawFirstTapAloud();
+  else if (accessChanged || view) drawFirstTap();
+}
+
+function endFirstTapSaveDelivery(delivery) {
+  if (delivery.timer !== null) clearTimeout(delivery.timer);
+  delivery.timer = null;
+  if (firstTapSaveDelivery === delivery) firstTapSaveDelivery = null;
+}
+
+function sendFirstTapSave(look) {
+  if (firstTapSaveDelivery) endFirstTapSaveDelivery(firstTapSaveDelivery);
+  const delivery = { look, timer: null, sends: 0 };
+  firstTapSaveDelivery = delivery;
+  const send = () => {
+    if (!firstTapPort) connectFirstTapPort();
+    if (firstTapPort && firstTapSend("save", { look })) {
+      delivery.sends += 1;
+      return true;
+    }
+    dropFirstTapPort();
+    if (connectFirstTapPort() && firstTapSend("save", { look })) {
+      delivery.sends += 1;
+      return true;
+    }
+    return false;
+  };
+  const unanswered = () => {
+    endFirstTapSaveDelivery(delivery);
+    if (firstTapBusy?.look !== look) return;
+    endFirstTapBusy();
+    dropFirstTapPort();
+    const last = firstTapLastView;
+    firstTapLastView = Object.freeze({
+      state: "failed",
+      workKey: last?.workKey ?? "",
+      reason: "unavailable",
+      dispatch: delivery.sends === 0 ? "never_sent" : "sent_unconfirmed",
+      story: last?.story ?? null,
+    });
+    lastEarnedAnnouncement = "";
+    if (!firstTapSetAside) drawFirstTap();
+  };
+  if (!send()) {
+    unanswered();
+    return;
+  }
+  const wait = () => {
+    delivery.timer = setTimeout(() => {
+      delivery.timer = null;
+      if (firstTapSaveDelivery !== delivery) return;
+      if (firstTapBusy?.look !== look) {
+        endFirstTapSaveDelivery(delivery);
+        return;
+      }
+      if (delivery.sends < 2) {
+        dropFirstTapPort();
+        if (send()) {
+          wait();
+          return;
+        }
+      }
+      unanswered();
+    }, FIRST_TAP_SAVE_ANSWER_MS);
+  };
+  wait();
+}
+
+function boundEarnedRunWait(story) {
+  setTimeout(() => {
+    if (earnedAwaitingStory !== story || storyConfirmation || accountWait) return;
+    if (document.body.dataset.tracePopupStateCode !== "saving-story") return;
+    watchForConfirmedStory(story, earnedStoryRender(story), { firstCheck: false });
+    renderEarnedDelayed(story);
+  }, STORY_CONFIRMATION_PATIENCE_MS);
+}
+
+async function prepareEarnedPermissionFlow() {
+  resetEarnedLedger();
+  const [{ onboarding, readiness }, grantedOrigins] = await Promise.all([
+    readEarnedState(),
+    readGrantedOrigins(),
+  ]);
+  const hasGrant = await readCompleteEarnedGrant(grantedOrigins);
+  earnedAllowedBeforeUpdate = !hasGrant && earnedGrantCoverage(grantedOrigins).granted === 0 &&
+    earnedGrantPredatesThisVersion(onboarding);
+  const tab = await queryActiveTab().catch(() => null);
+  const story = classifyEarnedPage(tab?.url);
+  sendSetupSheetOpened(story);
+  earnedCurrentPage = story.ok ? story : null;
+  if (earnedCurrentPage?.kind === "story") {
+    earnedCurrentPage = { ...earnedCurrentPage, knownInLibrary: await readKnownInLibrary(tab?.url) };
+  }
+  if (
+    FIRST_TAP_SHEET && !firstTapSetAside && story.ok && story.kind === "story" &&
+    (!hasGrant || (!onboarding.completedAt && !earnedRunVerified(onboarding, readiness)))
+  ) {
+    earnedPreparedContext = Object.freeze({ story, hasGrant });
+    endAccountWait();
+    if (hasGrant) await reconcileEarnedRegistration().catch(() => null);
+    if (Number.isInteger(tab?.id) && typeof tab?.url === "string" && startFirstTap(story, tab)) return;
+  }
+  if (onboarding.completedAt && story.ok && !hasGrant) {
+    earnedPreparedContext = Object.freeze({ story, hasGrant: false });
+    stopStoryConfirmation();
+    endAccountWait();
+    renderEarnedPermissionInvitation(story);
+    return;
+  }
+
+  if (onboarding.completedAt && !earnedAwaitingStory) {
+    activateKernelPopupAfterEarnedPermission();
+    return;
+  }
+  if (onboarding.completedAt || earnedRunVerified(onboarding, readiness)) {
+    if (!onboarding.completedAt) {
+      await writeEarnedState({ completedAt: Date.now() });
+      if (story.ok && story.kind === "story") earnedSetupFinishedOnStory = true;
+    }
+    if (earnedAwaitingStory) {
+      if (accountWait) return;
+      if (!storyConfirmation) {
+        watchForConfirmedStory(earnedAwaitingStory, earnedStoryRender(earnedAwaitingStory));
+      } else {
+        void checkConfirmedStory();
+      }
+      return;
+    }
+    activateKernelPopupAfterEarnedPermission();
+    return;
+  }
+
+  if (!tab || !Number.isInteger(tab.id) || !story.ok) {
+    earnedPreparedContext = null;
+    renderEarnedUnsupportedStory();
+    return;
+  }
+  earnedPreparedContext = Object.freeze({ story, hasGrant });
+  if (hasGrant) {
+    if (earnedAwaitingStory) {
+      renderEarnedAccessPending(story);
+      return;
+    }
+    const registration = await reconcileEarnedRegistration().catch(() => null);
+    if (registration?.ok !== true || registration?.registered !== true) {
+      renderEarnedRegistrationFailure();
+      return;
+    }
+    void recordEarnedEvent("website_access_registration_ready");
+    if (story.kind === "archive") {
+      await writeEarnedState({ completedAt: Date.now() });
+      renderEarnedSiteReady({ allowed: true });
+      return;
+    }
+    earnedAwaitingStory = story;
+    renderEarnedAccessPending(story);
+    boundEarnedRunWait(story);
+    await reloadEarnedStory();
+    return;
+  }
+  renderEarnedPermissionInvitation(story);
+}
+
+function sendSetupStep(detail) {
+  if (!FIRST_TAP_SHEET) return;
+  sendKernelRuntimeMessage({ type: SETUP_STEP_MESSAGE, ...detail }, () => {});
+}
+
+function sendSetupSheetOpened(page) {
+  if (setupSheetOpenedSent) return;
+  setupSheetOpenedSent = true;
+  sendSetupStep({ step: "sheet_opened", page: page?.ok && page.kind === "story" ? "story" : "other" });
+}
+
+function earnedSetupAnswer(returned, complete, coverage) {
+  if (complete) return "granted";
+  if (coverage.granted > 0) return "partial";
+  if (returned === false) return "declined";
+  return "unanswered";
+}
+
+async function allowAccessAndAddEarnedStory() {
+  const prepared = earnedPreparedContext;
+  if (!prepared?.story?.ok) {
+    await prepareEarnedPermissionFlow();
+    return;
+  }
+  const permissionRequest = prepared.hasGrant
+    ? null
+    : extensionPromiseCall(ext.permissions, "request", [
+        { origins: earnedOrigins() },
+      ]);
+  if (permissionRequest) renderEarnedAskWaiting();
+  const story = prepared.story;
+  void recordEarnedEvent("website_access_action_started");
+  let answered = false;
+  try {
+    if (permissionRequest) {
+      void recordEarnedEvent("website_access_requested");
+    }
+    const granted = permissionRequest ? await permissionRequest : true;
+    const grantedOrigins = await readGrantedOrigins();
+    const complete = await readCompleteEarnedGrant(grantedOrigins);
+    if (permissionRequest) {
+      answered = true;
+      sendSetupStep({
+        step: "access_answered",
+        answer: earnedSetupAnswer(granted, complete, earnedGrantCoverage(grantedOrigins)),
+      });
+    }
+    if (granted !== true || !complete) {
+      await writeEarnedState({ promptResult: "declined" });
+      const coverage = earnedGrantCoverage(grantedOrigins);
+      if (coverage.granted > 0 && granted === true) {
+        void recordEarnedEvent("website_access_partial");
+        renderEarnedPartialAccess();
+      } else {
+        void recordEarnedEvent("website_access_not_allowed");
+        renderEarnedPermissionDeclined(story);
+      }
+      return;
+    }
+    earnedPreparedContext = Object.freeze({ story, hasGrant: true });
+    earnedAwaitingStory = story.kind === "story" ? story : null;
+    const registration = await reconcileEarnedRegistration();
+    if (registration?.ok !== true || registration?.registered !== true) {
+      throw new Error("registration_failed");
+    }
+    void recordEarnedEvent("website_access_registered");
+    if (story.kind === "archive") {
+      await writeEarnedState({ completedAt: Date.now() });
+      renderEarnedSiteReady({ allowed: true });
+      return;
+    }
+    renderEarnedAccessPending(story);
+    boundEarnedRunWait(story);
+    await reloadEarnedStory();
+  } catch {
+    void recordEarnedEvent("website_access_setup_failed");
+    const grantedOrigins = await readGrantedOrigins();
+    if (permissionRequest && !answered) sendSetupStep({ step: "access_answered", answer: "unanswered" });
+    if (await readCompleteEarnedGrant(grantedOrigins)) {
+      renderEarnedRegistrationFailure();
+    } else {
+      renderEarnedPermissionDeclined(story);
+    }
+  }
+}
+
+async function initializeEarnedPermissionFlow() {
+  document.body.dataset.traceEarnedPermission = "true";
+  const section = document.getElementById("popup-earned-permission");
+  if (section) section.hidden = true;
+  bindEarnedActionButtons();
+  ext.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (changes[ACCOUNT_PROJECTION_REVISION_KEY] && storyConfirmation) {
+      void checkConfirmedStory();
+    }
+    if (changes[ACCOUNT_PROJECTION_REVISION_KEY]) {
+      if (firstTapPort && ["connecting", "account-missing", "account-unreachable", "account-reconnect"].includes(document.body.dataset.traceFirstTapState)) {
+        firstTapSend("open");
+      }
+      if (accountWait) accountMayHaveConnected();
+      else if (kernelSnapshotTimer !== null && kernelSnapshotProviderAttempt > 0) requestKernelSnapshot();
+    }
+    if (!changes[ARCHIVE_READINESS_KEY]) return;
+    if (firstTapPort && !firstTapSetAside) return;
+    void prepareEarnedPermissionFlow();
+  });
+  void recordEarnedEvent("popup_opened");
+  sendKernelRuntimeMessage({ type: "TRACE_ARCHIVE_ACCESS_REPORT" }, () => {});
+  await prepareEarnedPermissionFlow();
+}
+
+function setArchiveLinks() {
+  const ao3 = document.getElementById("popup-open-ao3");
+  const ffn = document.getElementById("popup-open-ffn");
+  if (ao3) ao3.href = AO3_WORKS_URL;
+  if (ffn) ffn.href = FFN_HOME_URL;
+}
+
+setArchiveLinks();
+window.addEventListener("resize", refreshEarnedLayout);
+window.visualViewport?.addEventListener("resize", refreshEarnedLayout);
+if (typeof ResizeObserver !== "undefined") {
+  const earnedLayoutObserver = new ResizeObserver(refreshEarnedLayout);
+  for (const id of ["popup-earned-pin", "popup-earned-scroll"]) {
+    const element = document.getElementById(id);
+    if (element) earnedLayoutObserver.observe(element);
+  }
+}
+
+const OPEN_TABS_HELP = "Trace lists the stories in your open AO3 and FanFiction.net tabs so you can pick which ones to add in Trace. It won’t close any tabs.";
+
+function openTabsFoundLine(found) {
+  if (!Number.isSafeInteger(found?.stories) || !Number.isSafeInteger(found?.tabs)) return null;
+  const count = (value, one, many) => `${value} ${value === 1 ? one : many}`;
+  return `Found ${count(found.stories, "story", "stories")} in ${count(found.tabs, "tab", "tabs")}.`;
+}
+
+function renderOpenTabsImport(snapshot) {
+  const button = document.getElementById("popup-import-open-tabs");
+  const help = document.getElementById("popup-open-tabs-help");
+  if (!button || !help) return;
+  const available = popupModel.nativeImport === true && snapshot?.state === "connected";
+  button.hidden = !available;
+  help.hidden = !available;
+  button.disabled = openTabsBusy;
+  if (!available) {
+    help.textContent = OPEN_TABS_HELP;
+  }
+}
+
+function runOpenTabsImport() {
+  if (openTabsBusy || popupModel.nativeImport !== true || popupModel.authState?.state !== "connected") return;
+  const button = document.getElementById("popup-import-open-tabs");
+  const help = document.getElementById("popup-open-tabs-help");
+  const generation = nativeImportGeneration;
+  openTabsBusy = true;
+  nativeImportContinuation = null;
+  renderNativeImportContinuation(popupModel.authState);
+  button.textContent = "Reading your tabs…";
+  help.textContent = "Keep this open while Trace reads your tabs.";
+  renderOpenTabsImport(popupModel.authState);
+  sendKernelRuntimeMessage({ type: "TRACE_IMPORT_OPEN_TABS" }, (response) => {
+    openTabsBusy = false;
+    button.textContent = "Import open tabs";
+    renderOpenTabsImport(popupModel.authState);
+    if (generation !== nativeImportGeneration) return;
+    if (response?.ok && showNativeImportContinuation(response, generation)) {
+      help.textContent = openTabsFoundLine(response.found) ?? OPEN_TABS_HELP;
+      document.getElementById("popup-import-open-native").textContent = "Review in Trace";
+    } else {
+      const pageImport = document.getElementById("popup-import");
+      if (pageImport) restoreImportButton(pageImport);
+      help.textContent = response?.error === "no_readable_tabs"
+        ? "No story pages could be read. Allow Trace on your story sites, open any sleeping story tabs, then try again."
+        : "Trace couldn’t prepare these stories. Return to Trace to check your connection, then try again.";
+    }
+  });
+}
+
+document.getElementById("popup-import-open-tabs")?.addEventListener("click", runOpenTabsImport);
+
+function renderNativeImportContinuation(snapshot) {
+  renderOpenTabsImport(snapshot);
+  const link = document.getElementById("popup-import-open-native");
+  const button = document.getElementById("popup-import");
+  if (!link) return;
+  if (!nativeImportContinuation || snapshot?.state !== "connected" ||
+      Date.now() >= nativeImportContinuation.expiresAtMs) {
+    nativeImportContinuation = null;
+    link.hidden = true;
+    link.removeAttribute("href");
+    return;
+  }
+  link.href = `traceauth://open?destination=library-import&handoff=${nativeImportContinuation.handoffID}`;
+  link.hidden = false;
+  if (button) button.hidden = true;
+}
+
+function showNativeImportContinuation(response, generation) {
+  if (response?.state !== "ready_to_open" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(response.handoffID || "") ||
+      !Number.isSafeInteger(response.expiresAtMs) || response.expiresAtMs <= Date.now() ||
+      response.expiresAtMs > Date.now() + 630000 ||
+      response.snapshot?.state !== "connected" || popupModel.authState?.state !== "connected" ||
+      generation !== nativeImportGeneration) return false;
+  nativeImportContinuation = { handoffID: response.handoffID,
+    expiresAtMs: response.expiresAtMs };
+  renderNativeImportContinuation(popupModel.authState);
+  setTimeout(() => {
+    renderNativeImportContinuation(popupModel.authState);
+    if (!nativeImportContinuation) restoreImportButton(document.getElementById("popup-import"));
+  }, Math.max(0, response.expiresAtMs - Date.now()));
+  return true;
+}
+
+document.getElementById("popup-import-open-native")?.addEventListener("click", (event) => {
+  renderNativeImportContinuation(popupModel.authState);
+  event.preventDefault();
+  if (!nativeImportContinuation) return;
+  openTraceApp(event.currentTarget.href);
+});
+
+function setImportBusy(button) {
+  setImportRecoveryHelp();
+  button.disabled = true;
+  button.textContent = "Opening import…";
+  button.title = currentImportTitle();
+}
+
+function setImportSuccess(button, response) {
+  setImportRecoveryHelp();
+  button.textContent =
+    response?.state === "saved" || response?.state === "already_saved"
+      ? "Saved to your Library"
+      : "Opened import tab";
+  button.title = "";
+}
+
+function importFailureCopy(error) {
+  if (error === "native_import_unavailable") {
+    return { label: "Import unavailable. Try again.",
+      title: "Return to Trace to check your connection, then start a new Import." };
+  }
+  if (error === "permission_required") {
+    return {
+      label: "Allow site access, then try again",
+      title:
+        "Allow Trace on this AO3 or FanFiction.net site in your browser’s extension settings, refresh the page, then retry.",
+    };
+  }
+  if (error === "not_authenticated" || error === "auth_expired") {
+    return {
+      label: "Reconnect Trace, then try again",
+      title: "Connect Trace again, then import.",
+    };
+  }
+  if (error === "unsupported_page" || error === "no_active_tab") {
+    return {
+      label: "Open a supported page",
+      title: "Open a supported AO3 or FanFiction.net story or listing page, then retry.",
+    };
+  }
+  return {
+    label: "Import failed. Try again.",
+    title:
+      error ||
+      "Open an AO3 or FanFiction.net tab and refresh it after updating the extension.",
+  };
+}
+
+function setImportRecoveryHelp(error) {
+  const help = document.getElementById("popup-import-recovery-help");
+  const button = document.getElementById("popup-import");
+  if (!help || !button) return;
+  const visible = error === "collect_failed" &&
+    (isLikelyIosExtensionUi || window.location.protocol === "safari-web-extension:");
+  help.hidden = !visible;
+  const onStory = (popupModel.activeTab || {}).kind !== "supported_archive";
+  help.textContent = !visible
+    ? ""
+    : onStory
+      ? "Reload this story. If importing still fails, restart Safari and reopen the story."
+      : "Reload this page. If importing still fails, restart Safari and reopen the page.";
+  if (visible) button.setAttribute("aria-describedby", help.id);
+  else button.removeAttribute("aria-describedby");
+}
+
+function setImportFailure(button, error) {
+  const copy = importFailureCopy(error);
+  button.textContent = copy.label;
+  button.disabled = false;
+  resetImportButtonAfterFailure(button, copy.title);
+  if (!isImportCurrentlyAvailable()) {
+    restoreImportButton(button);
+  } else {
+    button.textContent = copy.label;
+    button.title = copy.title;
+    setImportRecoveryHelp(error);
+  }
+}
+
+function setImportUnavailable(button) {
+  setImportRecoveryHelp();
+  button.disabled = true;
+  button.textContent = currentImportLabel();
+  button.title = currentImportTitle();
+}
+
+function setImportInitial(button) {
+  restoreImportButton(button);
+}
+
+function runImport(button) {
+  if (openTabsBusy) return;
+  if (!isImportCurrentlyAvailable()) {
+    setImportUnavailable(button);
+    return;
+  }
+
+  const generation = nativeImportGeneration;
+  setImportBusy(button);
+
+  sendKernelRuntimeMessage({ type: "TRACE_IMPORT_TRIGGER" }, (res) => {
+    if (res?.ok && res.state === "ready_to_open") {
+      if (!showNativeImportContinuation(res, generation)) setImportFailure(button, "native_import_unavailable");
+    } else if (res?.ok) {
+      setImportSuccess(button, res);
+      setTimeout(() => window.close(), 600);
+    } else {
+      setImportFailure(
+        button,
+        res?.error ||
+          "Open an AO3 or FanFiction.net tab and refresh it after updating the extension.",
+      );
+    }
+  });
+}
+
+function kernelActionsForState(state) {
+  if (state === "signed_out") return { primary: "connect", secondary: null };
+  if (state === "connecting" || state === "verifying") {
+    return { primary: "cancel", secondary: null };
+  }
+  if (state === "connected") return { primary: null, secondary: "disconnect" };
+  if (state === "degraded") return { primary: "retry", secondary: "disconnect" };
+  if (state === "reconnect_required") {
+    return { primary: "reconnect", secondary: "disconnect" };
+  }
+  return { primary: null, secondary: null };
+}
+
+let kernelSessionState = "initializing";
+
+function renderKernelSnapshot(snapshot) {
+  kernelSessionState = snapshot?.state || "initializing";
+  setImportRecoveryHelp();
+  nativeImportGeneration += 1;
+  nativeImportContinuation = null;
+  const state = snapshot?.state || "initializing";
+  const reason = snapshot?.reason || "none";
+  if (EARNED_PERMISSION_ONBOARDING && isLikelyIosExtensionUi && earnedCurrentPage?.ok &&
+      ["initializing", "connecting", "verifying"].includes(state)) {
+    document.body.dataset.traceEarnedPermission = "true";
+    document.body.dataset.tracePopupState = state;
+    const section = document.getElementById("popup-earned-permission");
+    if (section) section.hidden = false;
+    if (earnedCurrentPage.kind === "story" && earnedCurrentPage.knownInLibrary) renderEarnedCheckingLibrary();
+    else if (earnedCurrentPage.kind === "story") renderEarnedAccessPending(earnedCurrentPage);
+    else renderEarnedSiteReady();
+    return;
+  }
+  if (EARNED_PERMISSION_ONBOARDING && state === "connected") delete document.body.dataset.traceEarnedPermission;
+  const statusEl = document.getElementById("popup-status");
+  const leadEl = document.getElementById("popup-lead");
+  const ctaEl = document.getElementById("popup-cta");
+  const secondaryActionEl = document.getElementById("popup-session-secondary");
+  const sessionHelpEl = document.getElementById("popup-session-help");
+  const localSettingsEl = document.getElementById("popup-local-settings");
+  const proSettingsEl = document.getElementById("popup-pro-settings");
+  const preferencesEl = document.getElementById("popup-preferences");
+  const importEl = document.getElementById("popup-import");
+  const archiveLinksEl = document.getElementById("popup-archive-links");
+  const actions = SESSION_DISABLED
+    ? { primary: null, secondary: null }
+    : kernelActionsForState(state);
+  const credentialRecovery =
+    state === "signed_out" ||
+    (state === "reconnect_required" &&
+      ["credential_absent", "credential_rejected", "identity_conflict"].includes(reason));
+  const connectVerb = snapshot?.neverConnected === true ? "Connect" : "Reconnect";
+  const labels = {
+    connect: "Connect",
+    cancel: "Cancel",
+    disconnect: "Disconnect",
+    retry: "Try again",
+    reconnect: connectVerb,
+  };
+  const otherAccount = state === "reconnect_required" && reason === "identity_conflict";
+  const headings = {
+    initializing: "Checking Trace…",
+    signed_out: "Connect Trace",
+    connecting: "Checking Trace…",
+    verifying: "Checking Trace…",
+    connected: "Trace is on",
+    degraded: "Trace is temporarily offline",
+    reconnect_required: otherAccount ? "This browser was signed in to another account" : `${connectVerb} Trace`,
+  };
+  const glyphs = {
+    signed_out: ["person", ""],
+    degraded: ["wifiOff", ""],
+    reconnect_required: ["person", ""],
+  };
+  let lead = "";
+  if (SESSION_DISABLED) {
+    lead = "Trace can’t sign in or save stories in this version of the extension for now.";
+  } else if (state === "signed_out" && isLikelyIosExtensionUi) {
+    lead =
+      "Open the Trace app and sign in there. Signing in on tracefiction.com in Safari does not connect this extension. Return to Safari and press Connect.";
+  } else if (otherAccount) {
+    lead = `Trace signed it out so nothing mixes. Sign in to Trace in this browser with the account you use, then press ${connectVerb}. Nothing was saved.`;
+  } else if (state === "reconnect_required" && isLikelyIosExtensionUi && credentialRecovery) {
+    lead =
+      `Open the Trace app and sign in there. Signing in on tracefiction.com in Safari does not connect this extension. Return to Safari and press ${connectVerb}.`;
+  } else if (state === "signed_out" && reason === "credential_absent") {
+    lead =
+      "Trace couldn't get your sign-in from the Trace website. It's open in a new tab: sign in there if you need to, and Trace connects and takes you back to your story.";
+  } else if (state === "signed_out" && reason === "provider_unavailable") {
+    lead =
+      "Trace couldn't read your sign-in from the Trace website. Reload it, then press Connect again.";
+  } else if (state === "signed_out") {
+    lead =
+      "Open Trace in this browser and sign in, then return here and press Connect.";
+  } else if (state === "reconnect_required") {
+    if (reason === "storage_write_failed" || reason === "storage_unavailable") {
+      lead = `Trace couldn’t save its sign-in in this browser. Wait a moment, then press ${connectVerb} again.`;
+    } else if (reason === "account_unavailable" || reason === "invalid_account_response") {
+      lead = `Trace could not safely verify this account. Press ${connectVerb} to try again.`;
+    } else if (reason === "malformed_envelope" || reason === "unsupported_envelope") {
+      lead = `Trace’s saved sign-in in this browser can’t be used. Press ${connectVerb} to replace it.`;
+    } else {
+      lead = `Sign in to Trace in this browser if needed, then press ${connectVerb}.`;
+    }
+  } else if (state === "degraded") {
+    if (reason === "storage_unavailable") {
+      lead = "Trace couldn’t read its saved settings in this browser. Try again in a moment.";
+    } else if (reason === "runtime_unavailable") {
+      lead = "Trace couldn’t start properly in this browser. Try again in a moment.";
+    } else {
+      lead = "Your Library is safe. Check your connection and try again.";
+    }
+  } else if (state === "connected") {
+    lead = "Trace saves the chapter you’re on for stories you read on AO3 and FanFiction.net in this browser.";
+  } else if (state === "connecting" || state === "verifying") {
+    lead = "Keep this popup open while Trace checks your account.";
+  } else {
+    lead = reason === "storage_unavailable"
+      ? "Trace couldn’t read its saved settings in this browser. Try again in a moment."
+      : "Checking your Trace sign-in…";
+  }
+
+  document.body.dataset.tracePopupState = state;
+  if (
+    EARNED_PERMISSION_ONBOARDING &&
+    isLikelyIosExtensionUi &&
+    !SESSION_DISABLED &&
+    (state === "signed_out" || (state === "reconnect_required" && credentialRecovery))
+  ) {
+    renderAwaitingAppLink(snapshot);
+    return;
+  }
+  if (document.body.dataset.traceReaderView === "link") {
+    delete document.body.dataset.traceReaderView;
+    const section = document.getElementById("popup-earned-permission");
+    if (section) section.hidden = true;
+  }
+  if (statusEl) statusEl.textContent = SESSION_DISABLED ? "Trace unavailable" : headings[state] || "Trace";
+  const [glyphName, glyphTone] = SESSION_DISABLED ? ["", ""] : glyphs[state] || ["", ""];
+  setStatusGlyph(glyphName, glyphTone);
+  if (leadEl) {
+    leadEl.hidden = false;
+    leadEl.textContent = lead;
+  }
+  if (ctaEl) {
+    ctaEl.hidden = actions.primary == null;
+    delete ctaEl.dataset.externalUrl;
+    delete ctaEl.dataset.unlimited;
+    ctaEl.textContent = actions.primary ? labels[actions.primary] : "";
+    ctaEl.dataset.sessionAction = actions.primary || "";
+    ctaEl.dataset.emphasis = actions.primary === "cancel" || actions.primary === "retry" ? "tertiary" : "primary";
+  }
+  if (secondaryActionEl) {
+    secondaryActionEl.hidden = actions.secondary == null;
+    secondaryActionEl.textContent = actions.secondary ? labels[actions.secondary] : "";
+    secondaryActionEl.dataset.sessionAction = actions.secondary || "";
+    secondaryActionEl.dataset.emphasis = "secondary";
+  }
+  if (sessionHelpEl) {
+    sessionHelpEl.hidden =
+      SESSION_DISABLED || !credentialRecovery;
+    sessionHelpEl.dataset.externalUrl = isLikelyIosExtensionUi
+      ? TRACE_IOS_APP_CONNECT_URL
+      : TRACE_HOME_URL;
+    sessionHelpEl.textContent = isLikelyIosExtensionUi
+      ? "Open Trace app"
+      : "Open Trace to sign in";
+  }
+  if (localSettingsEl) localSettingsEl.hidden = true;
+  if (proSettingsEl) proSettingsEl.hidden = true;
+  if (preferencesEl) preferencesEl.hidden = true;
+  if (importEl) importEl.hidden = true;
+  if (archiveLinksEl) archiveLinksEl.hidden = true;
+  renderNativeImportContinuation(snapshot);
+}
+
+function showAppLinkView() {
+  const section = document.getElementById("popup-earned-permission");
+  if (!section) return false;
+  document.body.dataset.traceReaderView = "link";
+  section.hidden = false;
+  for (const id of ["popup-import", "popup-cta", "popup-session-help", "popup-session-secondary", "popup-preferences"]) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
+  }
+  return true;
+}
+
+function renderAwaitingAppLink(snapshot) {
+  if (!showAppLinkView()) return;
+  const answer = appAccountAnswer(snapshot);
+  const story = { kind: earnedCurrentPage?.kind === "story" ? "story" : "archive" };
+  if (answer === "other_account") renderEarnedOtherAccount();
+  else if (answer === "none") renderEarnedConnectAccount(story);
+  else renderEarnedAccountUnreachable(story);
+}
+
+function sendKernelRuntimeMessage(message, onResponse) {
+  if (USES_BROWSER_PROMISE_API) {
+    try {
+      Promise.resolve(ext.runtime.sendMessage(message)).then(
+        (response) => onResponse(response),
+        () => onResponse(null),
+      );
+    } catch {
+      onResponse(null);
+    }
+    return;
+  }
+  try {
+    ext.runtime.sendMessage(message, (response) => {
+      const failed = Boolean(ext.runtime.lastError);
+      onResponse(failed ? null : response);
+    });
+  } catch {
+    onResponse(null);
+  }
+}
+
+const KERNEL_SNAPSHOT_RETRY_DELAYS_MS = Object.freeze([180, 650]);
+const KERNEL_SNAPSHOT_TRANSIENT_RETRY_LIMIT = 31;
+const KERNEL_SNAPSHOT_REPLY_MS = 4_000;
+let kernelSnapshotAttempt = 0;
+let kernelSnapshotTransientAttempt = 0;
+let kernelSnapshotProviderAttempt = 0;
+let kernelSnapshotTimer = null;
+let kernelSnapshotRequest = 0;
+let sessionSequence = 0;
+let sessionTaken = 0;
+let sessionTakenAt = 0;
+
+function nextSessionSequence() {
+  sessionSequence += 1;
+  return sessionSequence;
+}
+
+function sessionReplyTaken(sequence, response) {
+  if (!kernelSnapshotSettles(response)) return;
+  sessionTaken = Math.max(sessionTaken, sequence);
+  sessionTakenAt = sessionSequence;
+}
+
+function settleKernelHandover() {
+  if (!(EARNED_PERMISSION_ONBOARDING && isLikelyIosExtensionUi && earnedCurrentPage?.ok)) return false;
+  kernelSnapshotTransientAttempt = 0;
+  kernelSnapshotAttempt = 0;
+  const story = { kind: earnedCurrentPage.kind === "story" ? "story" : "archive" };
+  waitForAppAccount(story,
+    { connected: kernelAccountConnected, other: kernelAccountOther, generalView: true, settled: "unreachable" });
+  return true;
+}
+
+function requestKernelSnapshotAfter(delayMs) {
+  if (kernelSnapshotTimer !== null) clearTimeout(kernelSnapshotTimer);
+  kernelSnapshotTimer = setTimeout(() => {
+    kernelSnapshotTimer = null;
+    requestKernelSnapshot();
+  }, delayMs);
+}
+
+function kernelAccountConnected(response) {
+  kernelSnapshotProviderAttempt = 0;
+  renderKernelSnapshot(response?.snapshot);
+  requestKernelPopupState();
+}
+
+function kernelAccountOther(response) {
+  kernelSnapshotProviderAttempt = 0;
+  renderKernelSnapshot(response?.snapshot);
+}
+
+function requestKernelSnapshot() {
+  if (kernelSnapshotTimer !== null) clearTimeout(kernelSnapshotTimer);
+  kernelSnapshotTimer = null;
+  kernelSnapshotRequest += 1;
+  const request = kernelSnapshotRequest;
+  const sequence = nextSessionSequence();
+  let answered = false;
+  let late = false;
+  const deadline = setTimeout(() => {
+    late = true;
+    if (!answered && request === kernelSnapshotRequest && sessionTakenAt < sequence) takeKernelSnapshot(null);
+  }, KERNEL_SNAPSHOT_REPLY_MS);
+  sendKernelRuntimeMessage({ type: "TRACE_SESSION_GET_SNAPSHOT" }, (response) => {
+    if (answered || (!late && request !== kernelSnapshotRequest)) return;
+    if (sequence <= sessionTaken) return;
+    if (!late) {
+      answered = true;
+      clearTimeout(deadline);
+      sessionReplyTaken(sequence, response);
+      takeKernelSnapshot(response);
+      return;
+    }
+    if (!kernelSnapshotSettles(response)) return;
+    answered = true;
+    sessionReplyTaken(sequence, response);
+    if (kernelSnapshotTimer !== null) clearTimeout(kernelSnapshotTimer);
+    kernelSnapshotTimer = null;
+    kernelSnapshotAttempt = 0;
+    if (accountWait) takeAccountAnswer(accountWait, response);
+    else takeKernelSnapshot(response);
+  });
+}
+
+function kernelSnapshotSettles(response) {
+  return Boolean(response) && !["unknown", "pending"].includes(appAccountAnswer(response.snapshot));
+}
+
+function takeKernelSnapshot(response) {
+  if (!response) {
+    const retryDelay = KERNEL_SNAPSHOT_RETRY_DELAYS_MS[kernelSnapshotAttempt];
+    kernelSnapshotAttempt += 1;
+    if (retryDelay !== undefined) {
+      requestKernelSnapshotAfter(retryDelay);
+      return;
+    }
+    if (settleKernelHandover()) return;
+    renderKernelSnapshot({ state: "degraded", reason: "runtime_unavailable" });
+    return;
+  }
+  kernelSnapshotAttempt = 0;
+  const state = response?.snapshot?.state;
+  const accountRead = isLikelyIosExtensionUi || response?.action !== undefined;
+  const answer = accountRead && !SESSION_DISABLED ? appAccountAnswer(response?.snapshot) : "other";
+  if (EARNED_PERMISSION_ONBOARDING && isLikelyIosExtensionUi &&
+      ["unknown", "none", "refused", "other_account"].includes(answer)) {
+    const story = { kind: earnedCurrentPage?.kind === "story" ? "story" : "archive" };
+    waitForAppAccount(story,
+      { connected: kernelAccountConnected, other: kernelAccountOther, generalView: true }, response);
+    return;
+  }
+  if (answer === "unknown") {
+    const retryDelay = APP_ACCOUNT_RETRY_DELAYS_MS[kernelSnapshotProviderAttempt];
+    if (retryDelay !== undefined) {
+      kernelSnapshotProviderAttempt += 1;
+      renderKernelSnapshot({ state: "initializing", reason: "none" });
+      requestKernelSnapshotAfter(retryDelay);
+      return;
+    }
+  }
+  kernelSnapshotProviderAttempt = 0;
+  renderKernelSnapshot(response?.snapshot);
+  if (state === "initializing" || state === "connecting" || state === "verifying") {
+    if (kernelSnapshotTransientAttempt < KERNEL_SNAPSHOT_TRANSIENT_RETRY_LIMIT) {
+      kernelSnapshotTransientAttempt += 1;
+      requestKernelSnapshotAfter(kernelSnapshotTransientAttempt === 1 ? 250 : 1000);
+      return;
+    }
+    settleKernelHandover();
+    return;
+  }
+  kernelSnapshotTransientAttempt = 0;
+  if (state === "connected") requestKernelPopupState();
+}
+
+function requestKernelPopupState() {
+  sendKernelRuntimeMessage({ type: "TRACE_POPUP_GET_STATE" }, (state) => {
+    if (
+      !state ||
+      state.ok !== true ||
+      state.authState?.state !== "connected" ||
+      kernelSessionState !== "connected"
+    ) {
+      return;
+    }
+    renderStatus({
+      authState: state.authState,
+      firstSaveSeen: state.firstSaveSeen === true,
+      libraryCount:
+        typeof state.libraryCount === "number" ? state.libraryCount : undefined,
+      libraryLimit: accountLibraryLimit(state.libraryLimit),
+      pro: typeof state.pro === "boolean" ? state.pro : undefined,
+      activeTab: state.activeTab || undefined,
+      capacity: state.capacity ?? null,
+      nativeImport: state.nativeImport === true,
+    });
+    applyLocalUi(state.ao3SavedFiltersEnabled);
+    applyProUi(
+      state.pro,
+      state.autoTrackEnabled,
+      state.libraryInlayEnabled,
+      state.metadataImproveEnabled,
+    );
+    const localSettings = document.getElementById("popup-local-settings");
+    const proSettings = document.getElementById("popup-pro-settings");
+    const preferences = document.getElementById("popup-preferences");
+    const importButton = document.getElementById("popup-import");
+    if (localSettings) localSettings.hidden = false;
+    if (proSettings) proSettings.hidden = false;
+    if (preferences) preferences.hidden = false;
+    if (importButton) restoreImportButton(importButton);
+    updatePreferenceSummary();
+    if (EARNED_PERMISSION_ONBOARDING) void renderReaderView(state);
+  });
+}
+
+function closePopupStatusMenu(returnFocus = false) {
+  const menu = document.getElementById("popup-earned-status-menu");
+  const control = document.getElementById("popup-earned-status-control");
+  if (menu) menu.hidden = true;
+  if (control) control.setAttribute("aria-expanded", "false");
+  if (returnFocus) control?.focus({ preventScroll: true });
+}
+
+function popupStatusErrorCopy(error) {
+  if (error === "auth_expired" || error === "not_authenticated") return "Status wasn’t changed. Reconnect Trace, then try again.";
+  if (error === "rate_limited") return "Status wasn’t changed. Try again soon.";
+  if (error === "free_limit_reached") return "Status wasn’t changed. Your Library is full.";
+  if (error === "finish_qualification_disabled") return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
+  return "Status wasn’t changed. Try again.";
+}
+
+function setPopupStatusError(copy) {
+  const error = document.getElementById("popup-earned-status-error");
+  if (!error) return;
+  const text = document.getElementById("popup-earned-status-error-text");
+  const glyph = document.getElementById("popup-earned-status-error-glyph");
+  if (text) text.textContent = copy || "";
+  if (glyph) glyph.replaceChildren(...(copy ? [popupGlyph("alert")] : []));
+  error.hidden = !copy;
+}
+
+function announcePopupStatusChange(message) {
+  const result = document.getElementById("popup-earned-result");
+  if (!result) return;
+  lastEarnedAnnouncement = `status-change\u0000${message}`;
+  if (earnedAnnouncementTimer !== null) clearTimeout(earnedAnnouncementTimer);
+  result.textContent = "";
+  earnedAnnouncementTimer = setTimeout(() => {
+    earnedAnnouncementTimer = null;
+    result.textContent = message;
+  }, 0);
+}
+
+async function choosePopupReaderStatus(state, nextStatus) {
+  if (popupStatusPending) return;
+  const entry = state.activeWork?.entry || {};
+  const control = document.getElementById("popup-earned-status-control");
+  const menu = document.getElementById("popup-earned-status-menu");
+  setPopupStatusError("");
+  popupStatusPending = true;
+  if (control) control.disabled = true;
+  menu?.querySelectorAll("button").forEach((item) => { item.disabled = true; });
+  try {
+    const tab = await queryActiveTab();
+    if (!tab || !Number.isInteger(tab.id) || !entry.entryId) throw new Error("invalid_status_request");
+    const response = await sendTabMessage(tab.id, {
+      type: "TRACE_POPUP_SET_READER_STATUS",
+      status: nextStatus,
+      entry: { entryId: entry.entryId, status: entry.status,
+        readerStatus: entry.readerStatus, canonicalReaderStatus: entry.canonicalReaderStatus,
+        chapters: entry.chapters },
+    });
+    if (!response || !response.ok) throw new Error(response?.error || "update_failed");
+    const chapters = entry.chapters ? { ...entry.chapters } : null;
+    if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
+        chapters && (!Number.isInteger(chapters.current) || chapters.current <= 0)) chapters.current = 1;
+    state.activeWork = { ...state.activeWork, entry: { ...entry,
+      canonicalReaderStatus: nextStatus, readerStatus: nextStatus, status: nextStatus,
+      ...(chapters ? { chapters } : {}) } };
+    closePopupStatusMenu();
+    await renderReaderView(state);
+    announcePopupStatusChange(`Status changed to ${RECORD_STATUS_LABELS[nextStatus]}.`);
+  } catch (failure) {
+    closePopupStatusMenu(true);
+    const copy = popupStatusErrorCopy(failure?.message);
+    setPopupStatusError(copy);
+    announcePopupStatusChange(copy);
+  } finally {
+    popupStatusPending = false;
+    if (control) control.disabled = false;
+    menu?.querySelectorAll("button").forEach((item) => { item.disabled = false; });
+  }
+}
+
+function openPopupStatusMenu(state, focusSelected = true) {
+  const menu = document.getElementById("popup-earned-status-menu");
+  const control = document.getElementById("popup-earned-status-control");
+  if (!menu || !control) return;
+  menu.replaceChildren();
+  const selected = recordStatusKey(state.activeWork?.entry);
+  for (const status of POPUP_STATUS_CHOICES) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitemradio");
+    item.setAttribute("aria-checked", String(status === selected));
+    const choice = document.createElement("span");
+    choice.className = "popup-earned-menu-choice";
+    const dot = document.createElement("span");
+    dot.className = "popup-earned-record-dot";
+    dot.dataset.status = status;
+    dot.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = RECORD_STATUS_LABELS[status];
+    choice.append(dot, label);
+    item.appendChild(choice);
+    item.tabIndex = status === selected ? 0 : -1;
+    if (status === selected) {
+      const check = document.createElement("span");
+      check.className = "popup-earned-menu-check";
+      check.setAttribute("aria-hidden", "true");
+      check.appendChild(popupGlyph("menuCheck"));
+      item.appendChild(check);
+    }
+    item.addEventListener("click", (event) => {
+      if (status === selected) { closePopupStatusMenu(event.detail === 0); return; }
+      void choosePopupReaderStatus(state, status);
+    });
+    menu.appendChild(item);
+  }
+  menu.onkeydown = (event) => {
+    const items = [...menu.querySelectorAll('[role="menuitemradio"]')];
+    const index = items.indexOf(document.activeElement);
+    let next = -1;
+    if (event.key === "ArrowDown") next = (index + 1) % items.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    items.forEach((item, position) => { item.tabIndex = position === next ? 0 : -1; });
+    items[next].focus({ preventScroll: true });
+  };
+  menu.hidden = false;
+  control.setAttribute("aria-expanded", "true");
+  if (focusSelected) {
+    (menu.querySelector('[aria-checked="true"]') || menu.firstElementChild)?.focus({ preventScroll: true });
+  }
+}
+
+function showPopupSettings() {
+  closePopupStatusMenu();
+  document.body.dataset.traceReaderView = "settings";
+  const section = document.getElementById("popup-earned-permission");
+  const header = document.getElementById("popup-earned-settings-header");
+  const preferences = document.getElementById("popup-preferences");
+  const disconnect = document.getElementById("popup-session-secondary");
+  if (section) section.setAttribute("aria-labelledby", "popup-earned-settings-title");
+  if (header) header.hidden = false;
+  if (preferences) { preferences.hidden = false; preferences.open = true; }
+  if (disconnect) { disconnect.hidden = false; disconnect.dataset.sessionAction = "disconnect"; }
+  document.getElementById("popup-earned-settings-back")?.focus({ preventScroll: true });
+}
+
+function hidePopupSettings() {
+  document.body.dataset.traceReaderView = "true";
+  const section = document.getElementById("popup-earned-permission");
+  const header = document.getElementById("popup-earned-settings-header");
+  if (section) section.setAttribute("aria-labelledby", "popup-earned-heading");
+  if (header) header.hidden = true;
+  document.getElementById("popup-earned-settings-row")?.focus({ preventScroll: true });
+}
+
+document.getElementById("popup-earned-settings-back")?.addEventListener("click", hidePopupSettings);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const menu = document.getElementById("popup-earned-status-menu");
+  if (menu && !menu.hidden) { event.preventDefault(); closePopupStatusMenu(true); }
+  else if (document.body.dataset.traceReaderView === "settings") { event.preventDefault(); hidePopupSettings(); }
+});
+
+function renderPageReconnect() {
+  stopStoryConfirmation();
+  closePopupStatusMenu();
+  setEarnedCopy({ stateCode: "reconnect-page", glyph: "alert", glyphTone: "warning",
+    heading: "Reload this page to keep going",
+    lead: "Trace lost its connection to this tab. Reload the page to keep reading with Trace." });
+  setEarnedResult("failure", "Reload this page to keep going.", "");
+  configureEarnedActions({ label: "Reload page", action: "reconnect_page", emphasis: "primary" });
+  const importButton = document.getElementById("popup-import");
+  if (importButton) importButton.hidden = true;
+  const control = document.getElementById("popup-earned-status-control");
+  if (control) control.hidden = true;
+  const progress = document.getElementById("popup-earned-progress");
+  if (progress) progress.hidden = true;
+}
+
+async function reloadDisconnectedPage() {
+  configureEarnedActions({ label: "Reloading…", disabled: true });
+  try {
+    const tab = await queryActiveTab();
+    if (!Number.isInteger(tab?.id) || !classifyEarnedPage(tab.url).ok) throw new Error("no_page");
+    await extensionPromiseCall(ext.tabs, "reload", [tab.id]);
+    requestKernelPopupState();
+    for (const ms of [500, 1500, 3000]) setTimeout(requestKernelPopupState, ms);
+  } catch {
+    renderPageReconnect();
+    setEarnedResult("failure", "The page couldn’t reload. Try again.", "");
+  }
+}
+
+async function renderReaderView(state) {
+  const section = document.getElementById("popup-earned-permission");
+  if (!section) return;
+  document.body.dataset.traceReaderView = "true";
+  section.hidden = false;
+  const setupResult = document.getElementById("popup-earned-result");
+  if (setupResult) setupResult.hidden = false;
+  const activeTab = state.activeTab || { kind: "unknown" };
+  const importButton = document.getElementById("popup-import");
+  const site = activeTab.site === "ffn" ? "FanFiction.net" : activeTab.site === "ao3" ? "AO3" : null;
+  const story = { ok: true, site: site || "AO3" };
+
+  const identity = ["supported_story", "supported_archive"].includes(activeTab.kind)
+    ? await readActiveStoryIdentity() : null;
+  if (identity?.pageUnavailable) { renderPageReconnect(); return; }
+  const storySaved = activeTab.kind === "supported_story" && state.activeWork?.status === "saved";
+  if (state.capacity?.blocked === true && !storySaved) {
+    stopStoryConfirmation();
+    renderEarnedLibraryFull(activeTab.kind === "supported_story");
+    if (importButton) importButton.hidden = true;
+    return;
+  }
+  if (activeTab.kind === "supported_story") {
+    if (state.activeWork?.status === "saved" && earnedSetupFinishedOnStory) {
+      stopStoryConfirmation();
+      renderEarnedSaved(story, state.activeWork, identity, true);
+      return;
+    }
+    if (state.activeWork?.status === "saved") {
+      const line = recordLine(state.activeWork.entry);
+      setEarnedCopy({
+        stateCode: "in-library",
+        heading: identity?.title || "This story",
+        record: { heading: true, byline: storyByline(identity, story), label: "", status: line.key },
+        returning: true,
+        importable: true,
+      });
+      const progressEl = document.getElementById("popup-earned-progress");
+      if (progressEl) {
+        progressEl.textContent = line.place || "";
+        progressEl.hidden = !line.place;
+      }
+      setEarnedResult("success", "", "");
+      const control = document.getElementById("popup-earned-status-control");
+      const settings = document.getElementById("popup-earned-settings-row");
+      const status = RECORD_STATUS_LABELS[recordStatusKey(state.activeWork.entry)];
+      if (control) {
+        control.hidden = false;
+        control.setAttribute("aria-label", `Reading status: ${status}`);
+        const dot = document.createElement("span");
+        dot.className = "popup-earned-record-dot";
+        dot.dataset.status = line.key;
+        dot.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.textContent = status;
+        const chevron = popupSvg("0 0 10 7");
+        popupSvgShape(chevron, "path", { d: "M1 1.5 5 5.5l4-4" });
+        control.replaceChildren(dot, label, chevron);
+      }
+      if (settings) settings.hidden = false;
+      const menu = document.getElementById("popup-earned-status-menu");
+      if (menu) menu.hidden = true;
+      if (control) {
+        control.setAttribute("aria-expanded", "false");
+        control.onclick = (event) => openPopupStatusMenu(state, event.detail === 0);
+      }
+      if (settings) settings.onclick = showPopupSettings;
+      configureEarnedActions({ hidden: true });
+      freePlanSlots.reader = true;
+      renderFreePlanLines();
+      return;
+    }
+    if (state.activeStoryUnavailable === true) {
+      stopStoryConfirmation();
+      renderEarnedUnavailable(story);
+      if (importButton) importButton.hidden = true;
+      return;
+    }
+    if (state.autoTrackEnabled !== false) {
+      renderEarnedAccessPending(story);
+      if (importButton) importButton.hidden = true;
+      watchForConfirmedStory(story, {
+        saved: (work, found, already) => renderEarnedSaved(story, work, found?.title ? found : identity, already),
+        delayed: () => renderEarnedDelayed(story),
+        unavailable: () => renderEarnedUnavailable(story),
+        connect: () => resolveAccountForStory({ kind: "story" }, requestKernelPopupState),
+      });
+      return;
+    }
+    renderPopupSaveStory({ identity, story }, "ready");
+    return;
+  }
+  const onArchive = activeTab.kind === "supported_archive" || activeTab.kind === "blocked_archive";
+  const awaitingFirstStory = activeTab.kind === "supported_archive" && state.firstSaveSeen !== true;
+  const heading = awaitingFirstStory
+    ? FIRST_TAP_WORDS.listReadyHeading
+    : onArchive ? "Trace is on here" : "Trace works on AO3 and FanFiction.net";
+  const lead = awaitingFirstStory
+    ? FIRST_TAP_WORDS.listReadyBody
+    : onArchive
+      ? "Any story you open here is saved to your Library, and story lists show which ones are already in your Library."
+      : "Open a story there and Trace will save the chapter you’re on.";
+  setEarnedCopy({
+    stateCode: awaitingFirstStory ? "open-a-story" : onArchive ? "on-list" : "other-site",
+    heading,
+    lead,
+    returning: onArchive && !awaitingFirstStory,
+    importable: activeTab.kind === "supported_archive",
+  });
+  const listControl = document.getElementById("popup-earned-status-control");
+  if (listControl) listControl.hidden = true;
+  const listProgress = document.getElementById("popup-earned-progress");
+  if (listProgress) listProgress.hidden = true;
+  const listSettings = document.getElementById("popup-earned-settings-row");
+  if (listSettings) {
+    listSettings.hidden = !(onArchive && !awaitingFirstStory);
+    listSettings.onclick = showPopupSettings;
+  }
+  setEarnedResult("success", heading + ".", "");
+  configureEarnedActions({ hidden: true });
+  freePlanSlots.reader = !awaitingFirstStory;
+  renderFreePlanLines();
+}
+
+function bindPreferenceControls() {
+  const controls = [
+    ["pref-auto-track", PREF_AUTO_TRACK_KEY],
+    ["pref-library-inlay", PREF_LIBRARY_INLAY_KEY],
+    ["pref-ao3-saved-filters", PREF_AO3_SAVED_FILTERS_KEY],
+    ["pref-metadata-improve", PREF_METADATA_IMPROVE_KEY],
+    ["pref-keep-a-copy", PREF_KEEP_A_COPY_KEY],
+  ];
+  for (const [id, key] of controls) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    input.addEventListener("change", () => {
+      ext.storage.local.set({ [key]: input.checked,
+        ...(key === PREF_AUTO_TRACK_KEY ? { prefAutoTrackSetAt: Date.now() } : {}) });
+      updatePreferenceSummary();
+      if (key === PREF_KEEP_A_COPY_KEY) renderKeepACopy();
+    });
+  }
+}
+
+let popupSaveStoryContext = null;
+
+function popupSaveFailureCopy(error) {
+  if (error === "free_limit_reached") return "Your Library is full.";
+  if (error === "auth_expired" || error === "not_authenticated") return "Trace needs to reconnect first.";
+  if (error === "rate_limited") return "Trace is busy. Try again in a moment.";
+  if (error === "page_unavailable" || error === "no_active_tab") return "Trace couldn’t reach this page.";
+  return "Trace couldn’t reach your Library.";
+}
+
+function renderPopupSaveStory(context, phase, error = "") {
+  popupSaveStoryContext = context;
+  const { identity, story } = context;
+  const failed = phase === "failed";
+  setEarnedCopy({
+    stateCode: phase === "saving" ? "auto-save-off-saving" : failed ? "auto-save-off-failed" : "auto-save-off",
+    heading: "Automatic saving is off",
+    record: { title: identity?.title || "This story", byline: storyByline(identity, story),
+      label: "Not in your Library", status: "SAVED" },
+    failure: failed ? { title: "Nothing was saved", detail: popupSaveFailureCopy(error) } : null,
+  });
+  if (phase === "saving") {
+    setEarnedResult("checking", "Saving this story.", "");
+    configureEarnedActions(
+      { label: "Saving…", action: "", disabled: true, emphasis: "primary" },
+      { label: "Turn automatic saving on", action: "enable_auto_track", emphasis: "tertiary" },
+    );
+    return;
+  }
+  setEarnedResult(failed ? "failure" : "checking", failed ? "Nothing was saved." : "",
+    failed ? popupSaveFailureCopy(error) : "");
+  configureEarnedActions(
+    { label: failed ? "Try again" : "Save this story", action: "save_story", emphasis: "primary" },
+    { label: "Turn automatic saving on", action: "enable_auto_track", emphasis: "tertiary" },
+  );
+}
+
+async function saveStoryFromPopup() {
+  if (popupStorySavePending) return;
+  popupStorySavePending = true;
+  const context = popupSaveStoryContext || { identity: null, story: { ok: true, site: "AO3" } };
+  renderPopupSaveStory(context, "saving");
+  try {
+    const tab = await queryActiveTab();
+    if (!tab || !Number.isInteger(tab.id)) throw new Error("no_active_tab");
+    const response = await sendTabMessage(tab.id, { type: "TRACE_POPUP_QUICK_ADD" });
+    if (!response || !response.ok) throw new Error(response?.error || "save_failed");
+    const story = classifyEarnedPage(tab.url);
+    watchForConfirmedStory(story, {
+      saved: () => { popupStorySavePending = false; requestKernelPopupState(); },
+      delayed: () => { popupStorySavePending = false; renderEarnedDelayed(story); },
+      unavailable: () => { popupStorySavePending = false; renderEarnedUnavailable(story); },
+      connect: () => { popupStorySavePending = false; resolveAccountForStory(story, requestKernelPopupState); },
+    });
+  } catch (failure) {
+    popupStorySavePending = false;
+    renderPopupSaveStory(context, "failed", failure?.message || "save_failed");
+  }
+}
+
+async function enableAutomaticSavingFromPopup() {
+  await earnedStorageSet({ [PREF_AUTO_TRACK_KEY]: true, prefAutoTrackSetAt: Date.now() });
+  const input = document.getElementById("pref-auto-track");
+  if (input) input.checked = true;
+  const tab = await queryActiveTab();
+  if (Number.isInteger(tab?.id)) {
+    await sendTabMessage(tab.id, { type: "TRACE_SCHEDULE_AUTO_TRACK" });
+  }
+  requestKernelPopupState();
+}
+
+function bindEarnedActionButtons() {
+  for (const button of [
+    document.getElementById("popup-earned-primary"),
+    document.getElementById("popup-earned-secondary"),
+  ]) {
+    if (!button || button.dataset.traceBound === "true") continue;
+    button.dataset.traceBound = "true";
+    button.addEventListener("click", () => runEarnedAction(button));
+  }
+}
+
+function runEarnedAction(button) {
+  const action = button.dataset.earnedAction;
+  if (action === "prepare") void prepareEarnedPermissionFlow();
+  if (action === "allow_and_add") void allowAccessAndAddEarnedStory();
+  if (action === "reconnect_page") void reloadDisconnectedPage();
+  if (action === "reload_to_verify") void reloadEarnedStory();
+  if (action === "close") window.close();
+  if (action === "check_story") void checkConfirmedStory();
+  if (action === "first_tap_open") {
+    holdFirstTapButton(button, (look) => firstTapLook("open", look), FIRST_TAP_WORDS.checking,
+      (look) => resendFirstTapLook("open", look));
+  }
+  if (action === "first_tap_save") holdFirstTapButton(button, (look) => sendFirstTapSave(look));
+  if (action === "first_tap_check") {
+    holdFirstTapButton(button, (look) => firstTapLook("check", look), FIRST_TAP_WORDS.checking,
+      (look) => resendFirstTapLook("check", look));
+  }
+  if (action === "first_tap_allow") askForStorySites();
+  if (action === "first_tap_access_check") {
+    holdFirstTapButton(button, (look) => void observeStorySiteAccess("access_check", { look }), FIRST_TAP_WORDS.checking,
+      (look) => void observeStorySiteAccess("access_check", { look }, { freshPort: true }));
+  }
+  if (action === "first_tap_show_ask") {
+    firstTapAccess = null;
+    drawFirstTap();
+    focusFirstTapAsk();
+  }
+  if (action === "first_tap_automatic_saving_on") {
+    holdFirstTapButton(button, (look) => void turnOnAutomaticSavingFromFirstTap(look));
+  }
+  if (action === "save_story") void saveStoryFromPopup();
+  if (action === "enable_auto_track") void enableAutomaticSavingFromPopup();
+  if (action === "open_app") openTraceApp(isLikelyIosExtensionUi ? TRACE_IOS_APP_LIBRARY_URL : TRACE_HOME_URL);
+  if (action === "open_upgrade") void openUnlimited();
+  if (action === "open_connect") openTraceApp(TRACE_IOS_APP_CONNECT_URL);
+  if (action === "connect_account") retryAppAccount();
+  if (action === "check_link") {
+    const sequence = nextSessionSequence();
+    sendKernelRuntimeMessage({ type: "TRACE_SESSION_ACTION", action: "connect" }, (response) => {
+      sessionReplyTaken(sequence, response);
+      if (response?.snapshot) renderKernelSnapshot(response.snapshot);
+      if (response?.snapshot?.state === "connected") requestKernelPopupState();
+    });
+  }
+}
+
+function connectFoundNoWebsiteSignIn(action, snapshot) {
+  return (action === "connect" || action === "reconnect") &&
+    !isLikelyIosExtensionUi &&
+    snapshot?.state === "signed_out" &&
+    snapshot?.reason === "credential_absent";
+}
+
+function showCheckingWhileConnecting(action) {
+  if ((action !== "connect" && action !== "reconnect") || isLikelyIosExtensionUi) return false;
+  renderKernelSnapshot({ state: "connecting", reason: "none" });
+  const ctaEl = document.getElementById("popup-cta");
+  if (ctaEl) ctaEl.hidden = true;
+  return true;
+}
+
+function initializeKernelPopup() {
+  if (kernelPopupInitialized) return;
+  kernelPopupInitialized = true;
+  if (EARNED_PERMISSION_ONBOARDING) bindEarnedActionButtons();
+  renderKernelSnapshot({ state: "initializing", reason: "none" });
+  for (const actionControl of [
+    document.getElementById("popup-cta"),
+    document.getElementById("popup-session-secondary"),
+  ]) {
+    actionControl?.addEventListener("click", (event) => {
+      const action = actionControl.dataset.sessionAction;
+      if (!action) return;
+      event.preventDefault();
+      if (actionControl.getAttribute("aria-disabled") === "true") return;
+      actionControl.setAttribute("aria-disabled", "true");
+      const sequence = nextSessionSequence();
+      const showsChecking = showCheckingWhileConnecting(action);
+      sendKernelRuntimeMessage(
+        { type: "TRACE_SESSION_ACTION", action },
+        (response) => {
+          actionControl.removeAttribute("aria-disabled");
+          if (!response) {
+            if (showsChecking) requestKernelSnapshot();
+            return;
+          }
+          sessionReplyTaken(sequence, response);
+          renderKernelSnapshot(response?.snapshot);
+          if (response?.snapshot?.state === "connected") requestKernelPopupState();
+          else if (response?.traceOpened !== true && connectFoundNoWebsiteSignIn(action, response?.snapshot)) {
+            openTraceApp(TRACE_HOME_URL);
+          }
+        },
+      );
+    });
+  }
+  requestKernelSnapshot();
+}
+
+for (const id of ["popup-cta", "popup-session-help"]) {
+  document.getElementById(id)?.addEventListener("click", (event) => {
+    const control = event.currentTarget;
+    const url = control.dataset.externalUrl;
+    if (!url) return;
+    event.preventDefault();
+    if (control.dataset.unlimited === "1") void openUnlimited(url);
+    else openTraceApp(url);
+  });
+}
+
+function openTraceApp(url) {
+  if (isTraceAppLink(url)) {
+    void openTraceAppLink(url);
+    return;
+  }
+  try {
+    if (ext.tabs?.create) {
+      void extensionPromiseCall(ext.tabs, "create", [{ url }]).catch(() => {
+        window.location.href = url;
+      });
+    } else {
+      window.location.href = url;
+    }
+  } catch {
+  }
+}
+
+function isTraceAppLink(url) {
+  return typeof url === "string" && url.startsWith("traceauth:");
+}
+
+async function openTraceAppLink(url) {
+  try {
+    const tabs = await extensionPromiseCall(ext.tabs, "query", [{ active: true, currentWindow: true }]);
+    const tab = Array.isArray(tabs) ? tabs[0] : null;
+    if (Number.isInteger(tab?.id)) {
+      await extensionPromiseCall(ext.tabs, "update", [tab.id, { url }]);
+      return;
+    }
+  } catch {
+  }
+  try {
+    window.location.href = url;
+  } catch {
+  }
+}
+
+function activateKernelPopupAfterEarnedPermission() {
+  earnedPreparedContext = null;
+  earnedAwaitingStory = null;
+  if (kernelPopupInitialized) return;
+  delete document.body.dataset.traceEarnedPermission;
+  const section = document.getElementById("popup-earned-permission");
+  if (section) section.hidden = true;
+  initializeKernelPopup();
+}
+
+if (EARNED_PERMISSION_ONBOARDING) {
+  void initializeEarnedPermissionFlow();
+} else if (KERNEL_SESSION_ACTIVE || SESSION_DISABLED) {
+  initializeKernelPopup();
+} else {
+readAndRender();
+
+try {
+  ext.runtime.sendMessage({ type: "TRACE_POPUP_OPEN" }, () => {
+    if (ext.runtime.lastError) {
+    }
+    readAndRender();
+    fetchPopupState();
+  });
+} catch {
+}
+
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (
+    changes[STATUS_KEY] ||
+    changes[TRACE_FIRST_SAVE_SEEN_KEY] ||
+    changes[TRACE_LIBRARY_COUNT_KEY]
+  ) {
+    readAndRender();
+  }
+  if (
+    changes[TRACE_USER_PRO_KEY] ||
+    changes[PREF_AUTO_TRACK_KEY] ||
+    changes[PREF_LIBRARY_INLAY_KEY] ||
+    changes[PREF_AO3_SAVED_FILTERS_KEY] ||
+    changes[PREF_METADATA_IMPROVE_KEY]
+  ) {
+    applyProUiFromStorage();
+  }
+  if (changes[PREF_KEEP_A_COPY_KEY]) renderKeepACopy();
+});
+
+}
+
+const importBtn = document.getElementById("popup-import");
+if (importBtn) {
+  setImportInitial(importBtn);
+  importBtn.addEventListener("click", () => {
+    runImport(importBtn);
+  });
+}
+
+bindPreferenceControls();
+
+if (KERNEL_SESSION_ACTIVE && !isLikelyIosExtensionUi && !EARNED_PERMISSION_ONBOARDING && globalThis.TraceArchiveAccess) {
+  const section = document.getElementById("popup-host-access");
+  const button = document.getElementById("popup-host-access-allow");
+  const result = document.getElementById("popup-host-access-result");
+  let access = [];
+  let selected = null;
+  let requesting = false;
+  TraceArchiveAccess.watchPopup();
+  const renderAccess = items => {
+    access = Array.isArray(items) ? items : [];
+    const missing = access.filter(item => item.granted === false);
+    selected = missing[0] || null;
+    section.hidden = !selected;
+    if (!selected) {
+      delete document.body.dataset.traceHostAccess;
+      return;
+    }
+    document.body.dataset.traceHostAccess = "missing";
+    document.getElementById("popup-host-access-lead").textContent = `Allow site access so Trace can save stories and keep your place on ${selected.label} without opening this popup each time.`;
+    button.textContent = `Allow Trace on ${selected.label}`;
+    button.disabled = requesting;
+  };
+  TraceArchiveAccess.onChanged(items => renderAccess(items));
+  void TraceArchiveAccess.read().then(response => { if (response?.ok) renderAccess(response.access); }, () => {});
+  button.addEventListener("click", () => {
+    if (!selected || requesting) return;
+    const pending = TraceArchiveAccess.request();
+    requesting = true;
+    button.disabled = true;
+    result.textContent = "";
+    void pending.catch(() => {});
+    window.close();
+  });
+}

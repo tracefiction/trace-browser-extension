@@ -1,0 +1,4412 @@
+(function () {
+  "use strict";
+  if (globalThis.__traceLibraryOverlayInitialized) return;
+  globalThis.__traceLibraryOverlayInitialized = true;
+  const ext = globalThis.browser ?? globalThis.chrome;
+  const ATTR = "data-trace-library-overlay";
+  const WRAP_ATTR = "data-trace-library-overlay-wrap";
+  const PAGE_ONLY_ACCESS_ATTR = "data-trace-page-only-access";
+  var persistentAccessMissing = false;
+  var accessPopupOpen = false;
+  var hostAccessRevision = 0;
+  const CONNECT_NOTICE_ATTR = "data-trace-connect-notice";
+  const CONNECT_NOTICE_DISMISS_KEY = "trace:connect-notice:dismissed";
+  const CAPACITY_NOTICE_ATTR = "data-trace-capacity-notice";
+  const LENS_ATTR = "data-trace-library-lens";
+  const ACTION_SURFACE_ATTR = "data-trace-action-surface";
+  const ACTION_SURFACE_CLOSE_ATTR = "data-trace-action-surface-close";
+  const ACTION_SURFACE_ID = "trace-listing-action-surface";
+  const TRACE_SESSION_MODE = globalThis.TRACE_SESSION_MODE;
+  const KERNEL_SESSION_ACTIVE = TRACE_SESSION_MODE === "kernel";
+  const TRACE_EARNED_PERMISSION_GATE_ACTIVE =
+    globalThis.TRACE_IOS_EARNED_PERMISSION_ONBOARDING?.registrationMode ===
+    "static";
+  const TRACE_WEB_HOME_URL = configuredTraceWebHomeUrl();
+  const TRACE_WEB_UPGRADE_URL = traceUpgradeUrl();
+  const TRACE_IOS_APP_UNLIMITED_URL = "traceauth://open?destination=unlimited";
+  const TRACE_IOS_APP_LIBRARY_URL = "traceauth://open?destination=library";
+  const TRACE_IOS_APP_SETUP_URL = "traceauth://open?destination=extension-connect";
+  const ACCOUNT_PROJECTION_GET_MESSAGE = "TRACE_ACCOUNT_PROJECTION_GET";
+  const ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
+  const MAX_PROJECTION_WORK_KEYS = 250;
+  const TRACE_ACCOUNT_ID_KEY = "traceAccountId";
+  const TRACE_API_BASE_STORAGE_KEY = "traceApiBase";
+  var currentTraceAuthState = null;
+  var confirmedQuickAddEntries = new Map();
+  var listingActionSurfaceOpener = null;
+  var listingActionSurfaceTrigger = null;
+  var listingViewportFrame = null;
+  var listingLiveAnnouncementTimer = null;
+  var listingActionSurfacePending = false;
+  var archiveConnectState = null;
+
+  function runWhenTraceEarnedPermissionReady(start) {
+    if (
+      !TRACE_EARNED_PERMISSION_GATE_ACTIVE ||
+      globalThis.TRACE_EARNED_PERMISSION_COMPLETE === true
+    ) {
+      start();
+      return;
+    }
+    document.addEventListener(
+      "trace-earned-permission-ready",
+      function () {
+        if (globalThis.TRACE_EARNED_PERMISSION_COMPLETE === true) start();
+      },
+      { once: true },
+    );
+  }
+
+  function configuredTraceWebHomeUrl() {
+    var configured =
+      typeof globalThis.TRACE_EXTENSION_WEB_ORIGIN === "string"
+        ? globalThis.TRACE_EXTENSION_WEB_ORIGIN.trim()
+        : "";
+    try {
+      return new URL(configured || "https://tracefiction.com").origin + "/";
+    } catch (_) {
+      return "https://tracefiction.com/";
+    }
+  }
+
+  function traceUpgradeUrl() {
+    try {
+      var url = new URL(TRACE_WEB_HOME_URL);
+      url.searchParams.set("upgrade", "1");
+      url.searchParams.set("source", "extension_cap");
+      return url.href;
+    } catch (_) {
+      return TRACE_WEB_HOME_URL + "?upgrade=1&source=extension_cap";
+    }
+  }
+
+  function normalizeStorageString(value) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  function normalizeStoredApiBase(value) {
+    return normalizeStorageString(value).replace(/\/$/, "");
+  }
+
+  function overlayCacheMatchesRuntimeContext(cache, storage) {
+    if (!cache || typeof cache !== "object") return false;
+    var expectedApiBase = normalizeStoredApiBase(storage && storage[TRACE_API_BASE_STORAGE_KEY]);
+    var cacheApiBase = normalizeStoredApiBase(cache.apiBase);
+    if (!expectedApiBase || !cacheApiBase || expectedApiBase !== cacheApiBase) {
+      return false;
+    }
+    var expectedAccountId = normalizeStorageString(storage && storage[TRACE_ACCOUNT_ID_KEY]);
+    var cacheAccountId = normalizeStorageString(cache.accountId);
+    if (expectedAccountId && cacheAccountId !== expectedAccountId) {
+      return false;
+    }
+    if (!expectedAccountId && !cacheAccountId) {
+      return false;
+    }
+    return true;
+  }
+
+  function overlayCacheForRuntimeContext(cache, storage) {
+    return overlayCacheMatchesRuntimeContext(cache, storage) ? cache : null;
+  }
+
+  var TRACE_TEXT_BLOCK_TAGS = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CENTER|DD|DETAILS|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|OL|P|PRE|SECTION|TABLE|TR|UL)$/;
+
+  function blockText(el) {
+    if (!el) return null;
+    var out = "";
+    (function walk(node) {
+      for (var child = node.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === 3) {
+          out += String(child.nodeValue || "").replace(/\s+/g, " ");
+        } else if (child.nodeType === 1) {
+          var tag = String(child.tagName || "").toUpperCase();
+          if (tag === "BR") {
+            out += "\n";
+          } else if (tag !== "SCRIPT" && tag !== "STYLE") {
+            var block = TRACE_TEXT_BLOCK_TAGS.test(tag);
+            if (block) out += "\n\n";
+            walk(child);
+            if (block) out += "\n\n";
+          }
+        }
+      }
+    })(el);
+    return out
+      .split("\n")
+      .map(function (line) { return line.replace(/[ \t\u00a0]+/g, " ").trim(); })
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function usefulTraceUrl(rawUrl) {
+    var fallback = TRACE_WEB_HOME_URL;
+    if (!rawUrl) return fallback;
+    try {
+      var url = new URL(rawUrl, fallback);
+      if (url.pathname === "/apps" || url.pathname === "/apps/") {
+        return url.origin + "/";
+      }
+      return url.href;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function traceOpenUrl() {
+    return usefulTraceUrl(currentTraceAuthState && currentTraceAuthState.helpUrl);
+  }
+
+  function traceEntryOpenUrl(entry) {
+    var base = traceOpenUrl();
+    var entryId = entry && typeof entry.entryId === "string" ? entry.entryId.trim() : "";
+    if (!entryId) return base;
+    try {
+      var url = new URL(base, TRACE_WEB_HOME_URL);
+      url.pathname = "/";
+      url.search = "";
+      url.hash = "";
+      url.searchParams.set("panel", "details");
+      url.searchParams.set("entryId", entryId);
+      return url.href;
+    } catch (_) {
+      return base;
+    }
+  }
+
+  var TRACE_ENTRY_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function traceEntryAppUrl(entry) {
+    var entryId = entry && typeof entry.entryId === "string" ? entry.entryId.trim() : "";
+    if (!TRACE_ENTRY_ID_PATTERN.test(entryId)) return TRACE_IOS_APP_LIBRARY_URL;
+    return "traceauth://open?destination=story&entryId=" + entryId.toLowerCase();
+  }
+
+  function configureTraceEntryOpenLink(link, entry) {
+    if (isIosSafari()) {
+      link.href = traceEntryAppUrl(entry);
+      link.removeAttribute("target");
+      link.removeAttribute("rel");
+      return;
+    }
+    link.href = traceEntryOpenUrl(entry);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+
+  function followTraceAppLink(url) {
+    try {
+      window.location.href = url;
+    } catch (_) {
+    }
+  }
+
+  function openTraceUrlInBrowserTab(url) {
+    if (!url) return;
+    try {
+      ext.runtime.sendMessage({
+        type: "TRACE_OPEN_TRACE_URL",
+        payload: { url: url },
+      });
+    } catch {
+    }
+  }
+
+  function usesArchiveConnect() {
+    return KERNEL_SESSION_ACTIVE && !isIosSafari();
+  }
+
+  function requestArchiveConnect(onSettled) {
+    if (archiveConnectState === "connecting") return;
+    archiveConnectState = "connecting";
+    scheduleRun(0);
+    var settled = false;
+    var finish = function (response) {
+      if (settled) return;
+      settled = true;
+      var connected = !!(
+        response &&
+        response.snapshot &&
+        response.snapshot.state === "connected"
+      );
+      archiveConnectState = !connected && response && response.traceOpened === true
+        ? "opened"
+        : null;
+      if (!response) openTraceUrlInBrowserTab(traceOpenUrl());
+      if (typeof onSettled === "function") onSettled(connected);
+      projectionRetryAttempt = 0;
+      scheduleRun(0);
+    };
+    try {
+      var pending = ext.runtime.sendMessage(
+        { type: "TRACE_ARCHIVE_CONNECT" },
+        function (response) {
+          finish(ext.runtime.lastError ? null : response);
+        },
+      );
+      if (pending && typeof pending.then === "function") {
+        pending.then(finish, function () { finish(null); });
+      }
+    } catch (_) {
+      finish(null);
+    }
+  }
+
+  function bindTraceOpenLink(link) {
+    if (!link) return;
+    link.addEventListener("click", function (event) {
+      event.stopPropagation();
+    });
+  }
+
+  function acknowledgeCapacityRecovery(action) {
+    try {
+      ext.runtime.sendMessage(
+        {
+          type: "TRACE_CAPACITY_RECOVERY_ACKNOWLEDGE",
+          action: action,
+          surface: "listing",
+        },
+        function () {
+          void ext.runtime.lastError;
+        },
+      );
+    } catch (_) {
+    }
+  }
+
+  function configureCapacityLink(link, kind) {
+    if (isIosSafari()) {
+      link.href = kind === "upgrade" ? TRACE_IOS_APP_UNLIMITED_URL : TRACE_IOS_APP_LIBRARY_URL;
+      link.removeAttribute("target");
+      link.removeAttribute("rel");
+      return;
+    }
+    link.href = kind === "upgrade" ? TRACE_WEB_UPGRADE_URL : TRACE_WEB_HOME_URL;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+
+  function showCapacityRecoveryNotice(capacity, force) {
+  traceRefreshPageTokens();
+    if (!force && !(capacity && capacity.blocked === true && capacity.prompt === true)) {
+      return;
+    }
+    if (document.querySelector("[" + CAPACITY_NOTICE_ATTR + "]")) return;
+    var notice = document.createElement("section");
+    notice.setAttribute(CAPACITY_NOTICE_ATTR, "1");
+    notice.setAttribute("aria-label", "Trace library full");
+    notice.style.cssText = [
+      "position:fixed",
+      "right:max(16px,env(safe-area-inset-right))",
+      "bottom:max(16px,env(safe-area-inset-bottom))",
+      "z-index:2147483646",
+      "box-sizing:border-box",
+      "width:min(360px,calc(100vw - 32px))",
+      "padding:14px 16px 6px",
+      "border:0",
+      "border-radius:14px",
+      "background:var(--trace-page-surface)",
+      "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
+      "color:var(--trace-page-ink)",
+      "font-family:-apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif",
+    ].join(";");
+    var title = document.createElement("h2");
+    title.textContent = "This story wasn’t added";
+    title.style.cssText = "margin:0;font:600 17px/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
+    var copy = document.createElement("p");
+    copy.textContent = "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.";
+    copy.style.cssText = "margin:4px 0 2px;font:400 13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
+    var actions = document.createElement("div");
+    actions.style.cssText = "display:flex;align-items:center;gap:4px 16px";
+    actions.style.flexWrap = "wrap";
+    var upgrade = document.createElement("a");
+    upgrade.setAttribute("data-trace-open-trace", "1");
+    configureCapacityLink(upgrade, "upgrade");
+    upgrade.textContent = "See Trace Unlimited";
+    upgrade.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
+    bindTraceOpenLink(upgrade);
+    var manage = document.createElement("a");
+    manage.setAttribute("data-trace-open-trace", "1");
+    configureCapacityLink(manage, "manage");
+    manage.textContent = "Manage library";
+    manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
+    bindTraceOpenLink(manage);
+    var dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.textContent = "Not now";
+    dismiss.style.cssText = "min-height:44px;padding:0 8px;margin-left:auto;border:0;background:transparent;color:var(--trace-page-secondary);font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;cursor:pointer";
+    dismiss.addEventListener("click", function () {
+      acknowledgeCapacityRecovery("dismissed");
+      notice.remove();
+    });
+    actions.appendChild(upgrade);
+    actions.appendChild(manage);
+    actions.appendChild(dismiss);
+    notice.appendChild(title);
+    notice.appendChild(copy);
+    notice.appendChild(actions);
+    (document.body || document.documentElement).appendChild(notice);
+    positionPageNotices();
+    if (typeof announceListingSurface === "function") announceListingSurface("This story wasn’t added. Your Library is full.");
+    acknowledgeCapacityRecovery("shown");
+  }
+
+  function authStateAllowsActions(authState, hasAuth) {
+    if (!hasAuth) return false;
+    var state = authState && authState.state ? authState.state : "connected";
+    return state !== "signed_out" && state !== "reconnect_required";
+  }
+
+  function traceIsCredentialPageUrl() {
+    var path = String(location && location.pathname ? location.pathname : "").toLowerCase();
+    var host = String(location && location.hostname ? location.hostname : "").toLowerCase();
+    if (host.indexOf("archiveofourown.org") >= 0) {
+      return /\/users\/(?:login|signup|password)/.test(path);
+    }
+    if (host.indexOf("fanfiction.net") >= 0) {
+      return /(?:^|\/)(?:m\/)?(?:login|signup)(?:\.php)?(?:\/|$)/.test(path);
+    }
+    return false;
+  }
+
+  function traceIsKnownHeaderPasswordField(input) {
+    var form = input && input.closest ? input.closest("form") : null;
+    if (!form) return false;
+    var id = String(form.id || "");
+    var action = String(form.getAttribute("action") || "");
+    return id === "new_user_session_small" && action.indexOf("/users/login") >= 0;
+  }
+
+  function tracePageHasPasswordField() {
+    if (traceIsCredentialPageUrl()) return true;
+    try {
+      var inputs = document.querySelectorAll("input");
+      for (var i = 0; i < inputs.length; i++) {
+        if (String(inputs[i] && inputs[i].type ? inputs[i].type : "").toLowerCase() === "password") {
+          if (traceIsKnownHeaderPasswordField(inputs[i])) continue;
+          return true;
+        }
+      }
+    } catch (_) {
+    }
+    return false;
+  }
+
+function traceHostPageTokens() {
+  var light = {
+    ground: "#F8FAFC", surface: "#FFFFFF", raised: "#E9EEF3", rule: "#D8E0E7", control: "#D8E0E7",
+    ink: "#18232D", secondary: "#5F6B76", tertiary: "#7B8792",
+    teal: "#176E72", warning: "#9B4146", authored: "#9C6212",
+    "record-well": "#F1F4F7", "record-well-edge": "#E4EAEF", "private-record": "#696D65",
+    "status-saved": "#666E68", "status-reading": "#246DCC",
+    "status-caught-up": "#4C6F88", "status-paused": "#82651E",
+    "status-finished": "#197A5B", "status-dropped": "#7C5282",
+  };
+  var dark = {
+    ground: "#07090C", surface: "#121418", raised: "#1D1F23", rule: "#212429", control: "#686D75",
+    ink: "#F2F5F8", secondary: "#B4BCC6", tertiary: "#9AA3AE",
+    teal: "#8BCDC8", warning: "#E7A19F", authored: "#DDA74E",
+    "record-well": "#0D0F12", "record-well-edge": "#212429", "private-record": "#B4BCC6",
+    "status-saved": "#B5B9C0", "status-reading": "#86B8EC",
+    "status-caught-up": "#93BCCB", "status-paused": "#C9BE96",
+    "status-finished": "#8ACDB2", "status-dropped": "#BBA6CB",
+  };
+  function background(element) {
+    if (!element || typeof window.getComputedStyle !== "function") return null;
+    var value = window.getComputedStyle(element).backgroundColor;
+    var channels = value && value.match(/rgba?\(([^)]+)\)/i);
+    if (!channels) return null;
+    var parts = channels[1].split(",").map(Number);
+    if (parts.length > 3 && parts[3] === 0) return null;
+    return parts.slice(0, 3);
+  }
+  var rgb = background(document.body) || background(document.documentElement) || [255, 255, 255];
+  var linear = rgb.map(function (channel) {
+    var value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+  });
+  var luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  return luminance < 0.18 ? dark : light;
+}
+
+function traceRefreshPageTokens() {
+  if (!document.body) return;
+  var tokens = traceHostPageTokens();
+  Object.keys(tokens).forEach(function (name) {
+    document.documentElement.style.setProperty("--trace-page-" + name, tokens[name]);
+    document.body.style.setProperty("--trace-page-" + name, tokens[name]);
+  });
+}
+
+  if (tracePageHasPasswordField()) return;
+
+  const TRACE_UI = {
+    font: "-apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif",
+    paper: "var(--trace-page-surface)",
+    paperRaised: "var(--trace-page-raised)",
+    paperSoft: "var(--trace-page-raised)",
+    ink: "var(--trace-page-ink)",
+    muted: "var(--trace-page-secondary)",
+    subtle: "var(--trace-page-tertiary)",
+    border: "var(--trace-page-rule)",
+    borderStrong: "var(--trace-page-rule)",
+    forest: "var(--trace-page-teal)",
+    forestOn: "var(--trace-page-surface)",
+    gold: "var(--trace-page-raised)",
+    goldOn: "var(--trace-page-ink)",
+    rust: "var(--trace-page-warning)",
+    danger: "var(--trace-page-warning)",
+    radiusXs: "7px",
+    radiusSm: "8px",
+    radiusMd: "10px",
+    shadowLow: "0 1px 2px rgba(28,28,23,0.08)",
+    shadowPopover: "0 18px 44px rgba(28,28,23,0.22)",
+  };
+  const OVERLAY_TONES = {
+    font: "-apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif",
+        paper: "var(--trace-page-surface)",
+    paper2: "var(--trace-page-raised)",
+    card: "var(--trace-page-surface)",
+    card2: "var(--trace-page-raised)",
+    ink: "var(--trace-page-ink)",
+    ink2: "var(--trace-page-ink)",
+    ink3: "var(--trace-page-secondary)",
+    ink4: "var(--trace-page-secondary)",
+    ink5: "var(--trace-page-secondary)",
+    line: "var(--trace-page-rule)",
+    lineStrong: "var(--trace-page-rule)",
+    forest: "var(--trace-page-teal)",
+    forestDeep: "var(--trace-page-teal)",
+    rust: "var(--trace-page-warning)",
+    honey: "var(--trace-page-authored)",
+    forestLine: "var(--trace-page-teal)",
+    mutedLine: "var(--trace-page-rule)",
+    rustLine: "var(--trace-page-rule)",
+    honeyLine: "var(--trace-page-rule)",
+  };
+  const PRIVATE_TAG_DISPLAY_LIMIT = 3;
+
+  const STATUS_TOKENS = {
+    SAVED:     { accent: "var(--trace-page-status-saved)", container: "var(--trace-page-raised)", onContainer: "var(--trace-page-ink)", border: "var(--trace-page-rule)" },
+    READING:   { accent: "var(--trace-page-status-reading)", container: "var(--trace-page-raised)", onContainer: "var(--trace-page-ink)", border: "var(--trace-page-rule)" },
+    CAUGHT_UP: { accent: "var(--trace-page-status-caught-up)", container: "var(--trace-page-raised)", onContainer: "var(--trace-page-ink)", border: "var(--trace-page-rule)" },
+    PAUSED:    { accent: "var(--trace-page-status-paused)", container: "var(--trace-page-raised)", onContainer: "var(--trace-page-ink)", border: "var(--trace-page-rule)" },
+    FINISHED:  { accent: "var(--trace-page-status-finished)", container: "var(--trace-page-raised)", onContainer: "var(--trace-page-ink)", border: "var(--trace-page-rule)" },
+    DROPPED:   { accent: "var(--trace-page-status-dropped)", container: "var(--trace-page-raised)", onContainer: "var(--trace-page-ink)", border: "var(--trace-page-rule)" },
+  };
+  STATUS_TOKENS.PLANNING = STATUS_TOKENS.SAVED;
+  STATUS_TOKENS.COMPLETED = STATUS_TOKENS.FINISHED;
+
+  const STATUS_THEME = {
+    READING: {
+      bg: STATUS_TOKENS.READING.container,
+      fg: STATUS_TOKENS.READING.onContainer,
+      border: STATUS_TOKENS.READING.border,
+    },
+    PLANNING: {
+      bg: STATUS_TOKENS.PLANNING.container,
+      fg: STATUS_TOKENS.PLANNING.onContainer,
+      border: STATUS_TOKENS.PLANNING.border,
+    },
+    PAUSED: {
+      bg: STATUS_TOKENS.PAUSED.container,
+      fg: STATUS_TOKENS.PAUSED.onContainer,
+      border: STATUS_TOKENS.PAUSED.border,
+    },
+    COMPLETED: {
+      bg: STATUS_TOKENS.COMPLETED.container,
+      fg: STATUS_TOKENS.COMPLETED.onContainer,
+      border: STATUS_TOKENS.COMPLETED.border,
+    },
+    DROPPED: {
+      bg: STATUS_TOKENS.DROPPED.container,
+      fg: STATUS_TOKENS.DROPPED.onContainer,
+      border: STATUS_TOKENS.DROPPED.border,
+    },
+    SAVED: {
+      bg: STATUS_TOKENS.SAVED.container,
+      fg: STATUS_TOKENS.SAVED.onContainer,
+      border: STATUS_TOKENS.SAVED.border,
+    },
+    CAUGHT_UP: {
+      bg: STATUS_TOKENS.CAUGHT_UP.container,
+      fg: STATUS_TOKENS.CAUGHT_UP.onContainer,
+      border: STATUS_TOKENS.CAUGHT_UP.border,
+    },
+    FINISHED: {
+      bg: STATUS_TOKENS.FINISHED.container,
+      fg: STATUS_TOKENS.FINISHED.onContainer,
+      border: STATUS_TOKENS.FINISHED.border,
+    },
+  };
+
+  const UPDATED_THEME = {
+    bg: "var(--trace-page-surface)",
+    fg: "var(--trace-page-teal)",
+    border: "rgba(11, 79, 108, 0.22)",
+  };
+
+  const HIDDEN_THEME = {
+    bg: "var(--trace-page-surface)",
+    fg: "var(--trace-page-ink)",
+    border: "rgba(91, 81, 66, 0.28)",
+  };
+
+  const CONTEXT_THEME = {
+    bg: "var(--trace-page-surface)",
+    fg: "var(--trace-page-ink)",
+    border: "rgba(65, 80, 76, 0.18)",
+  };
+
+  const INLINE_STATUS_THEME = {
+    READING: {
+      bg: STATUS_TOKENS.READING.container,
+      fg: STATUS_TOKENS.READING.onContainer,
+      border: STATUS_TOKENS.READING.border,
+      accent: STATUS_TOKENS.READING.accent,
+    },
+    PLANNING: {
+      bg: STATUS_TOKENS.PLANNING.container,
+      fg: STATUS_TOKENS.PLANNING.onContainer,
+      border: STATUS_TOKENS.PLANNING.border,
+      accent: STATUS_TOKENS.PLANNING.accent,
+    },
+    PAUSED: {
+      bg: STATUS_TOKENS.PAUSED.container,
+      fg: STATUS_TOKENS.PAUSED.onContainer,
+      border: STATUS_TOKENS.PAUSED.border,
+      accent: STATUS_TOKENS.PAUSED.accent,
+    },
+    COMPLETED: {
+      bg: STATUS_TOKENS.COMPLETED.container,
+      fg: STATUS_TOKENS.COMPLETED.onContainer,
+      border: STATUS_TOKENS.COMPLETED.border,
+      accent: STATUS_TOKENS.COMPLETED.accent,
+    },
+    DROPPED: {
+      bg: STATUS_TOKENS.DROPPED.container,
+      fg: STATUS_TOKENS.DROPPED.onContainer,
+      border: STATUS_TOKENS.DROPPED.border,
+      accent: STATUS_TOKENS.DROPPED.accent,
+    },
+    SAVED: {
+      bg: STATUS_TOKENS.SAVED.container,
+      fg: STATUS_TOKENS.SAVED.onContainer,
+      border: STATUS_TOKENS.SAVED.border,
+      accent: STATUS_TOKENS.SAVED.accent,
+    },
+    CAUGHT_UP: {
+      bg: STATUS_TOKENS.CAUGHT_UP.container,
+      fg: STATUS_TOKENS.CAUGHT_UP.onContainer,
+      border: STATUS_TOKENS.CAUGHT_UP.border,
+      accent: STATUS_TOKENS.CAUGHT_UP.accent,
+    },
+    FINISHED: {
+      bg: STATUS_TOKENS.FINISHED.container,
+      fg: STATUS_TOKENS.FINISHED.onContainer,
+      border: STATUS_TOKENS.FINISHED.border,
+      accent: STATUS_TOKENS.FINISHED.accent,
+    },
+  };
+
+  const STATUS_ACCENT = {
+    READING: STATUS_TOKENS.READING.accent,
+    PLANNING: STATUS_TOKENS.PLANNING.accent,
+    PAUSED: STATUS_TOKENS.PAUSED.accent,
+    COMPLETED: STATUS_TOKENS.COMPLETED.accent,
+    DROPPED: STATUS_TOKENS.DROPPED.accent,
+    SAVED: STATUS_TOKENS.SAVED.accent,
+    CAUGHT_UP: STATUS_TOKENS.CAUGHT_UP.accent,
+    FINISHED: STATUS_TOKENS.FINISHED.accent,
+  };
+  const INLINE_HIDDEN_THEME = {
+    bg: "rgba(91, 81, 66, 0.055)",
+    fg: "var(--trace-page-ink)",
+    border: "rgba(91, 81, 66, 0.16)",
+    accent: "var(--trace-page-tertiary)",
+  };
+
+  const INLINE_CONTEXT_THEME = {
+    bg: "rgba(65, 80, 76, 0.045)",
+    fg: "var(--trace-page-ink)",
+    border: "rgba(65, 80, 76, 0.14)",
+    accent: "var(--trace-page-secondary)",
+  };
+
+  const INLINE_ADD_THEME = {
+    bg: "rgba(45, 75, 67, 0.08)",
+    fg: TRACE_UI.forest,
+    border: "rgba(45, 75, 67, 0.22)",
+    hoverBg: "rgba(45, 75, 67, 0.12)",
+  };
+
+  const LABEL = {
+    PLANNING: "Saved",
+    SAVED: "Saved",
+    READING: "Reading",
+    CAUGHT_UP: "Caught up",
+    PAUSED: "Paused",
+    COMPLETED: "Finished",
+    FINISHED: "Finished",
+    DROPPED: "Dropped",
+  };
+  const MANAGEMENT_STATUS_CHOICES = [
+    "SAVED",
+    "READING",
+    "CAUGHT_UP",
+    "PAUSED",
+    "FINISHED",
+    "DROPPED",
+  ];
+
+  var ADD_THEME = {
+    bg: INLINE_ADD_THEME.bg,
+    fg: INLINE_ADD_THEME.fg,
+    border: INLINE_ADD_THEME.border,
+    hoverBg: INLINE_ADD_THEME.hoverBg,
+  };
+  var ADDING_THEME = {
+    bg: TRACE_UI.paperSoft,
+    fg: TRACE_UI.subtle,
+    border: "rgba(148, 163, 184, 0.3)",
+  };
+  var ERROR_THEME = {
+    bg: "var(--trace-page-surface)",
+    fg: "var(--trace-page-warning)",
+    border: "rgba(220, 38, 38, 0.25)",
+  };
+  var HIDE_ACTION_THEME = {
+    bg: "transparent",
+    fg: "var(--trace-page-secondary)",
+    border: "transparent",
+    hoverBg: "transparent",
+  };
+  var SAVING_INLINE_THEME = {
+    bg: "rgba(65, 80, 76, 0.045)",
+    fg: TRACE_UI.subtle,
+    border: "rgba(65, 80, 76, 0.14)",
+    accent: TRACE_UI.subtle,
+  };
+  var FULL_THEME = {
+    bg: "var(--trace-page-surface)",
+    fg: "var(--trace-page-warning)",
+    border: "rgba(180, 83, 9, 0.25)",
+  };
+
+  function preferenceActionStyle(theme) {
+    return textActionStyle(theme);
+  }
+
+  function preferenceButtonStyle(btn, theme) {
+    if (btn && btn.getAttribute("data-trace-surface-action") === "1") {
+      return surfaceGhostButtonStyle(theme) + ";cursor:pointer";
+    }
+    return preferenceStyle(btn, theme);
+  }
+
+  function textActionStyle(theme, borderStyle) {
+    var color = theme && theme.fg ? theme.fg : OVERLAY_TONES.forest;
+    var line = theme && theme.border ? theme.border : OVERLAY_TONES.forestLine;
+    return [
+      "display:inline-flex",
+      "align-items:center",
+      "gap:4px",
+      "box-sizing:border-box",
+      "max-width:min(240px,100%)",
+      "padding:2px 0",
+      "border:0",
+      "border-bottom:0",
+      "border-radius:0",
+      "background:transparent",
+      "color:" + color,
+      "box-shadow:none",
+      "font:500 12.5px/1.3 " + OVERLAY_TONES.font,
+      "letter-spacing:0",
+      "text-transform:none",
+      "text-decoration:none",
+      "white-space:nowrap",
+      "cursor:pointer",
+      "vertical-align:middle",
+    ].join(";");
+  }
+
+  function actionTheme(kind) {
+    if (kind === "hide") {
+      return { fg: OVERLAY_TONES.ink3, border: OVERLAY_TONES.mutedLine };
+    }
+    if (kind === "busy") {
+      return { fg: OVERLAY_TONES.ink4, border: OVERLAY_TONES.mutedLine };
+    }
+    if (kind === "error") {
+      return { fg: OVERLAY_TONES.rust, border: OVERLAY_TONES.rustLine };
+    }
+    if (kind === "full") {
+      return { fg: OVERLAY_TONES.rust, border: OVERLAY_TONES.rustLine };
+    }
+    if (kind === "saved") {
+      return { fg: OVERLAY_TONES.forest, border: OVERLAY_TONES.forestLine };
+    }
+    return { fg: OVERLAY_TONES.forest, border: OVERLAY_TONES.forestLine };
+  }
+
+  function quickAddStyle(kind) {
+    return textActionStyle(actionTheme(kind), kind === "busy" ? "dashed" : "solid");
+  }
+
+  function preferenceStyle(btn, theme) {
+    var action = btn && btn.getAttribute ? btn.getAttribute("data-trace-hidden-action") : "";
+    if (theme === ADDING_THEME) return textActionStyle(actionTheme("busy"), "dashed");
+    if (theme === ERROR_THEME) return textActionStyle(actionTheme("error"));
+    if (theme === FULL_THEME) return textActionStyle(actionTheme("full"));
+    if (action === "undo") return textActionStyle(actionTheme("saved"));
+    return textActionStyle(actionTheme("hide"));
+  }
+
+  function traceIconEl(kind) {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 14 14");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.style.cssText = "width:12px;height:12px;flex:0 0 auto";
+    if (kind === "plus") {
+      svg.setAttribute("stroke-width", "1.7");
+      var v = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      v.setAttribute("d", "M7 2v10M2 7h10");
+      svg.appendChild(v);
+      return svg;
+    }
+    if (kind === "eyeoff") {
+      svg.style.cssText = "width:13px;height:13px;flex:0 0 auto";
+      svg.setAttribute("stroke-width", "1.4");
+      var a = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      a.setAttribute("d", "M1 7s2.2-4 6-4c1 0 1.9.3 2.7.6M13 7s-2.2 4-6 4c-1 0-1.9-.3-2.7-.6M2 2l10 10");
+      svg.appendChild(a);
+      return svg;
+    }
+    if (kind === "note") {
+      svg.setAttribute("stroke-width", "1.4");
+      var n = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      n.setAttribute("d", "M4 2.5h5L12 5.5v6H4zM9 2.5v3h3M5.8 8h4.4M5.8 10h3.2");
+      svg.appendChild(n);
+      return svg;
+    }
+    if (kind === "tag") {
+      svg.setAttribute("stroke-width", "1.4");
+      var t = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      t.setAttribute("d", "M2.5 3.5v3.7c0 .4.1.7.4 1l4.2 4.2a1.2 1.2 0 0 0 1.8 0l3.5-3.5a1.2 1.2 0 0 0 0-1.8L8.2 2.9a1.4 1.4 0 0 0-1-.4H3.5a1 1 0 0 0-1 1Z");
+      svg.appendChild(t);
+      var c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      c.setAttribute("cx", "5.3");
+      c.setAttribute("cy", "5.3");
+      c.setAttribute("r", "0.7");
+      svg.appendChild(c);
+      return svg;
+    }
+    if (kind === "open") {
+      svg.setAttribute("stroke-width", "1.5");
+      var o = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      o.setAttribute("d", "M5.5 3h5.5v5.5M11 3 4 10M3 6.5V12h5.5");
+      svg.appendChild(o);
+      return svg;
+    }
+    svg.setAttribute("stroke-width", "1.5");
+    var g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    var track = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    track.setAttribute("cx", "7");
+    track.setAttribute("cy", "7");
+    track.setAttribute("r", "4.9");
+    track.setAttribute("opacity", "0.22");
+    g.appendChild(track);
+    var p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", "M7 2.1a4.9 4.9 0 0 1 4.6 3.1");
+    p.setAttribute("opacity", "0.95");
+    g.appendChild(p);
+    var spin = document.createElementNS("http://www.w3.org/2000/svg", "animateTransform");
+    spin.setAttribute("attributeName", "transform");
+    spin.setAttribute("type", "rotate");
+    spin.setAttribute("from", "0 7 7");
+    spin.setAttribute("to", "360 7 7");
+    spin.setAttribute("dur", "0.8s");
+    spin.setAttribute("repeatCount", "indefinite");
+    g.appendChild(spin);
+    svg.appendChild(g);
+    return svg;
+  }
+
+  function setButtonInlineContent(btn, icon, text) {
+    removeWrapChildren(btn);
+    if (icon) btn.appendChild(traceIconEl(icon));
+    btn.appendChild(document.createTextNode(text));
+  }
+
+  function setInlineStatusContent(btn, status) {
+    removeWrapChildren(btn);
+    var dot = document.createElement("span");
+    dot.setAttribute("aria-hidden", "true");
+    dot.style.cssText = [
+      "width:7px",
+      "height:7px",
+      "border-radius:999px",
+      "background:" + (STATUS_ACCENT[status] || OVERLAY_TONES.ink3),
+      "flex:0 0 auto",
+    ].join(";");
+    var label = document.createElement("span");
+    label.textContent = statusChoiceLabel(status);
+    label.style.cssText = "color:" + OVERLAY_TONES.ink2;
+    btn.appendChild(dot);
+    btn.appendChild(label);
+  }
+
+  function surfaceButtonStyle(theme, filled) {
+    var color = theme.fg;
+    return [
+      "display:inline-flex",
+      "align-items:center",
+      "justify-content:center",
+      "gap:8px",
+      "box-sizing:border-box",
+      "min-height:44px",
+      "padding:0 8px",
+      "border-radius:8px",
+      "border:0",
+      "background:transparent",
+      "color:" + color,
+      "font:500 14px/1.2 " + OVERLAY_TONES.font,
+      "letter-spacing:0",
+      "text-transform:none",
+      "text-decoration:none",
+      "white-space:nowrap",
+      "cursor:pointer",
+    ].join(";");
+  }
+
+  function surfacePrimaryButtonStyle() {
+    return surfaceButtonStyle(
+      { bg: "transparent", fg: "var(--trace-page-teal)", border: "transparent" },
+      true,
+    );
+  }
+
+  function surfaceGhostButtonStyle(theme) {
+    var t = theme || { fg: OVERLAY_TONES.ink2, border: OVERLAY_TONES.lineStrong };
+    return surfaceButtonStyle(
+      { bg: "transparent", fg: t.fg || OVERLAY_TONES.ink2, border: t.border || OVERLAY_TONES.lineStrong },
+      false,
+    );
+  }
+
+  function surfaceIconButtonStyle(theme) {
+    return [
+      surfaceGhostButtonStyle(theme),
+      "flex:0 0 auto",
+      "width:44px",
+      "padding:12px 0",
+    ].join(";");
+  }
+
+  function isCompactOverlayLayout() {
+    try {
+      return !!(
+        window.matchMedia &&
+        window.matchMedia("(max-width: 640px)").matches
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function compactAo3HeadingTarget(anchor) {
+    var header = anchor && anchor.closest ? anchor.closest(".header.module") : null;
+    if (!header) return anchor;
+    return (
+      header.querySelector('h4.heading a[rel="author"]') ||
+      header.querySelector("h4.heading") ||
+      anchor
+    );
+  }
+
+  function isIosSafari() {
+    try {
+      var ua = navigator.userAgent || "";
+      return /iPhone|iPad|iPod/i.test(ua) ||
+        (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function noticeSignature(authState, hasAuth) {
+    return JSON.stringify({
+      state: authState && authState.state ? authState.state : hasAuth ? "connected" : "signed_out",
+      updatedAt: authState && authState.updatedAt ? authState.updatedAt : null,
+      message: authState && authState.message ? authState.message : null,
+      hasAuth: !!hasAuth,
+    });
+  }
+
+  function shouldShowConnectNotice(authState, hasAuth) {
+    var state = authState && authState.state ? authState.state : hasAuth ? "connected" : "signed_out";
+    if (state === "upgrade_required") return false;
+    if (state === "connected" && hasAuth) return false;
+    return state === "signed_out" || state === "reconnect_required" || state === "error" || !hasAuth;
+  }
+
+  function dismissConnectNotice(signature) {
+    try {
+      if (!window.sessionStorage) return;
+      window.sessionStorage.setItem(CONNECT_NOTICE_DISMISS_KEY, signature);
+    } catch (_) {
+    }
+  }
+
+  function isConnectNoticeDismissed(signature) {
+    try {
+      if (!window.sessionStorage) return false;
+      return window.sessionStorage.getItem(CONNECT_NOTICE_DISMISS_KEY) === signature;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function removeConnectNotice() {
+    var existing = document.querySelector("[" + CONNECT_NOTICE_ATTR + "]");
+    if (existing) existing.remove();
+  }
+
+  function positionPageNotices() {
+    var line = document.querySelector("[" + PAGE_ONLY_ACCESS_ATTR + "]");
+    var bottom = line
+      ? "calc(max(16px,env(safe-area-inset-bottom)) + " + (line.getBoundingClientRect().height + 8) + "px)"
+      : "max(16px,env(safe-area-inset-bottom))";
+    document.querySelectorAll("[" + CONNECT_NOTICE_ATTR + "],[" + CAPACITY_NOTICE_ATTR + "]").forEach(function (notice) {
+      notice.style.bottom = bottom;
+    });
+  }
+
+  function renderPageOnlyAccess() {
+    var line = document.querySelector("[" + PAGE_ONLY_ACCESS_ATTR + "]");
+    if (!persistentAccessMissing || accessPopupOpen) {
+      if (line) line.remove();
+      positionPageNotices();
+      return;
+    }
+    traceRefreshPageTokens();
+    if (!line) {
+      line = document.createElement("aside");
+      line.setAttribute(PAGE_ONLY_ACCESS_ATTR, "1");
+      line.setAttribute("role", "status");
+      line.style.cssText = [
+        "position:fixed", "right:max(16px,env(safe-area-inset-right))",
+        "bottom:max(16px,env(safe-area-inset-bottom))", "z-index:2147483647",
+        "box-sizing:border-box", "width:min(360px,calc(100vw - 32px))",
+        "padding:14px 16px", "border-radius:14px", "border:0",
+        "background:var(--trace-page-surface)", "color:var(--trace-page-ink)",
+        "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
+        "font:400 13px/1.4 " + OVERLAY_TONES.font,
+      ].join(";");
+      var label = location.hostname.indexOf("fanfiction.net") >= 0 ? "FanFiction.net" : "AO3";
+      line.textContent = "Trace is only on for this page. Allow it on " + label + " to keep it on. Click the Trace icon.";
+      document.documentElement.appendChild(line);
+    }
+    positionPageNotices();
+  }
+
+  function acceptPersistentAccess(granted, popupOpen) {
+    if (typeof popupOpen === "boolean") accessPopupOpen = popupOpen;
+    if (typeof granted === "boolean") persistentAccessMissing = !granted;
+    renderPageOnlyAccess();
+  }
+
+  function checkPersistentAccess() {
+    var revision = hostAccessRevision;
+    var settled = false;
+    function finish(response) {
+      if (settled) return;
+      settled = true;
+      if (revision === hostAccessRevision && response && response.ok) acceptPersistentAccess(response.granted, response.popupOpen);
+    }
+    try {
+      var pending = ext.runtime.sendMessage({ type: "TRACE_ARCHIVE_HOST_ACCESS_GET" }, function (response) {
+        finish(ext.runtime.lastError ? null : response);
+      });
+      if (pending && typeof pending.then === "function") pending.then(finish, function () { finish(null); });
+    } catch (_) { }
+  }
+
+  function ensureListingFocusStyles() {
+    if (document.querySelector("style[data-trace-listing-focus-styles]")) return;
+    var style = document.createElement("style");
+    style.setAttribute("data-trace-listing-focus-styles", "1");
+    style.textContent =
+      "[data-trace-library-overlay-wrap] :focus-visible,[data-trace-hidden-placeholder] :focus-visible," +
+      "[" + CONNECT_NOTICE_ATTR + "] :focus-visible,[" + CAPACITY_NOTICE_ATTR + "] :focus-visible{" +
+        "outline:3px solid var(--trace-page-teal)!important;outline-offset:2px!important}";
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function renderConnectNotice(authState, hasAuth) {
+    traceRefreshPageTokens();
+    ensureListingFocusStyles();
+    var signature = noticeSignature(authState, hasAuth);
+    if (!shouldShowConnectNotice(authState, hasAuth) || isConnectNoticeDismissed(signature)) {
+      removeConnectNotice();
+      return;
+    }
+
+    var state = authState && authState.state ? authState.state : hasAuth ? "connected" : "signed_out";
+    var helpUrl = usefulTraceUrl(authState && authState.helpUrl);
+    var appLink = state !== "reconnect_required" && state !== "error" && isIosSafari();
+    var reconnect = state === "reconnect_required" && !(authState && authState.neverConnected === true);
+    var heading =
+      reconnect
+        ? "Sign in again"
+        : state === "error"
+          ? "Check Trace connection"
+          : "Connect Trace";
+    var connectFlow = usesArchiveConnect() && state !== "error";
+    var message =
+      (authState && authState.message) ||
+      (connectFlow
+        ? "Connect the extension to your Trace account to see your library here and save stories."
+        : "Open Trace and sign in once to connect the extension. Then refresh this AO3 or FFN tab.");
+    if (connectFlow && archiveConnectState === "opened") {
+      message = "Sign in to Trace in the tab that opened. This page updates once you’re connected.";
+    }
+    if (appLink) {
+      heading = "Finish setup in the Trace app";
+      message = "Open Trace and finish Safari setup there, signing in first if asked. Then come back; nothing has been saved yet.";
+    }
+
+    var existing = document.querySelector("[" + CONNECT_NOTICE_ATTR + "]");
+    if (!existing) {
+      existing = document.createElement("aside");
+      existing.setAttribute(CONNECT_NOTICE_ATTR, "1");
+      existing.style.cssText = [
+        "position:fixed",
+        "right:max(16px,env(safe-area-inset-right))",
+        "bottom:max(16px,env(safe-area-inset-bottom))",
+        "z-index:2147483647",
+        "box-sizing:border-box",
+        "width:min(360px,calc(100vw - 32px))",
+        "padding:14px 16px 6px",
+        "border-radius:14px",
+        "background:var(--trace-page-surface)",
+        "color:" + OVERLAY_TONES.ink,
+        "border:0",
+        "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
+        "font:400 13px/1.4 " + OVERLAY_TONES.font,
+      ].join(";");
+
+      var closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.setAttribute("aria-label", "Dismiss Trace notice");
+      closeBtn.style.cssText = [
+        "position:absolute",
+        "top:4px",
+        "right:4px",
+        "width:44px",
+        "height:44px",
+        "display:inline-flex",
+        "align-items:center",
+        "justify-content:center",
+        "padding:0",
+        "border:0",
+        "border-radius:22px",
+        "background:transparent",
+        "color:var(--trace-page-tertiary)",
+        "cursor:pointer",
+      ].join(";");
+      var closeGlyph = traceSvgEl("0 0 12 12", { fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" },
+        [["path", { d: "M1.5 1.5l9 9M10.5 1.5l-9 9" }]]);
+      closeGlyph.style.cssText = "display:block;width:12px;height:12px";
+      closeBtn.appendChild(closeGlyph);
+      closeBtn.addEventListener("click", function () {
+        dismissConnectNotice(signature);
+        removeConnectNotice();
+      });
+
+      var headingEl = document.createElement("div");
+      headingEl.setAttribute("data-trace-connect-notice-heading", "1");
+      headingEl.style.cssText = [
+        "margin:0 36px 4px 0",
+        "font:600 17px/1.3 " + OVERLAY_TONES.font,
+        "letter-spacing:0",
+        "color:" + OVERLAY_TONES.ink,
+      ].join(";");
+
+      var messageEl = document.createElement("div");
+      messageEl.setAttribute("data-trace-connect-notice-message", "1");
+      messageEl.style.cssText = [
+        "margin:0 0 2px 0",
+        "color:" + OVERLAY_TONES.ink3,
+        "font:400 13px/1.4 " + OVERLAY_TONES.font,
+      ].join(";");
+
+      var cta = document.createElement("a");
+      cta.setAttribute("data-trace-connect-notice-cta", "1");
+      cta.style.cssText = [
+        "display:inline-flex",
+        "align-items:center",
+        "justify-content:center",
+        "box-sizing:border-box",
+        "min-height:44px",
+        "margin-left:-8px",
+        "padding:0 8px",
+        "border-radius:8px",
+        "background:transparent",
+        "color:var(--trace-page-teal)",
+        "border:0",
+        "text-decoration:none",
+        "font:500 14px/1.2 " + OVERLAY_TONES.font,
+        "letter-spacing:0",
+        "text-transform:none",
+      ].join(";");
+      cta.target = "_blank";
+      cta.rel = "noopener noreferrer";
+
+      existing.appendChild(closeBtn);
+      existing.appendChild(headingEl);
+      existing.appendChild(messageEl);
+      existing.appendChild(cta);
+      document.documentElement.appendChild(existing);
+    }
+
+    existing.querySelector("[data-trace-connect-notice-heading]").textContent = heading;
+    existing.querySelector("[data-trace-connect-notice-heading]").style.color = OVERLAY_TONES.ink;
+    existing.querySelector("[data-trace-connect-notice-message]").textContent = message;
+    var ctaEl = existing.querySelector("[data-trace-connect-notice-cta]");
+    ctaEl.onclick = null;
+    ctaEl.removeAttribute("aria-disabled");
+    if (appLink) {
+      ctaEl.href = "traceauth://open?destination=extension-connect";
+      ctaEl.removeAttribute("target");
+      ctaEl.textContent = "Open Trace app";
+    } else if (connectFlow) {
+      ctaEl.href = helpUrl;
+      ctaEl.target = "_blank";
+      ctaEl.textContent =
+        archiveConnectState === "connecting"
+          ? "Connecting…"
+          : reconnect
+            ? "Reconnect"
+            : "Connect";
+      if (archiveConnectState === "connecting") ctaEl.setAttribute("aria-disabled", "true");
+      ctaEl.onclick = function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        requestArchiveConnect();
+      };
+    } else {
+      ctaEl.href = helpUrl;
+      ctaEl.target = "_blank";
+      ctaEl.textContent =
+        state === "signed_out"
+          ? "Open Trace to connect"
+          : state === "error"
+            ? "Open Trace for help"
+            : "Open Trace to reconnect";
+    }
+
+    var closeEl = existing.querySelector("button[aria-label='Dismiss Trace notice']");
+    if (closeEl) {
+      closeEl.onclick = function () {
+        dismissConnectNotice(signature);
+        removeConnectNotice();
+      };
+    }
+    positionPageNotices();
+  }
+
+  function isSingleWorkPage() {
+    var p = location.pathname;
+    return /\/works\/\d+(\/|$)/.test(p) || /\/s\/\d+(\/|$)/.test(p);
+  }
+
+  function scrapeAO3ListingRow(anchor) {
+    var row = anchor.closest('li.work.blurb, li.work[id^="work_"], .work.blurb');
+    if (!row) return null;
+    var title = (anchor.textContent || "").trim();
+    var authorEl = row.querySelector('h4.heading a[rel="author"]');
+    var author = authorEl ? (authorEl.textContent || "").trim() : null;
+    var ratingEl = row.querySelector(".required-tags .rating");
+    var rating = ratingEl
+      ? (ratingEl.getAttribute("title") || ((ratingEl.textContent || "").trim() || null))
+      : null;
+    var req = row.querySelector(".required-tags");
+    var reqText = req ? req.textContent || "" : "";
+    var status = /Complete Work/i.test(reqText)
+      ? "complete"
+      : /Work in Progress/i.test(reqText)
+        ? "wip"
+        : null;
+    var stats = row.querySelector("dd.stats dl.stats") || row.querySelector("dl.stats");
+    var langDd = stats && stats.querySelector("dd.language");
+    var language = langDd ? (langDd.textContent || "").trim() : null;
+    var wordsDd = stats && stats.querySelector("dd.words");
+    var words = wordsDd ? parseInt((wordsDd.textContent || "").replace(/[\s,]/g, ""), 10) : null;
+    var chDd = stats && stats.querySelector("dd.chapters");
+    var chRaw = chDd ? (chDd.textContent || "").trim() : null;
+    var chPub = null;
+    var cht = null;
+    if (chRaw) {
+      var chMatch = chRaw.match(/(\d+)\s*\/\s*(\d+|\?)/);
+      if (chMatch) {
+        chPub = parseInt(chMatch[1], 10);
+        cht = chMatch[2] === "?" ? null : parseInt(chMatch[2], 10);
+      }
+    }
+    var kudosDd = stats && stats.querySelector("dd.kudos");
+    var hitsDd = stats && stats.querySelector("dd.hits");
+    var bookmarksDd = stats && stats.querySelector("dd.bookmarks");
+    var commentsDd = stats && stats.querySelector("dd.comments");
+    var kudos = kudosDd ? parseInt((kudosDd.textContent || "").replace(/[\s,]/g, ""), 10) : null;
+    var hits = hitsDd ? parseInt((hitsDd.textContent || "").replace(/[\s,]/g, ""), 10) : null;
+    var bookmarks = bookmarksDd ? parseInt((bookmarksDd.textContent || "").replace(/[\s,]/g, ""), 10) : null;
+    var comments = commentsDd ? parseInt((commentsDd.textContent || "").replace(/[\s,]/g, ""), 10) : null;
+    var pubDd = stats && stats.querySelector("dd.published");
+    var updDd = stats && stats.querySelector("dd.status");
+    var published = pubDd ? (pubDd.textContent || "").trim() : null;
+    var updated = updDd ? (updDd.textContent || "").trim() : null;
+    if (!updated) {
+      var dt = row.querySelector(".header p.datetime, p.datetime");
+      updated = dt ? (dt.textContent || "").trim() : null;
+    }
+    var fandoms = Array.from(
+      row.querySelectorAll("h5.fandoms a.tag, .fandoms a.tag"),
+      function (el) {
+        return (el.textContent || "").trim();
+      },
+    ).filter(Boolean);
+    fandoms = Array.from(new Set(fandoms)).slice(0, 20);
+    var relationshipTags = Array.from(
+      row.querySelectorAll("ul.tags.commas li.relationships a.tag"),
+      function (el) {
+        return (el.textContent || "").trim();
+      },
+    ).filter(Boolean);
+    relationshipTags = Array.from(new Set(relationshipTags)).slice(0, 80);
+    var rels = relationshipTags.filter(function (tag) {
+      return tag.indexOf("/") >= 0;
+    });
+    var characters = Array.from(
+      row.querySelectorAll("ul.tags.commas li.characters a.tag"),
+      function (el) {
+        return (el.textContent || "").trim();
+      },
+    ).filter(Boolean);
+    characters = Array.from(new Set(characters));
+    var relParts = [];
+    var relSeen = new Set();
+    relationshipTags.forEach(function (tag) {
+      String(tag || "")
+        .split(/\s*(?:\/|&\s*)\s*/)
+        .map(function (part) {
+          return part.trim();
+        })
+        .filter(Boolean)
+        .forEach(function (part) {
+          if (!relSeen.has(part)) {
+            relSeen.add(part);
+            relParts.push(part);
+          }
+        });
+    });
+    var charsUnion = Array.from(new Set(relParts.concat(characters))).slice(0, 120);
+    var tags = Array.from(
+      row.querySelectorAll("ul.tags.commas li.freeforms a.tag"),
+      function (el) {
+        return (el.textContent || "").trim();
+      },
+    ).filter(Boolean);
+    tags = Array.from(new Set(tags)).slice(0, 200);
+    var warnings = Array.from(
+      row.querySelectorAll(
+        "ul.tags.commas li.warnings a.tag, ul.tags.commas li[class*='warning'] a.tag, dd.warning.tags a.tag, .work .tags li.warnings a.tag",
+      ),
+      function (el) {
+        return (el.textContent || "").trim();
+      },
+    ).filter(Boolean);
+    if (!warnings.length && req) {
+      Array.from(req.querySelectorAll("span.warnings[title], .warnings[title]")).forEach(function (el) {
+        var raw = el.getAttribute("title") || "";
+        raw.split(/\s*,\s*/).forEach(function (part) {
+          if (part) warnings.push(part.trim());
+        });
+      });
+    }
+    warnings = Array.from(new Set(warnings)).slice(0, 20);
+    var categories = Array.from(
+      row.querySelectorAll("dd.category.tags a.tag"),
+      function (el) {
+        return (el.textContent || "").trim();
+      },
+    ).filter(Boolean);
+    if (!categories.length) {
+      var catEl = row.querySelector(".required-tags .category");
+      var catTitle = catEl && catEl.getAttribute("title");
+      if (catTitle) {
+        categories = catTitle.split(/\s*,\s*/).map(function (part) {
+          return part.trim();
+        }).filter(Boolean);
+      }
+    }
+    categories = Array.from(new Set(categories)).slice(0, 10);
+    var summary = blockText(row.querySelector("blockquote.userstuff.summary, .userstuff.summary")) || null;
+    return {
+      src: "ao3",
+      ctx: "listing",
+      u: new URL(anchor.getAttribute("href"), document.baseURI).href.replace(/\/chapters\/\d+.*$/, ""),
+      t: title || "",
+      a: author || "",
+      r: rating,
+      s: status,
+      l: language,
+      w: (words && Number.isFinite(words)) ? words : null,
+      k: (kudos && Number.isFinite(kudos)) ? kudos : null,
+      h: (hits && Number.isFinite(hits)) ? hits : null,
+      bk: (bookmarks && Number.isFinite(bookmarks)) ? bookmarks : null,
+      cc: (comments && Number.isFinite(comments)) ? comments : null,
+      wrn: warnings,
+      cat: categories,
+      pub: published,
+      upd: updated,
+      chn: 1,
+      cht: (cht && Number.isFinite(cht)) ? cht : null,
+      chPub: (chPub && Number.isFinite(chPub)) ? chPub : null,
+      fms: fandoms,
+      rels: rels,
+      ra: relationshipTags,
+      chars: charsUnion,
+      tags: tags,
+      sm: summary,
+    };
+  }
+
+  function extractTextSummaryFromFfnListingRow(row) {
+    if (!row) return null;
+    var desktopSummaryNode = row.querySelector(".z-indent, .zindent");
+    if (desktopSummaryNode) {
+      var desktopSummary = (desktopSummaryNode.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (desktopSummary) return desktopSummary;
+    }
+
+    var authorEl = row.querySelector('a[href*="/u/"]');
+    var grayMeta = row.querySelector("div.gray, .xgray");
+    if (!authorEl) return null;
+
+    var out = "";
+    var node = authorEl.nextSibling;
+    while (node) {
+      if (grayMeta && node === grayMeta) break;
+      if (node.nodeType === 3) {
+        out += " " + (node.nodeValue || "");
+      } else if (node.nodeType === 1) {
+        out += " " + ((node.textContent || ""));
+      }
+      node = node.nextSibling;
+    }
+
+    var summary = out.replace(/\s+/g, " ").trim();
+    return summary || null;
+  }
+
+  function scrapeFFNListingRow(anchor) {
+    var row = anchor.closest(".z-list") || anchor.parentElement;
+    if (!row) return null;
+    var title = (anchor.textContent || "").trim();
+    var authorEl = row.querySelector('a[href*="/u/"]');
+    var author = authorEl ? (authorEl.textContent || "").trim() : null;
+    var summary = extractTextSummaryFromFfnListingRow(row);
+    return {
+      src: "ffn",
+      ctx: "listing",
+      u: new URL(anchor.getAttribute("href"), document.baseURI).href,
+      t: title || "",
+      a: author || "",
+      sm: summary,
+      w: null,
+      chn: 1,
+      cht: null,
+    };
+  }
+
+  function scrapeListingItem(platform, anchor) {
+    var href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : null;
+    if (href) {
+      try {
+        var absUrl = new URL(href, document.baseURI).href;
+        var targetInfo = keyFromAbsoluteUrl(absUrl);
+        if (targetInfo && typeof globalThis.collect === "function") {
+          var collected = globalThis.collect();
+          var items = collected && Array.isArray(collected.items) ? collected.items : [];
+          for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            if (!item || !item.u) continue;
+            var info = keyFromAbsoluteUrl(item.u);
+            if (info && info.key === targetInfo.key) {
+              return item;
+            }
+          }
+        }
+      } catch (_) {
+      }
+    }
+    if (platform === "ao3") return scrapeAO3ListingRow(anchor);
+    if (platform === "ffn") return scrapeFFNListingRow(anchor);
+    return null;
+  }
+
+  function fallbackKeyFromUrl(absUrl) {
+    try {
+      var u = new URL(absUrl);
+      var host = (u.hostname || "").toLowerCase();
+      var path = u.pathname || "";
+
+      if (
+        host === "archiveofourown.org" ||
+        host.endsWith(".archiveofourown.org") ||
+        host === "archiveofourown.gay" ||
+        host.endsWith(".archiveofourown.gay") ||
+        host === "archive.transformativeworks.org" ||
+        host === "ao3.org" ||
+        host.endsWith(".ao3.org")
+      ) {
+        var ao3Match = path.match(/\/works\/(\d+)/);
+        if (ao3Match) {
+          return {
+            platform: "ao3",
+            workId: ao3Match[1],
+            key: "ao3:" + ao3Match[1],
+          };
+        }
+      }
+
+      if (/^(?:www\.|m\.)?fanfiction\.net$/.test(host)) {
+        var ffnMatch = path.match(/\/s\/(\d+)/);
+        if (ffnMatch) {
+          return {
+            platform: "ffn",
+            workId: ffnMatch[1],
+            key: "ffn:" + ffnMatch[1],
+          };
+        }
+      }
+
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function keyFromAbsoluteUrl(absUrl) {
+    const fn = globalThis.traceExternalStoryKeyFromUrl;
+    if (typeof fn === "function") {
+      try {
+        return fn(absUrl);
+      } catch {
+      }
+    }
+    return fallbackKeyFromUrl(absUrl);
+  }
+
+  function normalizeChapters(raw) {
+    if (!raw || typeof raw !== "object") return undefined;
+    if (
+      typeof raw.current !== "number" ||
+      !Number.isFinite(raw.current)
+    ) {
+      return undefined;
+    }
+    var chapters = {
+      current: raw.current,
+      total:
+        raw.total === null || raw.total === undefined
+          ? null
+          : Number(raw.total),
+    };
+    if (chapters.total !== null && !Number.isFinite(chapters.total)) {
+      chapters.total = null;
+    }
+    return chapters;
+  }
+
+  function normalizeBrowsePreference(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.browsePreference && typeof raw.browsePreference === "object") {
+      return { hidden: raw.browsePreference.hidden === true };
+    }
+    if (raw.hidden === true) return { hidden: true };
+    return null;
+  }
+
+  function normalizeWorkMark(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var kind = typeof raw.kind === "string" ? raw.kind : null;
+    if (kind !== "abandoned" && kind !== "hiatus") return null;
+
+    var mark = { kind: kind };
+    if (raw.challenge && typeof raw.challenge === "object") {
+      var challengeKind =
+        typeof raw.challenge.kind === "string" ? raw.challenge.kind : null;
+      if (
+        challengeKind === "source-updated" ||
+        challengeKind === "chapter-count-changed"
+      ) {
+        mark.challenge = { kind: challengeKind };
+        var chapterDelta = Number(raw.challenge.chapterDelta);
+        if (Number.isFinite(chapterDelta) && chapterDelta > 0) {
+          mark.challenge.chapterDelta = Math.trunc(chapterDelta);
+        }
+      }
+    }
+    return mark;
+  }
+
+  function normalizePrivateContext(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var notePreview =
+      typeof raw.notePreview === "string"
+        ? raw.notePreview.replace(/\s+/g, " ").trim()
+        : "";
+    if (notePreview.length > 180) {
+      notePreview = notePreview.slice(0, 177).trimEnd() + "…";
+    }
+    var tags = [];
+    if (Array.isArray(raw.tags)) {
+      var seen = new Set();
+      raw.tags.forEach(function (value) {
+        if (tags.length >= 5) return;
+        if (typeof value !== "string") return;
+        var tag = value.replace(/\s+/g, " ").trim();
+        if (!tag) return;
+        if (tag.length > 100) tag = tag.slice(0, 100).trimEnd();
+        var key = tag.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        tags.push(tag);
+      });
+    }
+    var hasNotes = raw.hasNotes === true || notePreview.length > 0;
+    var tagCount = Number(raw.tagCount);
+    if (!Number.isFinite(tagCount) || tagCount < 0) tagCount = 0;
+    tagCount = Math.trunc(tagCount);
+    if (tagCount === 0 && tags.length > 0) tagCount = tags.length;
+    if (!hasNotes && tagCount === 0 && tags.length === 0) return null;
+    return {
+      hasNotes: hasNotes,
+      tagCount: tagCount,
+      notePreview: notePreview || undefined,
+      tags: tags.length ? tags : undefined,
+    };
+  }
+
+  function normalizeWorkStatus(raw) {
+    if (typeof raw !== "string") return undefined;
+    var normalized = raw.trim().toLowerCase();
+    if (
+      normalized === "complete" ||
+      normalized === "wip" ||
+      normalized === "abandoned" ||
+      normalized === "unknown"
+    ) {
+      return normalized;
+    }
+    return undefined;
+  }
+
+  function normalizeCatchupState(raw) {
+    if (typeof raw !== "string") return undefined;
+    var normalized = raw.trim().toUpperCase();
+    if (normalized === "UP" || normalized === "BEHIND" || normalized === "UNKNOWN") {
+      return normalized;
+    }
+    return undefined;
+  }
+
+  function normalizeNewChapterCount(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    var count = Number(raw);
+    if (!Number.isFinite(count) || count < 0) return undefined;
+    return Math.trunc(count);
+  }
+
+  function normalizeRating(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    var rating = Number(raw);
+    if (!Number.isFinite(rating)) return undefined;
+    return Math.max(0, Math.min(5, Math.trunc(rating)));
+  }
+
+  function normalizeCanonicalReaderStatus(raw) {
+    if (typeof raw !== "string") return null;
+    var status = raw.trim().toUpperCase();
+    if (status === "PLANNING") return "SAVED";
+    if (status === "COMPLETED") return "FINISHED";
+    if (
+      status === "SAVED" ||
+      status === "READING" ||
+      status === "CAUGHT_UP" ||
+      status === "PAUSED" ||
+      status === "FINISHED" ||
+      status === "DROPPED"
+    ) {
+      return status;
+    }
+    return null;
+  }
+
+  function legacyReaderStatus(status) {
+    var canonical = normalizeCanonicalReaderStatus(status);
+    if (canonical === "SAVED") return "PLANNING";
+    if (canonical === "CAUGHT_UP") return "READING";
+    if (canonical === "FINISHED") return "COMPLETED";
+    return canonical;
+  }
+
+  function normalizeOverlayEntry(raw, preferenceRaw) {
+    var preference = normalizeBrowsePreference(preferenceRaw);
+    if (raw == null) {
+      return preference && preference.hidden
+        ? { status: null, readerStatus: null, hidden: true }
+        : null;
+    }
+    if (typeof raw === "string") {
+      return {
+        status: raw,
+        readerStatus: raw,
+        canonicalReaderStatus: normalizeCanonicalReaderStatus(raw),
+        chapters: undefined,
+        hidden: preference && preference.hidden === true,
+      };
+    }
+    if (typeof raw === "object") {
+      var entryPreference = normalizeBrowsePreference(raw);
+      var hidden =
+        (entryPreference && entryPreference.hidden === true) ||
+        (preference && preference.hidden === true);
+      var status = typeof raw.status === "string" ? raw.status : null;
+      var readerStatus =
+        typeof raw.readerStatus === "string" ? raw.readerStatus : status;
+      var canonicalReaderStatus =
+        normalizeCanonicalReaderStatus(raw.canonicalReaderStatus) ||
+        normalizeCanonicalReaderStatus(readerStatus || status);
+      if (!status && !readerStatus && !canonicalReaderStatus && !hidden) return null;
+      return {
+        status: status,
+        readerStatus: readerStatus,
+        canonicalReaderStatus: canonicalReaderStatus,
+        entryId: typeof raw.entryId === "string" ? raw.entryId : undefined,
+        chapters: normalizeChapters(raw.chapters),
+        hidden: hidden,
+        workMark: normalizeWorkMark(raw.workMark),
+        privateContext: normalizePrivateContext(raw.privateContext),
+        workStatus: normalizeWorkStatus(raw.workStatus),
+        catchupState: normalizeCatchupState(raw.catchupState),
+        newChapterCount: normalizeNewChapterCount(raw.newChapterCount),
+        rating: normalizeRating(raw.rating),
+        __traceStatusPending: raw.__traceStatusPending === true,
+        __traceStatusTarget: typeof raw.__traceStatusTarget === "string" ? raw.__traceStatusTarget : undefined,
+        __traceStatusError: raw.__traceStatusError || undefined,
+      };
+    }
+    return null;
+  }
+
+  function chaptersForStatusDisplay(status, chapters) {
+    if (!chapters || typeof chapters.current !== "number") return chapters;
+    if (status === "READING" && chapters.current <= 0) {
+      return {
+        current: 1,
+        total: chapters.total == null ? null : chapters.total,
+      };
+    }
+    return chapters;
+  }
+
+  function chapterSuffix(status, chapters) {
+    if (status === "PLANNING" || status === "SAVED") return "";
+    var displayChapters = chaptersForStatusDisplay(status, chapters);
+    if (!displayChapters || typeof displayChapters.current !== "number") return "";
+    var t = displayChapters.total;
+    var frac = t == null ? displayChapters.current + "/?" : displayChapters.current + "/" + t;
+    return " \u00b7 " + frac;
+  }
+
+  function progressClause(status, chapters) {
+    if (status === "PLANNING" || status === "SAVED") return "";
+    var displayChapters = chaptersForStatusDisplay(status, chapters);
+    if (!displayChapters || typeof displayChapters.current !== "number") return "";
+    if (displayChapters.total == null) {
+      return ", chapter " + displayChapters.current + " (total not set in Trace)";
+    }
+    return ", chapter " + displayChapters.current + " of " + displayChapters.total;
+  }
+
+  function ao3PublishedChaptersNearAnchor(anchor) {
+    var row = anchor.closest(
+      'li.work.blurb, li.work[id^="work_"], .work.blurb',
+    );
+    if (!row) return null;
+    var stats =
+      row.querySelector("dd.stats dl.stats") || row.querySelector("dl.stats");
+    var dd = stats && stats.querySelector("dd.chapters");
+    if (!dd) return null;
+    var raw = (dd.textContent || "").replace(/\s+/g, " ").trim();
+    var m = raw.match(/(\d+)\s*\/\s*(\d+|\?)/);
+    if (m) {
+      var pub = parseInt(m[1], 10);
+      return Number.isFinite(pub) ? pub : null;
+    }
+    var lone = raw.match(/^(\d+)/);
+    if (lone) {
+      var n = parseInt(lone[1], 10);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+
+  function ffnPublishedChaptersNearAnchor(anchor) {
+    var row = anchor.closest(".z-list") || anchor.parentElement;
+    if (!row) return null;
+    var metaNode = row.querySelector(
+      ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray",
+    );
+    var meta = metaNode ? metaNode.textContent || "" : "";
+    var m = meta.replace(/\s+/g, " ").match(/Chapters:\s*(\d+)/i);
+    if (!m) return null;
+    var n = parseInt(m[1], 10);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function siteChaptersAheadDelta(platform, anchor, entry) {
+    if (!entry || !entry.chapters) return null;
+    var pub =
+      platform === "ao3"
+        ? ao3PublishedChaptersNearAnchor(anchor)
+        : platform === "ffn"
+          ? ffnPublishedChaptersNearAnchor(anchor)
+          : null;
+    if (pub == null) return null;
+    var cur = entry.chapters.current;
+    var tot = entry.chapters.total;
+    var cap = Math.max(
+      typeof cur === "number" && Number.isFinite(cur) ? cur : 0,
+      typeof tot === "number" && Number.isFinite(tot) ? tot : 0,
+    );
+    if (!(pub > cap)) return null;
+    return pub - cap;
+  }
+
+  function isDecoratableWorkLink(absUrl, info) {
+    try {
+      const u = new URL(absUrl);
+      let path = u.pathname;
+      if (path.length > 1 && path.endsWith("/")) {
+        path = path.slice(0, -1);
+      }
+      if (info.platform === "ao3") {
+        return /^\/works\/\d+$/.test(path);
+      }
+      if (info.platform === "ffn") {
+        return /^\/s\/\d+\/\d+(?:\/|$)/.test(u.pathname);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function statusDisplay(entry) {
+    var status = entryDisplayStatusValue(entry);
+    if (!status) return null;
+    var label = LABEL[status] || status;
+    var suffix = chapterSuffix(status, entry.chapters);
+    return label + suffix;
+  }
+
+  function statusOnlyDisplay(entry) {
+    var status = entryDisplayStatusValue(entry);
+    return status ? statusChoiceLabel(status) : null;
+  }
+
+  function progressOnlyDisplay(entry) {
+    var status = entryDisplayStatusValue(entry);
+    if (status === "PLANNING" || status === "SAVED") return "Not started";
+    var chapters = chaptersForStatusDisplay(status, entry && entry.chapters);
+    if (!chapters || typeof chapters.current !== "number") return "Not started";
+    return chapters.current + "/" + (chapters.total == null ? "?" : chapters.total);
+  }
+
+  function lensHeadline(entry) {
+    if (!entry) return "Trace";
+    if (entry.__traceStatusPending) return "Saving…";
+    if (entry.__traceStatusError) return "Update failed";
+    if (entry.hidden) return "Hidden";
+    var display = statusDisplay(entry);
+    if (display) return display;
+    var newChapters = newChaptersDisplay(entry, false);
+    if (newChapters) return newChapters;
+    return "Saved";
+  }
+
+  function lensCaption(entry) {
+    if (!entry) return "";
+    if (entry.__traceStatusPending) {
+      return entry.__traceStatusTarget
+        ? "Saving " + statusChoiceLabel(entry.__traceStatusTarget)
+        : "Saving reading status";
+    }
+    if (entry.__traceStatusError) return "Tap to retry";
+    if (entry.hidden) return "Hidden from browsing";
+    var newChapters = newChaptersDisplay(entry, false);
+    if (newChapters) {
+      var parts = [];
+      var statusLabel = statusOnlyDisplay(entry);
+      if (statusLabel) parts.push(statusLabel);
+      return parts.length ? parts.join(" \u00b7 ") : "New chapters available";
+    }
+    if (entry.privateContext && (entry.privateContext.hasNotes || entry.privateContext.tagCount > 0)) {
+      return entry.privateContext.hasNotes ? "Your notes saved" : "Your tags saved";
+    }
+    return "In your library";
+  }
+
+  function entryStatusValue(entry) {
+    return entry && (entry.readerStatus || entry.status) ? entry.readerStatus || entry.status : null;
+  }
+
+  function entryDisplayStatusValue(entry) {
+    return (
+      normalizeCanonicalReaderStatus(entry && entry.canonicalReaderStatus) ||
+      normalizeCanonicalReaderStatus(entryStatusValue(entry))
+    );
+  }
+
+  function statusChoiceLabel(status) {
+    return LABEL[status] || status;
+  }
+
+  function statusControlChoiceLabel(status) {
+    return statusChoiceLabel(status);
+  }
+
+  function workStatusLabel(workStatus) {
+    if (workStatus === "complete") return "Complete work";
+    if (workStatus === "wip") return "Work in progress";
+    if (workStatus === "abandoned") return "Abandoned work";
+    return null;
+  }
+
+  function newChaptersDisplay(entry, compact) {
+    if (!entry || entry.catchupState !== "BEHIND") return null;
+    var count = entry.newChapterCount;
+    if (typeof count === "number" && Number.isFinite(count)) {
+      if (count <= 0) return null;
+      if (compact) return "+" + String(count) + " new";
+      return (
+        "+" +
+        String(count) +
+        " new " +
+        (count === 1 ? "chapter" : "chapters")
+      );
+    }
+    return compact ? "New" : "New chapters";
+  }
+
+  function catchupLabel(entry) {
+    var newChapters = newChaptersDisplay(entry, false);
+    if (newChapters) return newChapters;
+    if (entry && entry.catchupState === "UP") return "Caught up";
+    return null;
+  }
+
+  function entryRatingValue(entry) {
+    var rating = Number(entry && entry.rating);
+    if (!Number.isFinite(rating)) return 0;
+    return Math.max(0, Math.min(5, Math.trunc(rating)));
+  }
+
+  function catchupProgressPatch(entry) {
+    if (!entry || entry.catchupState !== "BEHIND") return null;
+    var count = Number(entry.newChapterCount);
+    if (!Number.isFinite(count) || count <= 0) return null;
+    var chapters = entry.chapters;
+    if (!chapters || typeof chapters.current !== "number") return null;
+    var target = Math.trunc(chapters.current + count);
+    if (!Number.isFinite(target) || target < 0) return null;
+    var total =
+      typeof chapters.total === "number" && Number.isFinite(chapters.total)
+        ? Math.max(Math.trunc(chapters.total), target)
+        : target;
+    return {
+      progress: { unit: "CHAPTER", value: target, total: total },
+      chapters: { current: target, total: total },
+    };
+  }
+
+  function readerStatusProgressPatch(entry, nextStatus) {
+    var currentStatus = entryDisplayStatusValue(entry);
+    var chapters = entry && entry.chapters;
+    if (
+      nextStatus !== "READING" ||
+      currentStatus !== "SAVED" ||
+      !chapters ||
+      typeof chapters.current !== "number" ||
+      chapters.current > 0
+    ) {
+      return null;
+    }
+    var total = chapters.total == null ? null : chapters.total;
+    return {
+      progress: { unit: "CHAPTER", value: 1, total: total },
+      chapters: { current: 1, total: total },
+    };
+  }
+
+  function lensTheme(entry) {
+    if (!entry) return INLINE_CONTEXT_THEME;
+    if (entry.__traceStatusPending) return SAVING_INLINE_THEME;
+    if (entry.__traceStatusError) {
+      return {
+        bg: "rgba(254, 242, 242, 0.72)",
+        fg: ERROR_THEME.fg,
+        border: "rgba(220, 38, 38, 0.2)",
+        accent: ERROR_THEME.fg,
+      };
+    }
+    if (entry.hidden) return INLINE_HIDDEN_THEME;
+    var status = entryDisplayStatusValue(entry);
+    return (status && INLINE_STATUS_THEME[status]) || INLINE_CONTEXT_THEME;
+  }
+
+  function lensDotColor(entry, theme) {
+    if (entry && (entry.__traceStatusError || entry.__traceStatusPending || entry.hidden)) return null;
+    var status = entryDisplayStatusValue(entry);
+    if (status && STATUS_ACCENT[status]) return STATUS_ACCENT[status];
+    return theme && theme.accent ? theme.accent : OVERLAY_TONES.ink3;
+  }
+
+  function lensLabelText(entry) {
+    if (!entry) return "Trace";
+    if (entry.__traceStatusPending) return "Saving…";
+    if (entry.__traceStatusError) return "Update failed";
+    if (entry.hidden) return "Hidden";
+    var status = statusOnlyDisplay(entry);
+    if (status) return status;
+    var newChapters = newChaptersDisplay(entry, false);
+    if (newChapters) return newChapters;
+    return "Saved";
+  }
+
+  function lensProgressText(entry) {
+    var status = entryDisplayStatusValue(entry);
+    if (!status || status === "PLANNING" || status === "SAVED") return "";
+    var chapters = chaptersForStatusDisplay(status, entry && entry.chapters);
+    if (!chapters || typeof chapters.current !== "number") return "";
+    return chapters.current + "/" + (chapters.total == null ? "?" : chapters.total);
+  }
+
+  function ratingButtonStyle(active, disabled) {
+    return [
+      "appearance:none",
+      "display:inline-flex",
+      "align-items:center",
+      "justify-content:center",
+      "box-sizing:border-box",
+      "width:44px",
+      "min-width:0",
+      "height:44px",
+      "margin:0 -6px",
+      "padding:0",
+      "border:0",
+      "border-radius:8px",
+      "background:transparent",
+      "color:var(--trace-page-authored)",
+      "cursor:" + (disabled ? "wait" : "pointer"),
+      disabled ? "opacity:0.62" : "",
+    ].join(";");
+  }
+
+  function appendRatingControls(surface, entry, workKey) {
+    if (!entry || !entry.entryId) return;
+    var current = entryRatingValue(entry);
+    var wrap = document.createElement("div");
+    wrap.setAttribute("data-trace-rating-control", "1");
+    wrap.style.cssText = "display:flex;align-items:center;gap:14px;min-width:0;margin-top:2px";
+
+    var labelWrap = document.createElement("div");
+    labelWrap.style.cssText = "order:2;display:flex;align-items:baseline;gap:8px;min-width:0";
+    var label = document.createElement("div");
+    label.className = "x-sheet-label";
+    label.id = "trace-listing-rating-label";
+    label.textContent = "Your rating";
+    label.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap";
+    labelWrap.appendChild(label);
+
+    var row = document.createElement("div");
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-labelledby", label.id);
+    row.style.cssText = "order:1;display:flex;align-items:center;padding-left:6px;min-width:0";
+    var message = document.createElement("span");
+    message.setAttribute("data-trace-rating-message", "1");
+    message.textContent = current > 0 ? current + " of 5" : "Not rated";
+    message.style.cssText = "display:block;font:500 12px/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink4;
+    labelWrap.appendChild(message);
+
+    function renderStars(disabled) {
+      removeWrapChildren(row);
+      for (var i = 1; i <= 5; i += 1) {
+        var star = document.createElement("button");
+        star.type = "button";
+        star.setAttribute("data-trace-rating-choice", String(i));
+        star.setAttribute(
+          "aria-label",
+          current === i
+            ? "Clear rating of " + i + " out of 5"
+            : "Set rating to " + i + " out of 5",
+        );
+        star.setAttribute("aria-pressed", current === i ? "true" : "false");
+        star.appendChild(traceStarSvg(i <= current));
+        star.style.cssText = ratingButtonStyle(i <= current, disabled);
+        star.disabled = disabled === true;
+        star.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (this.disabled || listingMutationBlocked(this)) return;
+          var selected = Number(this.getAttribute("data-trace-rating-choice"));
+          if (!Number.isFinite(selected)) return;
+          var previous = current;
+          var nextRating = current === selected ? 0 : selected;
+          setListingControlPending(this, true, "Saving rating.");
+          current = nextRating;
+          entry.rating = nextRating;
+          message.textContent = "Saving…";
+          renderStars(true);
+          ext.runtime.sendMessage(
+            {
+              type: "TRACE_PATCH_LIBRARY_ENTRY",
+              payload: {
+                workKey: workKey,
+                entryId: entry.entryId,
+                patch: { rating: nextRating },
+              },
+            },
+            function (response) {
+              if (ext.runtime.lastError || !response || !response.ok) {
+                setListingControlPending(message, false, "Could not save rating. Try again.");
+                current = previous;
+                entry.rating = previous;
+                message.textContent = "Couldn’t save rating";
+                renderStars(false);
+                return;
+              }
+              current = nextRating;
+              entry.rating = nextRating;
+              setListingControlPending(
+                message,
+                false,
+                nextRating > 0 ? "Rating saved as " + nextRating + " of 5." : "Rating cleared.",
+              );
+              message.textContent = nextRating > 0 ? nextRating + " of 5" : "Not rated";
+              renderStars(false);
+            },
+          );
+        });
+        row.appendChild(star);
+      }
+    }
+
+    renderStars(false);
+    wrap.appendChild(labelWrap);
+    wrap.appendChild(row);
+    surface.appendChild(wrap);
+  }
+
+  function appendCatchupAction(surface, entry, workKey, rerender, refreshSurface) {
+    if (!entry || !entry.entryId) return;
+    var patch = catchupProgressPatch(entry);
+    if (!patch) return;
+    var wrap = document.createElement("div");
+    wrap.setAttribute("data-trace-catchup-action", "1");
+    wrap.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px";
+    var text = document.createElement("div");
+    text.style.cssText = "min-width:0;font:400 13px/1.35 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
+    text.textContent = "Set progress to chapter " + patch.chapters.current + ".";
+    var button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Catch up to " + patch.chapters.current;
+    button.style.cssText = surfaceGhostButtonStyle(UPDATED_THEME) + ";flex:0 0 auto;margin-right:-8px;font-size:13px";
+    button.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (listingMutationBlocked(button)) return;
+      setListingControlPending(button, true, "Saving reading progress.");
+      button.disabled = true;
+      button.textContent = "Saving…";
+      ext.runtime.sendMessage(
+        {
+          type: "TRACE_PATCH_LIBRARY_ENTRY",
+          payload: {
+            workKey: workKey,
+            entryId: entry.entryId,
+            patch: { status: "CAUGHT_UP", progress: patch.progress },
+          },
+        },
+        function (response) {
+          if (ext.runtime.lastError || !response || !response.ok) {
+            setListingControlPending(button, false, "Could not save reading progress. Try again.");
+            button.disabled = false;
+            button.textContent = "Try again";
+            return;
+          }
+          entry.chapters = patch.chapters;
+          entry.status = legacyReaderStatus("CAUGHT_UP");
+          entry.readerStatus = legacyReaderStatus("CAUGHT_UP");
+          entry.canonicalReaderStatus = "CAUGHT_UP";
+          entry.catchupState = "UP";
+          entry.newChapterCount = 0;
+          setListingControlPending(button, false, "Reading progress saved.");
+          rerender();
+          if (typeof refreshSurface === "function") refreshSurface();
+        },
+      );
+    });
+    wrap.appendChild(text);
+    wrap.appendChild(button);
+    surface.appendChild(wrap);
+  }
+
+  function ensureListingModalStyles() {
+    if (document.querySelector("style[data-trace-listing-modal-styles]")) return;
+    var style = document.createElement("style");
+    style.setAttribute("data-trace-listing-modal-styles", "1");
+    style.textContent =
+      "[" + ACTION_SURFACE_ATTR + "] :focus-visible{" +
+        "outline:3px solid var(--trace-page-teal)!important;outline-offset:2px!important}" +
+      "@media (max-width:640px),(pointer:coarse){" +
+        "[" + ACTION_SURFACE_CLOSE_ATTR + "]{min-width:44px!important;min-height:44px!important}}" +
+      "@media (prefers-reduced-motion:reduce){" +
+        "[" + ACTION_SURFACE_ATTR + "],[" + ACTION_SURFACE_ATTR + "] *{" +
+          "animation-duration:0.001ms!important;animation-iteration-count:1!important;" +
+          "transition-duration:0.001ms!important;scroll-behavior:auto!important}}";
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function ensureListingLiveRegion() {
+    if (!document.body) return null;
+    var live = document.querySelector("[data-trace-page-live-region]");
+    if (!live) {
+      live = document.createElement("div");
+      live.setAttribute("data-trace-page-live-region", "1");
+      live.setAttribute("role", "status");
+      live.setAttribute("aria-live", "polite");
+      live.setAttribute("aria-atomic", "true");
+      live.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap";
+    }
+    live.setAttribute("data-trace-listing-live-region", "1");
+    if (live.parentElement !== document.body || live !== document.body.lastElementChild) document.body.appendChild(live);
+    return live;
+  }
+
+  if (document.body) ensureListingLiveRegion();
+  else document.addEventListener("DOMContentLoaded", ensureListingLiveRegion, { once: true });
+
+  function announceListingSurface(message) {
+    var live = ensureListingLiveRegion();
+    if (!live) return;
+    if (listingLiveAnnouncementTimer !== null) {
+      clearTimeout(listingLiveAnnouncementTimer);
+    }
+    live.textContent = "";
+    listingLiveAnnouncementTimer = setTimeout(function () {
+      listingLiveAnnouncementTimer = null;
+      live.textContent = message || "";
+    }, 0);
+  }
+
+  function listingPrefersReducedMotion() {
+    try {
+      return !!window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function listingModalFocusable(surface) {
+    if (!surface) return [];
+    return Array.prototype.slice.call(
+      surface.querySelectorAll(
+        "button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])",
+      ),
+    ).filter(function (element) {
+      return element.getAttribute("aria-hidden") !== "true";
+    });
+  }
+
+  function focusListingSurface(surface) {
+    if (!surface || !surface.isConnected) return;
+    var target =
+      surface.querySelector("[data-trace-status-selected='1']:not([disabled])") ||
+      surface.querySelector("[" + ACTION_SURFACE_CLOSE_ATTR + "]") ||
+      listingModalFocusable(surface)[0] ||
+      surface;
+    if (target === surface && !surface.hasAttribute("tabindex")) {
+      surface.setAttribute("tabindex", "-1");
+    }
+    try {
+      target.focus({ preventScroll: true });
+    } catch (_) {
+      try { target.focus(); } catch (_) {}
+    }
+  }
+
+  function listingViewportBounds() {
+    var visual = window.visualViewport;
+    var width = visual && Number.isFinite(visual.width)
+      ? visual.width
+      : window.innerWidth || document.documentElement.clientWidth || 320;
+    var height = visual && Number.isFinite(visual.height)
+      ? visual.height
+      : window.innerHeight || document.documentElement.clientHeight || 640;
+    return {
+      left: visual && Number.isFinite(visual.offsetLeft) ? visual.offsetLeft : 0,
+      top: visual && Number.isFinite(visual.offsetTop) ? visual.offsetTop : 0,
+      width: Math.max(320, width),
+      height: Math.max(240, height),
+    };
+  }
+
+  function positionDesktopListingSurface(surface, trigger) {
+    if (!surface || !trigger || !trigger.getBoundingClientRect) return;
+    var viewport = listingViewportBounds();
+    var margin = 8;
+    var gap = 8;
+    var rect = trigger.getBoundingClientRect();
+    var surfaceWidth = Math.min(376, Math.max(280, viewport.width - margin * 2));
+    surface.style.width = surfaceWidth + "px";
+    surface.style.maxWidth = surfaceWidth + "px";
+    surface.style.maxHeight = Math.max(120, viewport.height - margin * 2) + "px";
+    var surfaceRect = surface.getBoundingClientRect();
+    var measuredHeight = Math.min(
+      Math.max(0, surfaceRect.height || surface.scrollHeight || 0),
+      viewport.height - margin * 2,
+    );
+    var viewportBottom = viewport.top + viewport.height;
+    var belowTop = rect.bottom + gap;
+    var belowSpace = viewportBottom - margin - belowTop;
+    var aboveSpace = rect.top - gap - (viewport.top + margin);
+    var side = measuredHeight > belowSpace && aboveSpace > belowSpace ? "above" : "below";
+    var top = side === "above" ? rect.top - gap - measuredHeight : belowTop;
+    top = Math.max(
+      viewport.top + margin,
+      Math.min(top, viewportBottom - margin - measuredHeight),
+    );
+    var left = rect.left;
+    left = Math.max(
+      viewport.left + margin,
+      Math.min(left, viewport.left + viewport.width - surfaceWidth - margin),
+    );
+    surface.style.top = Math.round(top + (window.scrollY || 0)) + "px";
+    surface.style.left = Math.round(left + (window.scrollX || 0)) + "px";
+    surface.style.right = "auto";
+    surface.style.bottom = "auto";
+    surface.setAttribute("data-trace-popover-side", side);
+  }
+
+  function scheduleListingSurfacePosition() {
+    if (listingViewportFrame !== null) return;
+    var schedule = window.requestAnimationFrame || function (callback) {
+      return setTimeout(callback, 0);
+    };
+    listingViewportFrame = schedule(function () {
+      listingViewportFrame = null;
+      var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+      if (!surface || surface.getAttribute("data-trace-action-surface-placement") !== "popover") return;
+      positionDesktopListingSurface(surface, listingActionSurfaceTrigger);
+    });
+  }
+
+  function listingSurfaceAnchorScroll() {
+    var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    if (!surface || surface.getAttribute("data-trace-action-surface-placement") !== "popover") return;
+    var trigger = listingActionSurfaceTrigger;
+    if (!trigger || !trigger.getBoundingClientRect) return;
+    var rect = trigger.getBoundingClientRect();
+    var height = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (rect.bottom <= 0 || (height > 0 && rect.top >= height)) requestCloseListingActionSurface();
+  }
+
+  function addListingViewportListeners() {
+    window.addEventListener("resize", scheduleListingSurfacePosition);
+    window.addEventListener("scroll", listingSurfaceAnchorScroll, { passive: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", scheduleListingSurfacePosition);
+    }
+  }
+
+  function removeListingViewportListeners() {
+    window.removeEventListener("resize", scheduleListingSurfacePosition);
+    window.removeEventListener("scroll", listingSurfaceAnchorScroll, { passive: true });
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener("resize", scheduleListingSurfacePosition);
+    }
+  }
+
+  function closeListingActionSurface(options) {
+    var preserveModal = options && options.preserveModal === true;
+    var existing = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    if (preserveModal) {
+      listingActionSurfacePending = !!(
+        existing && existing.getAttribute("data-trace-modal-pending") === "1"
+      );
+    } else {
+      listingActionSurfacePending = false;
+    }
+    if (existing) existing.remove();
+    if (listingActionSurfaceOpener && listingActionSurfaceOpener.isConnected) {
+      listingActionSurfaceOpener.setAttribute("aria-expanded", "false");
+    }
+    document.removeEventListener("click", outsideSurfaceClick, true);
+    document.removeEventListener("keydown", surfaceKeydown, true);
+    removeListingViewportListeners();
+    if (preserveModal) return;
+    unlockListingBottomSheetPageScroll();
+    var opener = listingActionSurfaceOpener;
+    listingActionSurfaceOpener = null;
+    listingActionSurfaceTrigger = null;
+    if (opener && opener.isConnected && typeof opener.focus === "function") {
+      try {
+        opener.focus({ preventScroll: true });
+      } catch (_) {
+        try { opener.focus(); } catch (_) {}
+      }
+    }
+  }
+
+  var listingBottomSheetScrollLock = null;
+
+  function lockListingBottomSheetPageScroll() {
+    if (listingBottomSheetScrollLock) return;
+    var html = document.documentElement;
+    var body = document.body;
+    listingBottomSheetScrollLock = {
+      scrollX: window.scrollX || 0,
+      scrollY: window.scrollY || 0,
+      htmlOverflow: html ? html.style.overflow : "",
+      htmlOverscroll: html ? html.style.overscrollBehavior : "",
+      bodyOverflow: body ? body.style.overflow : "",
+      bodyOverscroll: body ? body.style.overscrollBehavior : "",
+      bodyPosition: body ? body.style.position : "",
+      bodyTop: body ? body.style.top : "",
+      bodyLeft: body ? body.style.left : "",
+      bodyRight: body ? body.style.right : "",
+      bodyWidth: body ? body.style.width : "",
+      bodyPaddingRight: body ? body.style.paddingRight : "",
+      bodyHadInert: body ? body.hasAttribute("inert") : false,
+    };
+    if (html) {
+      html.style.overflow = "hidden";
+      html.style.overscrollBehavior = "none";
+    }
+    if (body) {
+      body.style.overflow = "hidden";
+      body.style.overscrollBehavior = "none";
+      body.style.position = "fixed";
+      body.style.top = -listingBottomSheetScrollLock.scrollY + "px";
+      body.style.left = -listingBottomSheetScrollLock.scrollX + "px";
+      body.style.right = "0";
+      body.style.width = "100%";
+      var innerWidth = window.innerWidth || 0;
+      var layoutWidth = document.documentElement.clientWidth || innerWidth;
+      var scrollbarWidth = Math.max(0, innerWidth - layoutWidth);
+      if (scrollbarWidth > 0 && typeof window.getComputedStyle === "function") {
+        var currentPadding = parseFloat(window.getComputedStyle(body).paddingRight) || 0;
+        body.style.paddingRight = currentPadding + scrollbarWidth + "px";
+      }
+      body.setAttribute("inert", "");
+      try { body.inert = true; } catch (_) {}
+    }
+  }
+
+  function unlockListingBottomSheetPageScroll() {
+    if (!listingBottomSheetScrollLock) return;
+    var lock = listingBottomSheetScrollLock;
+    var html = document.documentElement;
+    var body = document.body;
+    if (html) {
+      html.style.overflow = lock.htmlOverflow;
+      html.style.overscrollBehavior = lock.htmlOverscroll;
+    }
+    if (body) {
+      body.style.overflow = lock.bodyOverflow;
+      body.style.overscrollBehavior = lock.bodyOverscroll;
+      body.style.position = lock.bodyPosition;
+      body.style.top = lock.bodyTop;
+      body.style.left = lock.bodyLeft;
+      body.style.right = lock.bodyRight;
+      body.style.width = lock.bodyWidth;
+      body.style.paddingRight = lock.bodyPaddingRight;
+      if (!lock.bodyHadInert) {
+        body.removeAttribute("inert");
+        try { body.inert = false; } catch (_) {}
+      }
+    }
+    listingBottomSheetScrollLock = null;
+    if (
+      typeof window.scrollTo === "function" &&
+      ((window.scrollX || 0) !== lock.scrollX || (window.scrollY || 0) !== lock.scrollY)
+    ) {
+      try { window.scrollTo(lock.scrollX, lock.scrollY); } catch (_) {}
+    }
+  }
+
+  function createBottomSheetGrabber(color) {
+    var zone = document.createElement("div");
+    zone.setAttribute("data-trace-bottom-sheet-grabber", "1");
+    zone.setAttribute("aria-hidden", "true");
+    zone.style.cssText = [
+      "display:flex",
+      "align-items:center",
+      "justify-content:center",
+      "height:28px",
+      "margin:0",
+      "touch-action:none",
+      "cursor:grab",
+      "user-select:none",
+    ].join(";");
+    var bar = document.createElement("span");
+    bar.style.cssText = "display:block;width:38px;height:4px;border-radius:999px;background:" + color;
+    zone.appendChild(bar);
+    return zone;
+  }
+
+  function bindBottomSheetDragClose(surface, handle, closeFn) {
+    if (!surface || !handle || !closeFn) return;
+    var startY = 0;
+    var dragging = false;
+    function pointerY(e) {
+      if (e && e.touches && e.touches.length) return e.touches[0].clientY;
+      if (e && e.changedTouches && e.changedTouches.length) return e.changedTouches[0].clientY;
+      return e && typeof e.clientY === "number" ? e.clientY : 0;
+    }
+    function resetDrag() {
+      dragging = false;
+      surface.style.transition = "";
+      surface.style.transform = "";
+    }
+    function start(e) {
+      dragging = true;
+      startY = pointerY(e);
+      if (e && e.cancelable) e.preventDefault();
+      if (e && e.stopPropagation) e.stopPropagation();
+      surface.style.transition = "none";
+      if (handle.setPointerCapture && e && e.pointerId != null) {
+        try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    }
+    function move(e) {
+      if (!dragging) return;
+      var delta = Math.max(0, pointerY(e) - startY);
+      if (e && e.cancelable) e.preventDefault();
+      if (e && e.stopPropagation) e.stopPropagation();
+      surface.style.transform = "translateY(" + delta + "px)";
+    }
+    function end(e) {
+      if (!dragging) return;
+      if (e && e.cancelable) e.preventDefault();
+      if (e && e.stopPropagation) e.stopPropagation();
+      var delta = Math.max(0, pointerY(e) - startY);
+      if (delta >= 56) {
+        resetDrag();
+        closeFn();
+        return;
+      }
+      if (listingPrefersReducedMotion()) {
+        resetDrag();
+      } else {
+        surface.style.transition = "transform 160ms ease";
+        surface.style.transform = "translateY(0)";
+        window.setTimeout(resetDrag, 180);
+      }
+    }
+    handle.style.cursor = "grab";
+    handle.style.touchAction = "none";
+    handle.addEventListener("pointerdown", start);
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", resetDrag);
+    handle.addEventListener("touchstart", start, { passive: false });
+    handle.addEventListener("touchmove", move, { passive: false });
+    handle.addEventListener("touchend", end);
+    handle.addEventListener("touchcancel", resetDrag);
+  }
+
+  function outsideSurfaceClick(e) {
+    var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    if (!surface) return;
+    var target = e && e.target;
+    if (
+      surface.contains(target) ||
+      (target && target.closest && target.closest("[" + LENS_ATTR + "]"))
+    ) {
+      return;
+    }
+    if (e && e.cancelable) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
+    requestCloseListingActionSurface();
+  }
+
+  function surfaceKeydown(e) {
+    var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    if (!surface || !e) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      requestCloseListingActionSurface();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    var focusable = listingModalFocusable(surface);
+    if (!focusable.length) {
+      e.preventDefault();
+      focusListingSurface(surface);
+      return;
+    }
+    var first = focusable[0];
+    var last = focusable[focusable.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !surface.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function requestCloseListingActionSurface() {
+    var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    if (surface && surface.getAttribute("data-trace-modal-pending") === "1") {
+      announceListingSurface("Saving is still in progress.");
+      return false;
+    }
+    closeListingActionSurface();
+    return true;
+  }
+
+  function setListingControlPending(control, pending, announcement) {
+    var surface = control && control.closest
+      ? control.closest("[" + ACTION_SURFACE_ATTR + "]")
+      : null;
+    if (!surface || !surface.isConnected) {
+      surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    }
+    if (surface) {
+      if (pending) {
+        surface.setAttribute("data-trace-modal-pending", "1");
+        surface.setAttribute("aria-busy", "true");
+      } else {
+        surface.removeAttribute("data-trace-modal-pending");
+        surface.removeAttribute("aria-busy");
+      }
+    }
+    listingActionSurfacePending = pending === true;
+    if (announcement) announceListingSurface(announcement);
+  }
+
+  function listingMutationBlocked(control) {
+    var surface = control && control.closest
+      ? control.closest("[" + ACTION_SURFACE_ATTR + "]")
+      : null;
+    if (!surface || surface.getAttribute("data-trace-modal-pending") !== "1") return false;
+    announceListingSurface("Saving is still in progress.");
+    return true;
+  }
+
+  function surfaceRowEl(label, value, emphasis) {
+    var row = document.createElement("div");
+    row.setAttribute("data-trace-action-row", label);
+    row.style.cssText = [
+      "display:flex",
+      "align-items:center",
+      "justify-content:space-between",
+      "gap:12px",
+      "min-height:32px",
+      "padding:8px 0",
+      "border-top:1px solid " + OVERLAY_TONES.line,
+      "background:transparent",
+    ].join(";");
+    var labelEl = document.createElement("span");
+    labelEl.textContent = label;
+    labelEl.style.cssText = "font:500 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    var valueEl = document.createElement("span");
+    valueEl.textContent = value;
+    valueEl.style.cssText = "font:" + (emphasis ? "500" : "400") + " 13px/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink2 + ";text-align:right";
+    row.appendChild(labelEl);
+    row.appendChild(valueEl);
+    return row;
+  }
+
+  function surfaceMetaRow(iconKind, child, label) {
+    var row = document.createElement("div");
+    row.className = "x-meta-row";
+    if (label) row.setAttribute("data-trace-action-meta", label);
+    row.style.cssText = "display:flex;gap:11px;align-items:flex-start";
+    var icon = document.createElement("span");
+    icon.className = "ic";
+    icon.setAttribute("aria-hidden", "true");
+    icon.style.cssText = "width:16px;height:16px;color:" + OVERLAY_TONES.ink4 + ";flex-shrink:0;margin-top:1px";
+    icon.appendChild(traceIconEl(iconKind));
+    row.appendChild(icon);
+    row.appendChild(child);
+    return row;
+  }
+
+  function surfaceListingMeta(platform, anchor) {
+    var item = scrapeListingItem(platform, anchor);
+    if (!item) return { title: "", author: "" };
+    return {
+      title: item.t || "",
+      author: item.a || "",
+    };
+  }
+
+  function surfacePositionBlock(entry) {
+    var status = entryDisplayStatusValue(entry);
+    var chapters = chaptersForStatusDisplay(status, entry && entry.chapters);
+    if (!chapters || typeof chapters.current !== "number") return null;
+    var percent = null;
+    if (typeof chapters.total === "number" && chapters.total > 0) {
+      percent = Math.max(0, Math.min(100, Math.round((chapters.current / chapters.total) * 100)));
+    }
+
+    var position = document.createElement("section");
+    position.className = "x-pos";
+    position.setAttribute("data-trace-action-position", "1");
+    position.style.cssText = "display:grid;gap:7px;padding:13px 0;border-top:1px solid " + OVERLAY_TONES.line + ";border-bottom:1px solid " + OVERLAY_TONES.line;
+
+    var top = document.createElement("div");
+    top.className = "top";
+    top.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
+    var value = document.createElement("span");
+    value.className = "chap";
+    value.style.cssText = "font:500 14px/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";font-variant-numeric:tabular-nums";
+    var big = document.createElement("span");
+    big.className = "big";
+    big.textContent = "Chapter " + chapters.current;
+    var small = document.createElement("span");
+    small.className = "sm";
+    small.textContent = " of " + (chapters.total == null ? "?" : chapters.total);
+    small.style.cssText = "font-weight:400;color:" + OVERLAY_TONES.ink3;
+    value.appendChild(big);
+    value.appendChild(small);
+    top.appendChild(value);
+
+    var side = document.createElement("span");
+    side.className = "pct";
+    side.style.cssText = "font:" + (entry && entry.catchupState === "BEHIND" ? "500" : "400") + " 13px/1.2 " + OVERLAY_TONES.font + ";color:" + (entry && entry.catchupState === "BEHIND" ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
+    var catchup = catchupLabel(entry);
+    side.textContent = catchup || (percent == null ? "" : percent + "%");
+    if (side.textContent) top.appendChild(side);
+    position.appendChild(top);
+
+    return position;
+  }
+
+  function traceSvgEl(viewBox, attrs, shapes) {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", viewBox);
+    svg.setAttribute("aria-hidden", "true");
+    Object.keys(attrs).forEach(function (name) { svg.setAttribute(name, attrs[name]); });
+    shapes.forEach(function (shape) {
+      var node = document.createElementNS("http://www.w3.org/2000/svg", shape[0]);
+      Object.keys(shape[1]).forEach(function (name) { node.setAttribute(name, shape[1][name]); });
+      svg.appendChild(node);
+    });
+    return svg;
+  }
+
+  function traceStarSvg(filled) {
+    var svg = traceSvgEl("0 0 24 24", {
+      fill: filled ? "currentColor" : "none", stroke: "currentColor",
+      "stroke-width": filled ? "0" : "1.6", "stroke-linejoin": "round",
+    }, [["path", { d: "M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" }]]);
+    svg.style.cssText = "display:block;width:22px;height:22px";
+    return svg;
+  }
+
+  function traceLockSvg() {
+    var svg = traceSvgEl("0 0 12 12", { fill: "currentColor" }, [
+      ["rect", { x: "2", y: "5.2", width: "8", height: "5.8", rx: "1.3" }],
+      ["path", { d: "M3.8 5.4V4a2.2 2.2 0 0 1 4.4 0v1.4", fill: "none", stroke: "currentColor", "stroke-width": "1.3" }],
+    ]);
+    svg.style.cssText = "display:block;width:11px;height:11px;flex:0 0 auto";
+    return svg;
+  }
+
+  function traceFailureLine(text, attrs) {
+    var line = document.createElement("div");
+    if (attrs) Object.keys(attrs).forEach(function (name) { line.setAttribute(name, attrs[name]); });
+    line.style.cssText = "display:flex;align-items:flex-start;gap:6px;font:500 13px/1.35 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
+    var glyph = document.createElement("span");
+    glyph.style.cssText = "display:inline-flex;margin-top:1px;color:var(--trace-page-warning)";
+    var svg = traceSvgEl("0 0 16 16", { fill: "none", stroke: "currentColor", "stroke-width": "1.5",
+      "stroke-linecap": "round", "stroke-linejoin": "round" }, [["path", { d: "M8 2l6.5 11.5h-13zM8 6.5v3.2M8 11.7v.2" }]]);
+    svg.style.cssText = "display:block;width:14px;height:14px";
+    glyph.appendChild(svg);
+    var copy = document.createElement("span");
+    copy.textContent = text;
+    line.appendChild(glyph);
+    line.appendChild(copy);
+    return line;
+  }
+
+  function traceRecordWell() {
+    var well = document.createElement("div");
+    well.className = "x-meta";
+    well.setAttribute("data-trace-record-well", "1");
+    well.setAttribute("role", "group");
+    well.setAttribute("aria-label", "Your record, only you can see it");
+    well.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--trace-page-record-well);box-shadow:inset 0 0 0 1px var(--trace-page-record-well-edge)";
+    var head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-private-record)";
+    head.appendChild(traceLockSvg());
+    var label = document.createElement("span");
+    label.textContent = "Your record";
+    var only = document.createElement("span");
+    only.textContent = "Only you";
+    only.style.cssText = "margin-left:auto;font-weight:400";
+    head.appendChild(label);
+    head.appendChild(only);
+    well.appendChild(head);
+    return well;
+  }
+
+  function surfaceNoteText(text) {
+    var note = document.createElement("span");
+    note.className = "note";
+    note.textContent = text;
+    note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 14px/1.4 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
+    return note;
+  }
+
+  function surfaceTagPill(text, collectionTone) {
+    var tag = document.createElement("span");
+    tag.className = collectionTone ? "x-utag coll" : "x-utag";
+    if (text && String(text).length > 24) tag.title = text;
+    tag.style.cssText = [
+      "display:inline-block",
+      "box-sizing:border-box",
+      "max-width:100%",
+      "vertical-align:middle",
+      "padding:2px 0",
+      "border:0",
+      "font:500 13px/1.25 " + OVERLAY_TONES.font,
+      "overflow-wrap:anywhere",
+      "background:transparent",
+      "color:var(--trace-page-ink)",
+    ].join(";");
+    var mark = document.createElement("span");
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent = "#";
+    mark.style.cssText = "font-weight:600;color:var(--trace-page-authored)";
+    tag.appendChild(mark);
+    tag.appendChild(document.createTextNode(text));
+    return tag;
+  }
+
+  function surfaceTagMore(text) {
+    var more = document.createElement("span");
+    more.className = "x-utag-more";
+    more.textContent = text;
+    more.style.cssText = "display:inline-block;padding:2px 0;font:500 13px/1.25 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    return more;
+  }
+
+  function visiblePrivateTags(context) {
+    if (!context || !context.tags || !context.tags.length) return [];
+    return context.tags.slice(0, PRIVATE_TAG_DISPLAY_LIMIT);
+  }
+
+  function appendPrivateContextRows(surface, entry, workKey) {
+    var context = entry && entry.privateContext;
+    var canRate = !!(entry && entry.entryId);
+    if (!canRate && (!context || (!context.hasNotes && !context.tagCount))) return;
+    var meta = traceRecordWell();
+    if (canRate) appendRatingControls(meta, entry, workKey);
+    if (!context) {
+      surface.appendChild(meta);
+      return;
+    }
+    if (context.hasNotes) {
+      meta.appendChild(
+        surfaceNoteText(context.notePreview || "Private note saved \u00b7 edit in Trace"),
+      );
+    }
+    if (context.tagCount > 0) {
+      var tags = document.createElement("span");
+      tags.className = "tags";
+      tags.style.cssText = "display:flex;flex:1;min-width:0;flex-wrap:wrap;column-gap:12px;row-gap:4px;text-align:left";
+      if (context.tags && context.tags.length) {
+        var visibleTags = visiblePrivateTags(context);
+        visibleTags.forEach(function (tag) {
+          tags.appendChild(surfaceTagPill(tag, false));
+        });
+        if (context.tagCount > visibleTags.length) {
+          tags.appendChild(surfaceTagMore("+" + (context.tagCount - visibleTags.length)));
+        }
+      } else {
+        tags.appendChild(surfaceTagMore(
+          context.tagCount === 1 ? "1 private tag" : context.tagCount + " private tags",
+        ));
+      }
+      meta.appendChild(tags);
+    }
+    surface.appendChild(meta);
+  }
+
+  function workMarkCopy(entry) {
+    var mark = entry && entry.workMark;
+    if (!mark) return null;
+    var label = mark.kind === "hiatus" ? "Marked hiatus" : "Marked abandoned";
+    var detail = null;
+    var challenge = mark.challenge;
+    if (challenge) {
+      if (challenge.chapterDelta) {
+        detail = challenge.chapterDelta + (challenge.chapterDelta === 1 ? " new chapter" : " new chapters") + " since you marked it.";
+      } else if (challenge.kind === "source-updated") {
+        detail = "The story has been updated since you marked it.";
+      } else {
+        detail = "The chapter count has changed since you marked it.";
+      }
+    }
+    return { label: label, detail: detail };
+  }
+
+  function appendWorkMarkSurface(surface, entry) {
+    var copy = workMarkCopy(entry);
+    if (!copy) return;
+    var block = document.createElement("section");
+    block.setAttribute("data-trace-work-mark", entry.workMark.kind);
+    block.style.cssText = "display:block;font:400 13px/1.35 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    var title = document.createElement("strong");
+    title.textContent = copy.label;
+    title.style.cssText = "font-weight:500;color:var(--trace-page-ink)";
+    block.appendChild(title);
+    if (copy.detail) block.appendChild(document.createTextNode(" · " + copy.detail));
+    surface.appendChild(block);
+  }
+
+  function bindStatusChoice(choice, entry, workKey, status, rerender, refreshSurface) {
+    choice.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!entry.entryId || entry.__traceStatusPending || listingMutationBlocked(choice)) return;
+      var statusPatch = readerStatusProgressPatch(entry, status);
+      var previousStatus = entry.status;
+      var previousReaderStatus = entry.readerStatus;
+      var previousCanonicalReaderStatus = entry.canonicalReaderStatus;
+      var previousChapters = entry.chapters
+        ? {
+            current: entry.chapters.current,
+            total: entry.chapters.total,
+          }
+        : undefined;
+      entry.__traceStatusPending = true;
+      entry.__traceStatusTarget = status;
+      delete entry.__traceStatusError;
+      setListingControlPending(
+        choice,
+        true,
+        "Saving reading status as " + statusChoiceLabel(status) + ".",
+      );
+      rerender();
+      if (typeof refreshSurface === "function") refreshSurface();
+      var payload = { workKey: workKey, entryId: entry.entryId, status: status };
+      if (statusPatch && statusPatch.progress) payload.progress = statusPatch.progress;
+      ext.runtime.sendMessage(
+        {
+          type: "TRACE_SET_READER_STATUS",
+          payload: payload,
+        },
+        function (response) {
+          if (ext.runtime.lastError || !response || !response.ok) {
+            entry.status = previousStatus;
+            entry.readerStatus = previousReaderStatus;
+            entry.canonicalReaderStatus = previousCanonicalReaderStatus;
+            if (previousChapters) {
+              entry.chapters = previousChapters;
+            } else {
+              delete entry.chapters;
+            }
+            delete entry.__traceStatusPending;
+            delete entry.__traceStatusTarget;
+            entry.__traceStatusError = response && response.error ? response.error : "update_failed";
+            setListingControlPending(choice, false, "Could not save reading status. Try again.");
+            rerender();
+            if (typeof refreshSurface === "function") refreshSurface();
+            return;
+          }
+          entry.status = legacyReaderStatus(status);
+          entry.readerStatus = legacyReaderStatus(status);
+          entry.canonicalReaderStatus = normalizeCanonicalReaderStatus(status);
+          if (statusPatch && statusPatch.chapters) {
+            entry.chapters = statusPatch.chapters;
+          }
+          delete entry.__traceStatusPending;
+          delete entry.__traceStatusTarget;
+          delete entry.__traceStatusError;
+          setListingControlPending(
+            choice,
+            false,
+            "Reading status saved as " + statusChoiceLabel(status) + ".",
+          );
+          rerender();
+          if (typeof refreshSurface === "function") refreshSurface();
+        },
+      );
+    });
+  }
+
+  function statusChoiceStyle(status, selected) {
+    return [
+      "display:flex",
+      "flex-direction:row",
+      "align-items:center",
+      "justify-content:center",
+      "gap:6px",
+      "box-sizing:border-box",
+      "min-width:0",
+      "min-height:44px",
+      "padding:6px 4px",
+      "overflow:visible",
+      "border-radius:12px",
+      "border:0",
+      "box-shadow:inset 0 0 0 " + (selected ? "2px " + OVERLAY_TONES.ink : "1px var(--trace-page-control)"),
+      "background:" + (selected ? "var(--trace-page-raised)" : "var(--trace-page-surface)"),
+      "color:var(--trace-page-ink)",
+      "font:" + (selected ? "600" : "500") + " 13px/1.15 " + OVERLAY_TONES.font,
+      "text-align:center",
+      "letter-spacing:0",
+      "text-transform:none",
+      "cursor:pointer",
+    ].join(";");
+  }
+
+  function appendStatusControls(surface, entry, workKey, rerender, showActions, refreshSurface) {
+    if (!showActions) return;
+    if (!entry || !entry.entryId) return;
+    var wrap = document.createElement("div");
+    wrap.setAttribute("data-trace-status-choices", "1");
+    wrap.style.cssText = "display:grid;gap:9px";
+    var label = document.createElement("div");
+    label.className = "x-sheet-label";
+    label.id = "trace-listing-status-label";
+    label.textContent = "Reading status";
+    label.style.cssText = "font:600 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    var row = document.createElement("div");
+    row.className = "x-seg";
+    row.setAttribute("role", "radiogroup");
+    row.setAttribute("aria-labelledby", label.id);
+    if (entry.__traceStatusError) {
+      row.setAttribute("aria-describedby", "trace-listing-status-error");
+    }
+    row.style.cssText = "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px";
+    MANAGEMENT_STATUS_CHOICES.forEach(function (status) {
+      var choice = document.createElement("button");
+      choice.type = "button";
+      choice.setAttribute("data-trace-status-choice", status);
+      choice.disabled = entry.__traceStatusPending === true;
+      var selected = entryDisplayStatusValue(entry) === status;
+      choice.setAttribute("role", "radio");
+      choice.setAttribute("aria-checked", selected ? "true" : "false");
+      choice.tabIndex = selected || (!entryDisplayStatusValue(entry) && status === MANAGEMENT_STATUS_CHOICES[0]) ? 0 : -1;
+      if (selected) choice.setAttribute("data-trace-status-selected", "1");
+      choice.style.cssText = statusChoiceStyle(status, selected);
+      var dot = document.createElement("span");
+      dot.setAttribute("aria-hidden", "true");
+      dot.style.cssText = [
+        "width:7px",
+        "height:7px",
+        "border-radius:999px",
+        "background:" + (STATUS_ACCENT[status] || STATUS_TOKENS.READING.accent),
+      ].join(";");
+      choice.appendChild(dot);
+      choice.appendChild(document.createTextNode(statusControlChoiceLabel(status)));
+      bindStatusChoice(choice, entry, workKey, status, rerender, refreshSurface);
+      row.appendChild(choice);
+    });
+    row.addEventListener("keydown", function (event) {
+      var keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+      if (!keys[event.key]) return;
+      var radios = Array.prototype.slice.call(row.querySelectorAll("[role='radio']"));
+      var index = radios.indexOf(document.activeElement);
+      if (index < 0) return;
+      event.preventDefault();
+      var next = radios[(index + keys[event.key] + radios.length) % radios.length];
+      radios.forEach(function (radio) { radio.tabIndex = radio === next ? 0 : -1; });
+      next.focus();
+    });
+    wrap.appendChild(label);
+    wrap.appendChild(row);
+    if (entry.__traceStatusError) {
+      var error = traceFailureLine("Status wasn’t changed. Try again.", {
+        id: "trace-listing-status-error",
+        "data-trace-status-error-message": "1",
+      });
+      wrap.appendChild(error);
+    }
+    surface.appendChild(wrap);
+  }
+
+  function renderListingActionSurface(trigger, entry, workKey, showActions, rerender, platform, anchor, preserveModal) {
+    var existingSurface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    var inheritedPending = !!(
+      (existingSurface && existingSurface.getAttribute("data-trace-modal-pending") === "1") ||
+      (preserveModal === true && listingActionSurfacePending)
+    );
+    closeListingActionSurface({ preserveModal: preserveModal === true });
+    var surface = document.createElement("aside");
+    surface.id = ACTION_SURFACE_ID;
+    surface.className = "x x-sheet";
+    surface.setAttribute(ACTION_SURFACE_ATTR, "1");
+    surface.setAttribute("data-trace-action-surface-key", workKey);
+    surface.setAttribute("role", "dialog");
+    surface.setAttribute("aria-labelledby", "trace-listing-sheet-title");
+    surface.setAttribute("aria-describedby", "trace-listing-sheet-description");
+    if (inheritedPending || (entry && entry.__traceStatusPending)) {
+      surface.setAttribute("data-trace-modal-pending", "1");
+      surface.setAttribute("aria-busy", "true");
+    }
+    listingActionSurfacePending = surface.getAttribute("data-trace-modal-pending") === "1";
+    ensureListingModalStyles();
+
+    var mobile = isCompactOverlayLayout();
+    surface.setAttribute("data-trace-action-surface-placement", mobile ? "bottom" : "popover");
+    surface.setAttribute("aria-modal", mobile ? "true" : "false");
+    var css = [
+      mobile ? "position:fixed" : "position:absolute",
+      "z-index:2147483647",
+      "box-sizing:border-box",
+      "display:block",
+      "width:" + (mobile ? "100%" : "min(376px,calc(100vw - 24px))"),
+      "max-width:" + (mobile ? "430px" : "376px"),
+      "padding:0",
+      "border-radius:" + (mobile ? "20px 20px 0 0" : "20px"),
+      "border:0",
+      "background:" + OVERLAY_TONES.card,
+      "color:" + OVERLAY_TONES.ink,
+      "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
+      "font:500 13px/1.4 " + OVERLAY_TONES.font,
+      "overflow:auto",
+      "overscroll-behavior:contain",
+      "-webkit-font-smoothing:antialiased",
+    ];
+    if (mobile) {
+      css.push(
+        "left:0",
+        "right:0",
+        "bottom:0",
+        "margin:0 auto",
+        "max-height:calc(100dvh - max(8px,env(safe-area-inset-top,0px)))",
+        "padding-bottom:env(safe-area-inset-bottom,0px)",
+      );
+    } else {
+      css.push("top:8px", "left:8px", "max-height:calc(100dvh - 16px)");
+    }
+    surface.style.cssText = css.join(";");
+
+    if (mobile) {
+      var grabber = createBottomSheetGrabber(OVERLAY_TONES.ink5);
+      surface.appendChild(grabber);
+      bindBottomSheetDragClose(surface, grabber, requestCloseListingActionSurface);
+    }
+
+    var header = document.createElement("div");
+    header.className = "x-sheet-head";
+    header.setAttribute("data-trace-management-header", "1");
+    header.style.cssText = [
+      "display:grid",
+      "grid-template-columns:1fr auto",
+      "gap:10px",
+      "align-items:start",
+      "padding:16px 16px 12px",
+    ].join(";");
+    var text = document.createElement("div");
+    text.style.cssText = "min-width:0";
+    var sourcePlatform = platform || String(workKey || "").split(":")[0];
+    var listingMeta = surfaceListingMeta(sourcePlatform, anchor);
+    var siteName = sourcePlatform === "ffn" ? "FFN" : "AO3";
+    var title = document.createElement("div");
+    title.className = "ti";
+    title.id = "trace-listing-sheet-title";
+    title.textContent = listingMeta.title || lensHeadline(entry);
+    title.style.cssText = "font:600 17px/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";overflow-wrap:anywhere";
+    var caption = document.createElement("div");
+    caption.className = "au";
+    caption.textContent = listingMeta.author
+      ? String(listingMeta.author).replace(/^by\s+/i, "") + " · " + siteName
+      : siteName;
+    caption.style.cssText = "margin-top:2px;color:" + OVERLAY_TONES.ink3 + ";font:400 13px/1.35 " + OVERLAY_TONES.font + ";overflow-wrap:anywhere";
+    text.appendChild(title);
+    text.appendChild(caption);
+    header.appendChild(text);
+    var close = document.createElement("button");
+    close.className = "x-close";
+    close.setAttribute(ACTION_SURFACE_CLOSE_ATTR, "1");
+    close.setAttribute("aria-label", "Close Trace actions");
+    close.type = "button";
+    close.style.cssText = [
+      "display:inline-flex",
+      "align-items:center",
+      "justify-content:center",
+      "width:44px",
+      "height:44px",
+      "margin:-7px -7px 0 0",
+      "padding:0",
+      "border-radius:22px",
+      "border:0",
+      "background:transparent",
+      "color:" + OVERLAY_TONES.ink3,
+      "cursor:pointer",
+    ].join(";");
+    var closeDisc = document.createElement("span");
+    closeDisc.setAttribute("aria-hidden", "true");
+    closeDisc.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:15px;background:" + OVERLAY_TONES.paper2;
+    var closeGlyph = traceSvgEl("0 0 12 12", { fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" },
+      [["path", { d: "M1.5 1.5l9 9M10.5 1.5l-9 9" }]]);
+    closeGlyph.style.cssText = "display:block;width:10px;height:10px";
+    closeDisc.appendChild(closeGlyph);
+    close.appendChild(closeDisc);
+    close.addEventListener("click", function (e) {
+      e.preventDefault();
+      requestCloseListingActionSurface();
+    });
+    header.appendChild(close);
+    surface.appendChild(header);
+
+    var body = document.createElement("div");
+    body.className = "x-sheet-body";
+    body.setAttribute("data-trace-action-body", "1");
+    body.style.cssText = "display:flex;flex-direction:column;gap:14px;padding:4px 16px 16px;background:" + OVERLAY_TONES.card;
+    function refreshSurface() {
+      var latestTrigger = trigger;
+      var lenses = document.querySelectorAll("[" + LENS_ATTR + "]");
+      for (var i = 0; i < lenses.length; i += 1) {
+        if (lenses[i].getAttribute(LENS_ATTR) === workKey) {
+          latestTrigger = lenses[i];
+          break;
+        }
+      }
+      renderListingActionSurface(latestTrigger, entry, workKey, showActions, rerender, platform, anchor, true);
+    }
+    var status = entryDisplayStatusValue(entry);
+    appendStatusControls(body, entry, workKey, rerender, showActions, refreshSurface);
+    if (status && (!showActions || !(entry && entry.entryId))) {
+      body.appendChild(surfaceRowEl("Reading status", statusChoiceLabel(status), false));
+    }
+    var position = status ? surfacePositionBlock(entry) : null;
+    if (position) {
+      appendCatchupAction(position, entry, workKey, rerender, refreshSurface);
+      body.appendChild(position);
+    } else {
+      appendCatchupAction(body, entry, workKey, rerender, refreshSurface);
+    }
+    appendWorkMarkSurface(body, entry);
+    appendPrivateContextRows(body, entry, workKey);
+    surface.appendChild(body);
+
+    var actions = document.createElement("div");
+    actions.className = "x-sheet-foot";
+    actions.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:" + OVERLAY_TONES.card + ";border-top:1px solid " + OVERLAY_TONES.line;
+    var open = document.createElement("a");
+    configureTraceEntryOpenLink(open, entry);
+    open.className = "x-pbtn x-pbtn-primary";
+    open.appendChild(document.createTextNode("Open in Trace"));
+    open.appendChild(traceIconEl("open"));
+    open.style.cssText = surfacePrimaryButtonStyle();
+    bindTraceOpenLink(open);
+    actions.appendChild(open);
+    if (showActions) {
+      var preference = preferenceBtnEl(workKey, entry && entry.hidden === true, function (nextHidden) {
+        entry.hidden = nextHidden;
+        closeListingActionSurface();
+        rerender();
+      }, true, (anchor && anchor.textContent || "").trim());
+      preference.className = "x-pbtn x-pbtn-ghost";
+      preference.style.cssText = surfaceGhostButtonStyle(entry && entry.hidden === true ? UPDATED_THEME : HIDE_ACTION_THEME);
+      if (!(entry && entry.hidden === true)) {
+        removeWrapChildren(preference);
+        preference.setAttribute("aria-label", "Hide this work");
+        preference.appendChild(traceIconEl("eyeoff"));
+        preference.appendChild(document.createTextNode("Hide"));
+        preference.style.cssText = surfaceGhostButtonStyle(HIDE_ACTION_THEME);
+      }
+      actions.appendChild(preference);
+    }
+    surface.appendChild(actions);
+
+    var description = document.createElement("p");
+    description.id = "trace-listing-sheet-description";
+    description.textContent = "Change your reading status or hide this work.";
+    description.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0";
+    surface.insertBefore(description, surface.firstChild);
+
+    document.documentElement.appendChild(surface);
+    listingActionSurfaceOpener = trigger;
+    listingActionSurfaceTrigger = trigger;
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-controls", ACTION_SURFACE_ID);
+    trigger.setAttribute("aria-expanded", "true");
+    if (mobile) lockListingBottomSheetPageScroll();
+    else positionDesktopListingSurface(surface, trigger);
+    addListingViewportListeners();
+    setTimeout(function () {
+      if (!surface.isConnected) return;
+      document.addEventListener("click", outsideSurfaceClick, true);
+      document.addEventListener("keydown", surfaceKeydown, true);
+      focusListingSurface(surface);
+    }, 0);
+  }
+
+  function lensEl(entry, workKey, showActions, rerender, platform, anchor) {
+    traceRefreshPageTokens();
+    ensureListingFocusStyles();
+    var theme = lensTheme(entry);
+    var btn = document.createElement("button");
+    btn.setAttribute(ATTR, "1");
+    btn.setAttribute(LENS_ATTR, workKey);
+    if (entry && entry.__traceStatusPending) btn.setAttribute("data-trace-status-saving", "1");
+    if (entry && entry.__traceStatusError) btn.setAttribute("data-trace-status-error", "1");
+    if (entry && entry.hidden) btn.setAttribute("data-trace-browse-hidden", "1");
+    if (entry && entry.workStatus) btn.setAttribute("data-trace-work-status", entry.workStatus);
+    if (newChaptersDisplay(entry, false)) btn.setAttribute("data-trace-new-chapters", "1");
+    btn.type = "button";
+    btn.title = "Open Trace actions";
+    btn.setAttribute("aria-label", "Open Trace actions: " + lensHeadline(entry));
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.setAttribute("aria-controls", ACTION_SURFACE_ID);
+    btn.setAttribute("aria-expanded", "false");
+    btn.style.cssText = [
+      "display:inline-flex",
+      "align-items:center",
+      "gap:7px",
+      "box-sizing:border-box",
+      "max-width:min(220px,100%)",
+      "padding:2px 0",
+      "border:0",
+      "border-radius:0",
+      "background:transparent",
+      "color:var(--trace-page-secondary)",
+      "box-shadow:none",
+      "font:500 12.5px/1.3 " + OVERLAY_TONES.font,
+      "letter-spacing:0",
+      "cursor:pointer",
+      "vertical-align:middle",
+    ].join(";");
+    var dotColor = lensDotColor(entry, theme);
+    if (dotColor) {
+      var dot = document.createElement("span");
+      dot.setAttribute("aria-hidden", "true");
+      dot.style.cssText = [
+        "width:7px",
+        "height:7px",
+        "border-radius:999px",
+        "background:" + dotColor,
+        "flex:0 0 auto",
+      ].join(";");
+      btn.appendChild(dot);
+    }
+    var label = document.createElement("span");
+    label.textContent = lensLabelText(entry);
+    var labelColor = entry && entry.__traceStatusError
+      ? "var(--trace-page-warning)"
+      : entry && (entry.__traceStatusPending || entry.hidden) ? "var(--trace-page-secondary)" : "var(--trace-page-ink)";
+    label.style.cssText = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:" + labelColor;
+    btn.appendChild(label);
+    var progress = lensProgressText(entry);
+    if (progress) {
+      var progressEl = document.createElement("span");
+      progressEl.textContent = progress;
+      progressEl.style.cssText = "flex:0 0 auto;font:500 12.5px/1.3 " + OVERLAY_TONES.font + ";font-variant-numeric:tabular-nums;color:var(--trace-page-secondary)";
+      btn.appendChild(progressEl);
+    }
+    var workMark = workMarkCopy(entry);
+    if (workMark) {
+      var markEl = document.createElement("span");
+      markEl.textContent = entry.workMark.kind === "hiatus" ? "Hiatus" : "Abandoned";
+      markEl.setAttribute("data-trace-inline-work-mark", entry.workMark.kind);
+      markEl.style.cssText = "flex:0 0 auto;padding-left:7px;border-left:1px solid " + OVERLAY_TONES.lineStrong + ";font:600 12px/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
+      btn.appendChild(markEl);
+      if (entry.workMark.challenge) {
+        var challengeEl = document.createElement("span");
+        challengeEl.textContent = entry.workMark.challenge.chapterDelta ? "+" + entry.workMark.challenge.chapterDelta + " ch" : "Updated";
+        challengeEl.setAttribute("data-trace-inline-work-mark-challenge", "1");
+        challengeEl.style.cssText = "flex:0 0 auto;font:600 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
+        btn.appendChild(challengeEl);
+      }
+    }
+    btn.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var existing = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+      if (
+        existing &&
+        existing.getAttribute("data-trace-action-surface-key") === workKey
+      ) {
+        requestCloseListingActionSurface();
+        return;
+      }
+      if (existing && existing.getAttribute("data-trace-modal-pending") === "1") {
+        announceListingSurface("Saving is still in progress.");
+        return;
+      }
+      renderListingActionSurface(
+        btn,
+        entry,
+        workKey,
+        showActions,
+        rerender,
+        platform,
+        anchor,
+        !!existing,
+      );
+    });
+    btn.__traceOpenListingActionSurface = function (preserveModal) {
+      renderListingActionSurface(
+        btn,
+        entry,
+        workKey,
+        showActions,
+        rerender,
+        platform,
+        anchor,
+        preserveModal === true,
+      );
+    };
+    return btn;
+  }
+
+  function resetPreferenceBtn(btn, hidden) {
+    btn.style.cssText = preferenceButtonStyle(btn, hidden ? HIDDEN_THEME : HIDE_ACTION_THEME);
+    if (btn && btn.getAttribute("data-trace-surface-action") === "1") {
+      btn.textContent = hidden ? "Unhide" : "Hide";
+    } else {
+      setButtonInlineContent(btn, hidden ? null : "eyeoff", hidden ? "Unhide" : "Hide");
+    }
+    btn.setAttribute("aria-label", (hidden ? "Unhide " : "Hide ") + (btn.dataset.traceWorkTitle || "this story") + " in Trace");
+    var siteLabel = location.hostname.indexOf("fanfiction.net") >= 0 ? "FanFiction.net" : "AO3";
+    btn.title = hidden
+      ? "Show this work in lists on " + siteLabel + " again"
+      : "Hide this work in lists on " + siteLabel;
+    btn.disabled = false;
+  }
+
+  function preferenceBtnEl(workKey, hidden, onSuccess, surfaceAction, title) {
+    var btn = document.createElement("button");
+    btn.setAttribute(ATTR, "1");
+    btn.setAttribute("data-trace-hidden-action", hidden ? "undo" : "hide");
+    if (surfaceAction) btn.setAttribute("data-trace-surface-action", "1");
+    btn.type = "button";
+    btn.dataset.traceWorkTitle = title || "this story";
+    resetPreferenceBtn(btn, hidden);
+
+    btn.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (btn.getAttribute("data-trace-connect-action") === "1") {
+        setPreferenceCheckingAction(btn);
+        if (usesArchiveConnect()) {
+          requestArchiveConnect(function (connected) {
+            if (!connected) {
+              setPreferenceAuthAction(btn, btn.getAttribute("data-trace-connect-error") || "not_authenticated");
+            }
+          });
+          return;
+        }
+        if (isIosSafari()) followTraceAppLink(TRACE_IOS_APP_SETUP_URL);
+        else openTraceUrlInBrowserTab(traceOpenUrl());
+        scheduleRun(350);
+        setTimeout(function () {
+          if (btn.getAttribute("data-trace-connect-checking") === "1") {
+            setPreferenceAuthAction(btn, btn.getAttribute("data-trace-connect-error") || "not_authenticated");
+          }
+        }, 3000);
+        return;
+      }
+
+      var nextHidden = !hidden;
+      if (surfaceAction && listingMutationBlocked(btn)) return;
+      if (surfaceAction) {
+        setListingControlPending(
+          btn,
+          true,
+          nextHidden ? "Hiding this work." : "Unhiding this work.",
+        );
+      }
+      btn.style.cssText = preferenceButtonStyle(btn, ADDING_THEME) + ";cursor:wait";
+      if (btn.getAttribute("data-trace-surface-action") === "1") {
+        btn.textContent = "Saving…";
+      } else {
+        setButtonInlineContent(btn, "spin", "Saving…");
+      }
+      btn.disabled = true;
+
+      ext.runtime.sendMessage(
+        {
+          type: "TRACE_SET_HIDDEN_WORK",
+          payload: { key: workKey, hidden: nextHidden },
+        },
+        function (response) {
+          if (ext.runtime.lastError || !response) {
+            if (surfaceAction) {
+              setListingControlPending(btn, false, "Couldn’t save that. Try again.");
+            }
+            btn.style.cssText = preferenceButtonStyle(btn, ERROR_THEME) + ";cursor:pointer";
+            btn.textContent = "Not saved";
+            btn.disabled = false;
+            setTimeout(function () {
+              resetPreferenceBtn(btn, hidden);
+            }, 2500);
+            return;
+          }
+          if (response.ok) {
+            if (surfaceAction) {
+              setListingControlPending(
+                btn,
+                false,
+                nextHidden ? "Work hidden from future listings." : "Work restored to listings.",
+              );
+            }
+            onSuccess(nextHidden);
+            return;
+          }
+          if (response.error === "not_authenticated" || response.error === "auth_expired") {
+            if (surfaceAction) {
+              setListingControlPending(btn, false, "Trace needs to reconnect before saving this preference.");
+            }
+            setPreferenceAuthAction(btn, response.error);
+            return;
+          }
+          if (surfaceAction) {
+            setListingControlPending(
+              btn,
+              false,
+              response.error === "rate_limited"
+                ? "Trace is busy. Try again in a moment."
+                : "Couldn’t save that. Try again.",
+            );
+          }
+          if (response.error === "rate_limited") {
+            btn.style.cssText = preferenceButtonStyle(btn, FULL_THEME) + ";cursor:pointer";
+            btn.textContent = "Wait";
+          } else {
+            btn.style.cssText = preferenceButtonStyle(btn, ERROR_THEME) + ";cursor:pointer";
+            btn.textContent = "Not saved";
+          }
+          btn.disabled = false;
+          setTimeout(function () {
+            resetPreferenceBtn(btn, hidden);
+          }, 2500);
+        },
+      );
+    });
+
+    return btn;
+  }
+
+  function setPreferenceAuthAction(btn, error) {
+    var expired = error === "auth_expired";
+    btn.style.cssText = preferenceButtonStyle(btn, null) + ";cursor:pointer;color:" + OVERLAY_TONES.forest;
+    btn.textContent = expired ? "Sign in" : "Connect";
+    btn.title = usesArchiveConnect()
+      ? "Connect the extension to your Trace account"
+      : expired ? "Open Trace to sign in again" : "Open Trace to connect the extension";
+    btn.setAttribute("data-trace-connect-action", "1");
+    btn.setAttribute("data-trace-connect-error", error || "not_authenticated");
+    btn.removeAttribute("data-trace-connect-checking");
+    btn.disabled = false;
+  }
+
+  function setPreferenceCheckingAction(btn) {
+    btn.style.cssText = preferenceButtonStyle(btn, ADDING_THEME) + ";cursor:wait";
+    if (btn.getAttribute("data-trace-surface-action") === "1") {
+      btn.textContent = "Checking";
+    } else {
+      setButtonInlineContent(btn, "spin", "Checking");
+    }
+    btn.title = "Checking Trace connection";
+    btn.setAttribute("data-trace-connect-checking", "1");
+    btn.disabled = true;
+  }
+
+  function removeWrapChildren(wrap) {
+    while (wrap.firstChild) {
+      wrap.removeChild(wrap.firstChild);
+    }
+  }
+
+  function listingRowForAnchor(platform, anchor) {
+    if (!anchor || !anchor.closest) return null;
+    if (platform === "ao3") {
+      return anchor.closest('li.work.blurb, li.work[id^="work_"], .work.blurb');
+    }
+    if (platform === "ffn") {
+      return anchor.closest(".z-list, div.bs.brb");
+    }
+    return null;
+  }
+
+  function removeExistingTraceWrapsInRow(row) {
+    if (!row || !row.querySelectorAll) return;
+    row.querySelectorAll("[" + WRAP_ATTR + "]").forEach(function (el) {
+      el.remove();
+    });
+  }
+
+  function restoreListingRow(row) {
+    if (!row || row.getAttribute("data-trace-row-hidden") !== "1") return;
+    var originalStyle = row.getAttribute("data-trace-row-original-style");
+    if (originalStyle) {
+      row.setAttribute("style", originalStyle);
+    } else {
+      row.removeAttribute("style");
+    }
+    row.removeAttribute("data-trace-row-hidden");
+    row.removeAttribute("data-trace-row-original-style");
+    Array.from(row.children).forEach(function (child) {
+      if (child.getAttribute("data-trace-row-hidden-child") !== "1") return;
+      var originalDisplay = child.getAttribute("data-trace-row-original-display");
+      child.style.display = originalDisplay || "";
+      child.removeAttribute("data-trace-row-hidden-child");
+      child.removeAttribute("data-trace-row-original-display");
+      if (child.getAttribute("data-trace-row-hidden-text") === "1") {
+        child.replaceWith(document.createTextNode(child.textContent || ""));
+      }
+    });
+  }
+
+  function wrapDirectTextNodesForCollapse(row) {
+    if (!row || !row.childNodes) return;
+    Array.from(row.childNodes).forEach(function (node) {
+      if (node.nodeType !== 3) return;
+      if (!/\S/.test(node.nodeValue || "")) return;
+      var span = document.createElement("span");
+      span.setAttribute("data-trace-row-hidden-text", "1");
+      span.textContent = node.nodeValue || "";
+      row.insertBefore(span, node);
+      node.remove();
+    });
+  }
+
+  function collapseListingRow(row, placeholder) {
+    if (!row || !placeholder) return;
+    if (placeholder.parentElement !== row) row.appendChild(placeholder);
+    if (row.getAttribute("data-trace-row-hidden") !== "1") {
+      row.setAttribute("data-trace-row-original-style", row.getAttribute("style") || "");
+    }
+    row.setAttribute("data-trace-row-hidden", "1");
+    wrapDirectTextNodesForCollapse(row);
+    Array.from(row.children).forEach(function (child) {
+      if (child === placeholder) return;
+      if (child.getAttribute("data-trace-row-hidden-child") !== "1") {
+        child.setAttribute("data-trace-row-original-display", child.style.display || "");
+      }
+      child.setAttribute("data-trace-row-hidden-child", "1");
+      child.style.display = "none";
+    });
+    row.style.cssText = [
+      "display:block",
+      "box-sizing:border-box",
+      "min-height:0",
+      "margin:4px 0",
+      "padding:4px 0",
+      "border:0",
+      "background:transparent",
+      "list-style:none",
+    ].join(";");
+  }
+
+  function hiddenPlaceholderEl(workKey, entry, showActions, onUndo, title) {
+    var box = document.createElement("span");
+    box.setAttribute(ATTR, "1");
+    box.setAttribute("data-trace-hidden-placeholder", "1");
+    box.style.cssText = [
+      "display:inline-flex",
+      "align-items:center",
+      "gap:9px",
+      "box-sizing:border-box",
+      "max-width:100%",
+      "padding:2px 0",
+      "border:0",
+      "background:transparent",
+      "color:" + OVERLAY_TONES.ink4,
+      "font:500 12px/1.3 " + OVERLAY_TONES.font,
+      "letter-spacing:0",
+      "white-space:nowrap",
+    ].join(";");
+    var label = document.createElement("span");
+    label.textContent = "Hidden by Trace";
+    label.style.cssText = "font-weight:500;color:" + OVERLAY_TONES.ink3;
+    box.appendChild(label);
+    if (!showActions) return box;
+
+    var undo = document.createElement("button");
+    undo.type = "button";
+    undo.setAttribute("data-trace-hidden-action", "undo");
+    undo.textContent = "Unhide";
+    undo.setAttribute("aria-label", "Unhide " + (title || "this story") + " in Trace");
+    undo.style.cssText = [
+      "border:0",
+      "border-bottom:0",
+      "border-radius:0",
+      "background:transparent",
+      "color:" + OVERLAY_TONES.forest,
+      "padding:2px 0",
+      "font:500 12px/1.3 " + OVERLAY_TONES.font,
+      "cursor:pointer",
+    ].join(";");
+    undo.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      undo.disabled = true;
+      undo.textContent = "Unhiding…";
+      ext.runtime.sendMessage(
+        {
+          type: "TRACE_SET_HIDDEN_WORK",
+          payload: { key: workKey, hidden: false },
+        },
+        function (response) {
+          if (ext.runtime.lastError || !response || !response.ok) {
+            undo.disabled = false;
+            undo.textContent = "Try again";
+            return;
+          }
+          entry.hidden = false;
+          onUndo();
+        },
+      );
+    });
+    box.appendChild(undo);
+    return box;
+  }
+
+  function renderOverlayState(wrap, entry, platform, anchor, workKey, showActions) {
+    traceRefreshPageTokens();
+    removeWrapChildren(wrap);
+    var row = listingRowForAnchor(platform, anchor);
+    var canMutate = showActions;
+    wrap.style.opacity = "";
+
+    if (entry && entry.hidden) {
+      if (row && wrap.isConnected && wrap.parentElement !== row) {
+        row.appendChild(wrap);
+      }
+      wrap.appendChild(
+        hiddenPlaceholderEl(workKey, entry, canMutate, function () {
+          restoreListingRow(row);
+          renderOverlayState(wrap, entry, platform, anchor, workKey, showActions);
+        }, (anchor && anchor.textContent || "").trim()),
+      );
+      if (row && wrap.isConnected) collapseListingRow(row, wrap);
+      return true;
+    }
+
+    restoreListingRow(row);
+
+    if (entry && entryDisplayStatusValue(entry)) {
+      wrap.appendChild(
+        lensEl(entry, workKey, canMutate, function () {
+          renderOverlayState(wrap, entry, platform, anchor, workKey, showActions);
+        }, platform, anchor),
+      );
+      return true;
+    }
+
+    if (showActions) {
+      wrap.appendChild(quickAddBtnEl(platform, anchor, workKey));
+      if (canMutate) {
+        var hiddenEntry = entry || { status: null, readerStatus: null, hidden: false };
+        wrap.appendChild(
+          preferenceBtnEl(workKey, false, function (nextHidden) {
+            hiddenEntry.hidden = nextHidden;
+            renderOverlayState(wrap, hiddenEntry, platform, anchor, workKey, showActions);
+          }, false, (anchor && anchor.textContent || "").trim()),
+        );
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  function quickAddBtnEl(platform, anchor, workKey) {
+    traceRefreshPageTokens();
+    var btn = document.createElement("button");
+    btn.setAttribute(ATTR, "1");
+    btn.setAttribute("data-trace-quick-add", workKey);
+    btn.type = "button";
+    btn.textContent = "+ Add to Trace";
+    btn.title = "Add to your Trace library";
+    btn.setAttribute("aria-label", "Add " + ((anchor && anchor.textContent || "").trim() || "this story") + " to Trace");
+    btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+
+    btn.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (btn.disabled) return;
+      if (btn.getAttribute("data-trace-capacity-blocked") === "1") {
+        showCapacityRecoveryNotice(null, true);
+        return;
+      }
+
+      if (btn.getAttribute("data-trace-connect-action") === "1") {
+        setQuickAddCheckingAction(btn);
+        if (usesArchiveConnect()) {
+          requestArchiveConnect(function (connected) {
+            if (!connected) {
+              setQuickAddAuthAction(btn, btn.getAttribute("data-trace-connect-error") || "not_authenticated");
+            }
+          });
+          return;
+        }
+        if (isIosSafari()) followTraceAppLink(TRACE_IOS_APP_SETUP_URL);
+        else window.open(traceOpenUrl(), "_blank", "noopener,noreferrer");
+        scheduleRun(350);
+        setTimeout(function () {
+          if (btn.getAttribute("data-trace-connect-checking") === "1") {
+            setQuickAddAuthAction(btn, btn.getAttribute("data-trace-connect-error") || "not_authenticated");
+          }
+        }, 3000);
+        return;
+      }
+
+      var item = scrapeListingItem(platform, anchor);
+      var readWork = globalThis.__traceReadAo3WorkForSave;
+      var workId = platform === "ao3" && workKey ? workKey.split(":")[1] : null;
+      if (!item && !(workId && typeof readWork === "function")) return;
+
+      btn.style.cssText = quickAddStyle("busy") + ";cursor:wait";
+      setButtonInlineContent(btn, "spin", "Adding…");
+      btn.disabled = true;
+
+      if (item) {
+        sendQuickAdd(item);
+        return;
+      }
+      readWork(workId, function (read, reason) {
+        if (read) {
+          sendQuickAdd(read);
+          return;
+        }
+        btn.style.cssText = quickAddStyle("error");
+        btn.textContent = "Couldn’t add";
+        btn.title = reason === "unavailable"
+          ? "AO3 didn’t answer. Try again in a moment."
+          : "Trace couldn’t find this story on AO3. Open the story to add it.";
+        setTimeout(function () {
+          btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+          btn.textContent = "+ Add to Trace";
+          btn.title = "Add to your Trace library";
+          btn.disabled = false;
+        }, 2500);
+      });
+    });
+
+    function sendQuickAdd(item) {
+      var payload = { s: item.src, at: new Date().toISOString(), item: item };
+      ext.runtime.sendMessage(
+        { type: "TRACE_QUICK_ADD", payload: payload },
+        function (response) {
+          if (ext.runtime.lastError || !response) {
+            btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
+            btn.textContent = "Couldn’t add";
+            btn.disabled = false;
+            setTimeout(function () {
+              btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+              btn.textContent = "+ Add to Trace";
+            }, 2500);
+            return;
+          }
+          if (response.ok) {
+            var confirmedEntry =
+              response.state &&
+              response.state.status === "saved" &&
+              response.state.entry &&
+              typeof response.state.entry === "object"
+                ? normalizeOverlayEntry(response.state.entry)
+                : null;
+            if (!confirmedEntry || !entryDisplayStatusValue(confirmedEntry)) {
+              btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
+              btn.textContent = "Couldn’t add";
+              btn.title = "Trace did not confirm this story in your library. Try again.";
+              btn.disabled = false;
+              scheduleRun(250);
+              return;
+            }
+            rememberConfirmedQuickAdd(workKey, confirmedEntry);
+            btn.style.cssText = [
+              "display:inline-flex",
+              "align-items:center",
+              "gap:7px",
+              "box-sizing:border-box",
+              "max-width:min(220px,100%)",
+              "padding:2px 0",
+              "border:0",
+              "border-radius:0",
+              "background:transparent",
+              "color:" + OVERLAY_TONES.ink2,
+              "box-shadow:none",
+              "font:500 12.5px/1.3 " + OVERLAY_TONES.font,
+              "letter-spacing:0",
+              "white-space:nowrap",
+              "vertical-align:middle",
+            ].join(";");
+            setInlineStatusContent(btn, entryDisplayStatusValue(confirmedEntry) || "SAVED");
+            btn.title = "In your Trace library";
+            btn.disabled = true;
+            scheduleRun(250);
+          } else if (response.error === "free_limit_reached") {
+            btn.style.cssText = quickAddStyle("full");
+            btn.textContent = "Full";
+            btn.title = "Free library limit reached. Upgrade for unlimited.";
+            btn.setAttribute("data-trace-capacity-blocked", "1");
+            btn.disabled = false;
+            showCapacityRecoveryNotice(response.capacity, true);
+          } else if (response.error === "not_authenticated" || response.error === "auth_expired") {
+            setQuickAddAuthAction(btn, response.error);
+          } else {
+            btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
+            btn.textContent = "Couldn’t add";
+            btn.disabled = false;
+            setTimeout(function () {
+              btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+              btn.textContent = "+ Add to Trace";
+            }, 2500);
+          }
+        },
+      );
+    }
+
+    return btn;
+  }
+
+  function setQuickAddAuthAction(btn, error) {
+    var expired = error === "auth_expired";
+    btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+    btn.textContent = expired ? "Sign in" : "Connect";
+    btn.title = usesArchiveConnect()
+      ? "Connect the extension to your Trace account"
+      : expired ? "Open Trace to sign in again" : "Open Trace to connect the extension";
+    btn.setAttribute("data-trace-connect-action", "1");
+    btn.setAttribute("data-trace-connect-error", error || "not_authenticated");
+    btn.removeAttribute("data-trace-connect-checking");
+    btn.disabled = false;
+  }
+
+  function setQuickAddCheckingAction(btn) {
+    btn.style.cssText = quickAddStyle("busy") + ";cursor:wait";
+    setButtonInlineContent(btn, "spin", "Checking");
+    btn.title = "Checking Trace connection";
+    btn.setAttribute("data-trace-connect-checking", "1");
+    btn.disabled = true;
+  }
+
+  function currentOpenActionSurfaceKey() {
+    var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    return surface ? surface.getAttribute("data-trace-action-surface-key") : null;
+  }
+
+  function reopenActionSurface(workKey, preserveModal) {
+    if (!workKey) return false;
+    var lenses = document.querySelectorAll("[" + LENS_ATTR + "]");
+    for (var i = 0; i < lenses.length; i += 1) {
+      if (lenses[i].getAttribute(LENS_ATTR) === workKey) {
+        if (typeof lenses[i].__traceOpenListingActionSurface === "function") {
+          lenses[i].__traceOpenListingActionSurface(preserveModal === true);
+        } else {
+          lenses[i].click();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function clearBadges(options) {
+    try {
+      closeListingActionSurface({
+        preserveModal: !!(options && options.preserveModal === true),
+      });
+      document.querySelectorAll("[data-trace-row-hidden='1']").forEach(function (row) {
+        restoreListingRow(row);
+      });
+      document.querySelectorAll("[" + WRAP_ATTR + "]").forEach(function (el) {
+        el.remove();
+      });
+      document.querySelectorAll("span[" + ATTR + "]").forEach(function (el) {
+        el.remove();
+      });
+      document.querySelectorAll("a[" + ATTR + "]").forEach(function (a) {
+        a.removeAttribute(ATTR);
+      });
+    } catch {
+    }
+  }
+
+  function ao3ActionRowTarget(row, anchor) {
+    var header = row && row.querySelector ? row.querySelector(".header.module, .header") : null;
+    if (header) return header;
+    return compactAo3HeadingTarget(anchor);
+  }
+
+  function ao3ActionRowPlacement(row, anchor, kind) {
+    return {
+      kind: kind,
+      target: ao3ActionRowTarget(row, anchor),
+      position: "afterend",
+      display: "display:flex",
+      justify: "justify-content:flex-start",
+      margin: "margin:7px 0 10px 0",
+      maxWidth: "max-width:100%",
+      width: "width:100%",
+      clear: "clear:both",
+    };
+  }
+
+  function ao3ListingPlacement(anchor) {
+    var row = anchor && anchor.closest
+      ? anchor.closest('li.work.blurb, li.work[id^="work_"], .work.blurb')
+      : null;
+    if (row) {
+      return ao3ActionRowPlacement(row, anchor, "ao3-action-row");
+    }
+    return {
+      kind: "ao3-heading-fallback",
+      target: compactAo3HeadingTarget(anchor),
+      position: "afterend",
+      display: "display:flex",
+      justify: "justify-content:flex-start",
+      margin: "margin:7px 0 0 0",
+      maxWidth: "max-width:100%",
+    };
+  }
+
+  function ffnListingPlacement(anchor) {
+    var row = anchor && anchor.closest
+      ? anchor.closest(".z-list, div.bs.brb")
+      : null;
+    if (row) {
+      var meta = row.querySelector(".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray, div.gray");
+      if (meta) {
+        return {
+          kind: "ffn-meta-row",
+          target: meta,
+          position: "afterend",
+          display: "display:flex",
+          justify: "justify-content:flex-start",
+          margin: "margin:7px 0 0 0",
+          maxWidth: "max-width:100%",
+        };
+      }
+      return {
+        kind: "ffn-row-end",
+        target: row,
+        position: "beforeend",
+        display: "display:flex",
+        justify: "justify-content:flex-start",
+        margin: "margin:7px 0 0 0",
+        maxWidth: "max-width:100%",
+      };
+    }
+    return {
+      kind: "ffn-title-fallback",
+      target: anchor,
+      position: "afterend",
+      display: "display:inline-flex",
+      justify: "justify-content:flex-start",
+      margin: "margin-left:6px",
+      maxWidth: "max-width:calc(100% - 6px)",
+    };
+  }
+
+  function listingPlacementForAnchor(info, anchor) {
+    if (info.platform === "ao3") return ao3ListingPlacement(anchor);
+    if (info.platform === "ffn") return ffnListingPlacement(anchor);
+    return {
+      kind: "inline-fallback",
+      target: anchor,
+      position: "afterend",
+      display: "display:inline-flex",
+      justify: "justify-content:flex-start",
+      margin: "margin-left:6px",
+      maxWidth: "max-width:calc(100% - 6px)",
+    };
+  }
+
+  function decorate(entries, workPreferences, showQuickAdd) {
+    const anchors = document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]');
+    const decoratedKeys = new Set();
+    const decoratedRows = new WeakSet();
+    for (const a of anchors) {
+      if (a.hasAttribute(ATTR)) continue;
+      const href = a.getAttribute("href");
+      if (!href) continue;
+      let absUrl;
+      try {
+        absUrl = new URL(href, document.baseURI).href;
+      } catch {
+        continue;
+      }
+      const info = keyFromAbsoluteUrl(absUrl);
+      if (!info) continue;
+      if (!isDecoratableWorkLink(absUrl, info)) continue;
+      if (decoratedKeys.has(info.key)) continue;
+
+      const entry = normalizeOverlayEntry(
+        entries[info.key],
+        workPreferences[info.key],
+      );
+
+      var placement = listingPlacementForAnchor(info, a);
+      var listingRow = listingRowForAnchor(info.platform, a);
+      if (listingRow) {
+        if (decoratedRows.has(listingRow)) continue;
+        decoratedRows.add(listingRow);
+        removeExistingTraceWrapsInRow(listingRow);
+      }
+      decoratedKeys.add(info.key);
+      if (entry && entry.hidden && listingRow) {
+        placement = {
+          kind: "hidden-placeholder",
+          target: listingRow,
+          position: "beforeend",
+          display: "display:flex",
+          justify: "justify-content:flex-start",
+          margin: "margin:0",
+          maxWidth: "max-width:100%",
+        };
+      }
+      const wrap = document.createElement("span");
+      wrap.setAttribute(WRAP_ATTR, "1");
+      wrap.setAttribute("data-trace-placement", placement.kind);
+      wrap.style.cssText = [
+        placement.display,
+        "align-items:center",
+        placement.justify,
+        "flex-wrap:wrap",
+        "gap:16px",
+        placement.margin,
+        placement.clear || "",
+        "vertical-align:middle",
+        placement.maxWidth,
+        placement.width || "",
+      ].join(";");
+
+      if (!renderOverlayState(wrap, entry, info.platform, a, info.key, showQuickAdd)) {
+        continue;
+      }
+
+      a.setAttribute(ATTR, info.key);
+      try {
+        placement.target.insertAdjacentElement(placement.position, wrap);
+      } catch {
+        a.appendChild(wrap);
+      }
+      if (entry && entry.hidden && listingRow) {
+        collapseListingRow(listingRow, wrap);
+      }
+    }
+  }
+
+  function visibleWorkKeys() {
+    var keys = [];
+    var seen = new Set();
+    var anchors = document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]');
+    for (var i = 0; i < anchors.length && keys.length < MAX_PROJECTION_WORK_KEYS; i += 1) {
+      var anchor = anchors[i];
+      var href = anchor.getAttribute("href");
+      if (!href) continue;
+      try {
+        var absolute = new URL(href, document.baseURI).href;
+        var info = keyFromAbsoluteUrl(absolute);
+        if (!info || !isDecoratableWorkLink(absolute, info) || seen.has(info.key)) continue;
+        seen.add(info.key);
+        keys.push(info.key);
+      } catch (_) {
+      }
+    }
+    return keys;
+  }
+
+  var rerunTimer = null;
+  var domObserver = null;
+
+  function isUndecoratedWorkAnchor(anchor) {
+    if (!anchor || anchor.nodeType !== 1) return false;
+    if (anchor.hasAttribute(ATTR)) return false;
+    if (anchor.closest && anchor.closest("[" + WRAP_ATTR + "]")) return false;
+    var href = anchor.getAttribute ? anchor.getAttribute("href") : null;
+    if (!href) return false;
+    var absUrl;
+    try {
+      absUrl = new URL(href, document.baseURI).href;
+    } catch {
+      return false;
+    }
+    var info = keyFromAbsoluteUrl(absUrl);
+    if (!info) return false;
+    return isDecoratableWorkLink(absUrl, info);
+  }
+
+  function needsRerunFromNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    var el = node;
+    if (el.matches && el.matches("a[href]") && isUndecoratedWorkAnchor(el)) {
+      return true;
+    }
+    if (!el.querySelectorAll) return false;
+    var anchors = el.querySelectorAll("a[href]");
+    for (var i = 0; i < anchors.length; i++) {
+      if (isUndecoratedWorkAnchor(anchors[i])) return true;
+    }
+    return false;
+  }
+
+  function scheduleRun(delayMs) {
+    var delay = typeof delayMs === "number" ? delayMs : 120;
+    if (rerunTimer) {
+      clearTimeout(rerunTimer);
+    }
+    rerunTimer = setTimeout(function () {
+      rerunTimer = null;
+      run();
+    }, delay);
+  }
+
+  function startDomObserver() {
+    if (domObserver) return;
+    if (typeof MutationObserver !== "function") return;
+    if (!document.documentElement) return;
+    domObserver = new MutationObserver(function (mutations) {
+      for (var i = 0; i < mutations.length; i++) {
+        var m = mutations[i];
+        if (!m || !m.addedNodes || m.addedNodes.length === 0) continue;
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          var added = m.addedNodes[j];
+          if (added.matches && added.matches("[" + CAPACITY_NOTICE_ATTR + "]")) positionPageNotices();
+          if (needsRerunFromNode(added)) {
+            scheduleRun(90);
+            return;
+          }
+        }
+      }
+    });
+    domObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  }
+
+  function renderProjection(res, cache) {
+    var hasAuth = !!res.authToken;
+    currentTraceAuthState = (res && res.traceAuthState) || null;
+    if (!authStateAllowsActions(currentTraceAuthState, hasAuth)) {
+      confirmedQuickAddEntries.clear();
+    } else if (archiveConnectState !== "connecting") {
+      archiveConnectState = null;
+    }
+    if (isSingleWorkPage()) {
+      removeConnectNotice();
+      clearBadges();
+      return;
+    }
+    renderConnectNotice(res && res.traceAuthState, hasAuth);
+    if (res && res.prefLibraryInlayEnabled === false) {
+      clearBadges();
+      return;
+    }
+    var entries = entriesWithConfirmedQuickAdds((cache && cache.entries) || {});
+    var workPreferences = (cache && cache.workPreferences) || {};
+    var showQuickAdd =
+      authStateAllowsActions(res && res.traceAuthState, hasAuth) &&
+      !isSingleWorkPage();
+    var openSurfaceKey = currentOpenActionSurfaceKey();
+    clearBadges({ preserveModal: !!openSurfaceKey });
+    if (
+      Object.keys(entries).length === 0 &&
+      Object.keys(workPreferences).length === 0 &&
+      !showQuickAdd
+    ) {
+      if (openSurfaceKey) closeListingActionSurface();
+      return;
+    }
+    decorate(entries, workPreferences, showQuickAdd);
+    if (openSurfaceKey && !reopenActionSurface(openSurfaceKey, true)) {
+      closeListingActionSurface();
+    }
+  }
+
+  function rememberConfirmedQuickAdd(workKey, entry) {
+    confirmedQuickAddEntries.delete(workKey);
+    confirmedQuickAddEntries.set(workKey, entry);
+    while (confirmedQuickAddEntries.size > MAX_PROJECTION_WORK_KEYS) {
+      var oldestWorkKey = confirmedQuickAddEntries.keys().next().value;
+      confirmedQuickAddEntries.delete(oldestWorkKey);
+    }
+  }
+
+  function entriesWithConfirmedQuickAdds(projectedEntries) {
+    var entries = projectedEntries;
+    confirmedQuickAddEntries.forEach(function (confirmedEntry, workKey) {
+      var projected = projectedEntries[workKey];
+      var projectedHasLibraryStatus =
+        typeof projected === "string"
+          ? projected.trim().length > 0
+          : !!(
+              projected &&
+              typeof projected === "object" &&
+              (typeof projected.canonicalReaderStatus === "string" ||
+                typeof projected.readerStatus === "string" ||
+                typeof projected.status === "string")
+            );
+      if (projectedHasLibraryStatus) {
+        confirmedQuickAddEntries.delete(workKey);
+        return;
+      }
+      if (entries === projectedEntries) {
+        entries = Object.assign({}, projectedEntries);
+      }
+      entries[workKey] = confirmedEntry;
+    });
+    return entries;
+  }
+
+  var PROJECTION_RETRY_DELAYS_MS = [250, 1000, 3000, 8000];
+  var projectionRetryAttempt = 0;
+
+  function scheduleProjectionRetry() {
+    if (projectionRetryAttempt >= PROJECTION_RETRY_DELAYS_MS.length) return;
+    var delay = PROJECTION_RETRY_DELAYS_MS[projectionRetryAttempt];
+    projectionRetryAttempt += 1;
+    scheduleRun(delay);
+  }
+
+  function run() {
+    renderPageOnlyAccess();
+    try {
+      if (KERNEL_SESSION_ACTIVE) {
+        ext.storage.local.get(["prefLibraryInlayEnabled"], function (preferences) {
+          if (ext.runtime.lastError) return;
+          ext.runtime.sendMessage(
+            {
+              type: ACCOUNT_PROJECTION_GET_MESSAGE,
+              workKeys: visibleWorkKeys(),
+            },
+            function (response) {
+              if (ext.runtime.lastError || !response || response.ok !== true) {
+                scheduleProjectionRetry();
+                return;
+              }
+              projectionRetryAttempt = 0;
+              var snapshot = response.snapshot || { state: "signed_out" };
+              showCapacityRecoveryNotice(
+                response.projection && response.projection.capacity,
+                false,
+              );
+              renderProjection({
+                prefLibraryInlayEnabled:
+                  preferences && preferences.prefLibraryInlayEnabled,
+                traceAuthState: snapshot,
+                authToken: snapshot.state === "connected" ? "kernel-session" : null,
+              }, response.projection);
+            },
+          );
+        });
+        return;
+      }
+      ext.storage.local.get(
+        [
+          "libraryOverlayCache",
+          "prefLibraryInlayEnabled",
+          "authToken",
+          "traceAuthState",
+          TRACE_ACCOUNT_ID_KEY,
+          TRACE_API_BASE_STORAGE_KEY,
+        ],
+        function (res) {
+          if (ext.runtime.lastError) return;
+          renderProjection(
+            res,
+            overlayCacheForRuntimeContext(res && res.libraryOverlayCache, res),
+          );
+        },
+      );
+    } catch {
+    }
+  }
+
+  runWhenTraceEarnedPermissionReady(function () {
+    var root = ext.runtime.getURL && ext.runtime.getURL("");
+    var desktopAccess = KERNEL_SESSION_ACTIVE && /^(?:moz|chrome)-extension:\/\//.test(root || "");
+    if (desktopAccess) {
+      ext.runtime.onMessage?.addListener(function (message) {
+        if (message && message.type === "TRACE_ARCHIVE_HOST_ACCESS_CHANGED") {
+          hostAccessRevision += 1;
+          acceptPersistentAccess(message.granted, message.popupOpen);
+        }
+      });
+      checkPersistentAccess();
+      window.addEventListener("pageshow", checkPersistentAccess);
+      window.addEventListener("focus", checkPersistentAccess);
+      window.addEventListener("resize", renderPageOnlyAccess);
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", run, { once: true });
+    } else {
+      run();
+    }
+    startDomObserver();
+
+    try {
+      window.addEventListener("pageshow", function () {
+        projectionRetryAttempt = 0;
+        scheduleRun(60);
+      });
+      window.addEventListener("focus", function () {
+        scheduleRun(80);
+      });
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) scheduleRun(80);
+      });
+    } catch {
+    }
+
+    try {
+      if (ext.storage && ext.storage.onChanged) {
+        ext.storage.onChanged.addListener(function (changes, area) {
+          if (area !== "local") return;
+          if (
+            !changes.libraryOverlayCache &&
+            !changes[ACCOUNT_PROJECTION_REVISION_KEY] &&
+            !changes.prefLibraryInlayEnabled &&
+            !changes.traceAuthState &&
+            !changes.authToken &&
+            !changes[TRACE_ACCOUNT_ID_KEY] &&
+            !changes[TRACE_API_BASE_STORAGE_KEY]
+          ) {
+            return;
+          }
+          scheduleRun(60);
+        });
+      }
+    } catch {
+    }
+  });
+})();

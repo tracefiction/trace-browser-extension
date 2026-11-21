@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security or privacy problem
+    url: https://github.com/tracefiction/trace-browser-extension/blob/main/SECURITY.md
+    about: Please email me as SECURITY.md describes, rather than opening a public issue.
+  - name: Help with your account, billing or signing in
+    url: https://tracefiction.com/support
+    about: I answer account and billing questions at tracefiction.com/support, not here.

@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="popup.css">
+    <script src="popup-config.js"></script>
+    <script src="archive-access-client.js"></script>
+    <script type="module" src="popup.js"></script>
+</head>
+<body>
+    <main class="popup">
+        <div id="popup-earned-result" class="popup-earned-internal" role="status" aria-live="polite" aria-atomic="true"></div>
+        <header class="popup-brand">
+            <span class="popup-brand-name">Trace</span>
+        </header>
+        <section id="popup-earned-permission" class="popup-earned" aria-labelledby="popup-earned-heading" hidden>
+            <div id="popup-earned-settings-header" class="popup-earned-settings-header" hidden>
+                <button id="popup-earned-settings-back" type="button"><svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 1.5 1.5 7l5 5.5"/></svg>Back</button>
+                <h1 id="popup-earned-settings-title">Settings</h1>
+            </div>
+            <div class="popup-earned-scroll">
+                <p id="popup-earned-kicker" class="popup-earned-story-summary" hidden><span id="popup-earned-kicker-icon" aria-hidden="true"></span><span id="popup-earned-kicker-text"></span></p>
+                <div id="popup-earned-heading-row" class="popup-earned-heading-row">
+                    <span id="popup-earned-heading-glyph" class="popup-earned-heading-glyph" aria-hidden="true" hidden></span>
+                    <h1 id="popup-earned-heading" class="popup-step-heading" tabindex="-1">Checking this story…</h1>
+                </div>
+                <div id="popup-earned-record" class="popup-earned-record" hidden>
+                    <p id="popup-earned-record-title" class="popup-earned-record-title" hidden></p>
+                    <p id="popup-earned-record-byline" class="popup-earned-record-byline"></p>
+                    <p class="popup-earned-record-state">
+                        <span id="popup-earned-record-dot" class="popup-earned-record-dot" aria-hidden="true"></span>
+                        <span id="popup-earned-record-label"></span>
+                    </p>
+                </div>
+                <div id="popup-earned-lead-row" class="popup-earned-lead-row">
+                    <p id="popup-earned-lead" class="popup-step-lead"></p>
+                </div>
+                <div id="popup-earned-extras" class="popup-earned-extras" hidden>
+                    <div class="popup-earned-status-row">
+                        <button id="popup-earned-status-control" class="popup-earned-status-control" type="button" aria-haspopup="menu" aria-expanded="false" hidden></button>
+                        <span id="popup-earned-progress" class="popup-earned-progress" hidden></span>
+                    </div>
+                    <div id="popup-earned-status-menu" class="popup-earned-status-menu" role="menu" aria-label="Reading status" hidden></div>
+                    <p id="popup-earned-status-error" class="popup-earned-status-error" hidden><span id="popup-earned-status-error-glyph" class="popup-earned-status-error-glyph" aria-hidden="true"></span><span id="popup-earned-status-error-text"></span></p>
+                    <button id="popup-earned-settings-row" class="popup-earned-settings-row" type="button" hidden>
+                        Settings
+                        <svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5"/></svg>
+                    </button>
+                </div>
+                <p id="popup-earned-plan" class="popup-plan" hidden></p>
+                <details id="popup-earned-help" class="popup-earned-help" hidden>
+                    <summary id="popup-earned-help-summary">Need another way?</summary>
+                    <p id="popup-earned-disclosure" class="popup-step-disclosure"></p>
+                </details>
+            </div>
+            <div id="popup-earned-pin" class="popup-earned-pin">
+                <p id="popup-earned-rule" class="popup-earned-rule" hidden></p>
+                <div class="popup-earned-actions">
+                    <button id="popup-earned-primary" class="popup-step-button" type="button" disabled>Allow AO3 and FanFiction.net</button>
+                    <button id="popup-earned-secondary" class="popup-earned-secondary" type="button" hidden>Close</button>
+                </div>
+            </div>
+            <div id="popup-earned-ledger" class="popup-step-ledger popup-earned-internal" aria-label="First-story progress" aria-hidden="true">
+                <div id="popup-earned-story" class="popup-step-check" data-state="checking">
+                    <span class="popup-step-check-label">Story page</span><span class="popup-step-check-value">Checking</span>
+                </div>
+                <div id="popup-earned-access" class="popup-step-check" data-state="waiting">
+                    <span class="popup-step-check-label">Website access</span><span class="popup-step-check-value">Needed</span>
+                </div>
+                <div id="popup-earned-save" class="popup-step-check" data-state="waiting">
+                    <span class="popup-step-check-label">Saved to Trace</span><span class="popup-step-check-value">Waiting</span>
+                </div>
+            </div>
+        </section>
+        <section id="popup-host-access" class="popup-host-access" aria-labelledby="popup-host-access-heading" hidden>
+            <p id="popup-host-access-heading" class="popup-status">Site access is off</p>
+            <p id="popup-host-access-lead" class="popup-lead"></p>
+            <button id="popup-host-access-allow" class="popup-cta" data-emphasis="primary" type="button"></button>
+            <p id="popup-host-access-result" class="popup-lead" role="status" aria-live="polite"></p>
+        </section>
+        <section class="popup-sheet" aria-labelledby="popup-status">
+            <p class="popup-eyebrow" hidden></p>
+            <div class="popup-status-row">
+                <span id="popup-status-glyph" class="popup-status-glyph" aria-hidden="true" hidden></span>
+                <p id="popup-status" class="popup-status">Checking Trace…</p>
+            </div>
+            <p id="popup-lead" class="popup-lead">
+                Checking extension status…
+            </p>
+            <p id="popup-plan" class="popup-plan" hidden></p>
+        </section>
+        <div class="popup-actions">
+            <button id="popup-import" class="popup-import" type="button">
+                Import from this page
+            </button>
+            <p id="popup-import-recovery-help" class="popup-import-recovery-help" hidden></p>
+            <button id="popup-import-open-tabs" class="popup-import" type="button" hidden aria-describedby="popup-open-tabs-help">Import open tabs</button>
+            <p id="popup-open-tabs-help" class="popup-import-recovery-help" role="status" hidden>Trace lists the stories in your open AO3 and FanFiction.net tabs so you can pick which ones to add in Trace. It won’t close any tabs.</p>
+            <a id="popup-import-open-native" class="popup-import" hidden>Open in Trace</a>
+            <div id="popup-archive-links" class="popup-archive-links" hidden>
+                <a
+                    id="popup-open-ao3"
+                    class="popup-archive-link"
+                    href="https://archiveofourown.org/works"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    Open AO3
+                </a>
+                <a
+                    id="popup-open-ffn"
+                    class="popup-archive-link"
+                    href="https://www.fanfiction.net/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    Open FFN
+                </a>
+            </div>
+            <button id="popup-cta" class="popup-cta" type="button" hidden>Continue</button>
+            <button id="popup-session-help" class="popup-cta" type="button" hidden>Connection help</button>
+        </div>
+        <details id="popup-preferences" class="popup-preferences" hidden>
+            <summary class="popup-preferences-summary">
+                <span>Site settings</span>
+                <span id="popup-preferences-count" class="popup-preferences-count">Preferences</span>
+            </summary>
+            <div class="popup-preferences-panel">
+                <section
+                    id="popup-local-settings"
+                    class="popup-local-settings"
+                    aria-label="Local site preferences"
+                >
+                    <label class="popup-switch-row" for="pref-ao3-saved-filters">
+                        <span class="popup-switch-copy">
+                            <strong>Saved filters on AO3</strong>
+                            <small>Show saved filters in AO3’s filter panel</small>
+                        </span>
+                        <input type="checkbox" id="pref-ao3-saved-filters" />
+                    </label>
+                </section>
+                <section
+                    id="popup-pro-settings"
+                    class="popup-pro-settings hidden"
+                    aria-label="Extension preferences"
+                >
+                    <label class="popup-switch-row" for="pref-auto-track">
+                        <span class="popup-switch-copy">
+                            <strong>Automatic progress</strong>
+                            <small>Updates your chapter as you read</small>
+                        </span>
+                        <input type="checkbox" id="pref-auto-track" />
+                    </label>
+                    <label class="popup-switch-row" for="pref-library-inlay">
+                        <span class="popup-switch-copy">
+                            <strong>Show Trace in AO3 and FFN lists</strong>
+                            <small>Your status, chapter, rating and notes beside each story, with Add and Hide buttons</small>
+                        </span>
+                        <input type="checkbox" id="pref-library-inlay" />
+                    </label>
+                    <label class="popup-switch-row" for="pref-metadata-improve">
+                        <span class="popup-switch-copy">
+                            <strong>Improve story details</strong>
+                            <small>Fill in chapter counts, word counts and summaries from AO3 and FFN</small>
+                        </span>
+                        <input type="checkbox" id="pref-metadata-improve" />
+                    </label>
+                    <label id="popup-keep-a-copy-row" class="popup-switch-row" for="pref-keep-a-copy" hidden>
+                        <span class="popup-switch-copy">
+                            <strong>Keep a Copy</strong>
+                            <small id="popup-keep-a-copy-detail">Keep AO3’s EPUB of your Library stories, in Downloads › Trace</small>
+                        </span>
+                        <input type="checkbox" id="pref-keep-a-copy" />
+                    </label>
+                </section>
+            </div>
+        </details>
+        <footer class="popup-footer">
+            <button
+                id="popup-session-secondary"
+                class="popup-session-secondary"
+                type="button"
+                hidden
+            >
+                Disconnect
+            </button>
+            <p class="popup-privacy">Trace reads supported story pages only for your library, progress, and the story details setting above.</p>
+        </footer>
+    </main>
+</body>
+</html>
