@@ -40,7 +40,10 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String, li
         _ = send("KEEP_COPY_AO3_UNLOCK", profile: two)
         require(send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: two)?["granted"] as? Bool == false, "and can't free one's lease")
         _ = send("KEEP_COPY_AO3_UNLOCK", profile: one)
-        require(send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: two)?["granted"] as? Bool == true, "until one gives it back")
+        let after = send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: two)
+        let gapEnds = (after?["until"] as? NSNumber)?.int64Value ?? 0
+        require(after?["granted"] as? Bool == false && gapEnds > TraceKeepACopyMailbox.ms(Date())
+                && gapEnds <= TraceKeepACopyMailbox.ms(Date()) + Int64(TraceKeepACopyMailbox.ao3GapSeconds * 1_000), "6 s gap after one")
         print("Keep a Copy handler tests passed")
     }
 }

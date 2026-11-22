@@ -1,4 +1,5 @@
-import { REQUEST_TIMEOUT_MS } from "./ao3-history-import.mjs";
+import { REQUEST_TIMEOUT_MS, RETRY_BASE_MS } from "./ao3-history-import.mjs";
+import { retryAfterMs } from "./ao3-history-page.mjs";
 import {
   KeepACopy,
   MAX_FILE_BYTES,
@@ -17,6 +18,12 @@ import { IndexedDbKeepStore } from "./keep-a-copy-store.mjs";
 import { keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, type TabAnswer } from "./keep-a-copy-tab.mjs";
 
 export const KEEP_COPY_PROTOCOL_VERSION = 2;
+
+export function slowedUntil(answer: Fetched, now: number): number | null {
+  if (answer.kind !== "response") return null;
+  const busy = [429, 445, 502, 503, 504].includes(answer.status) || (answer.status >= 520 && answer.status <= 526);
+  return busy ? now + Math.max(RETRY_BASE_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
+}
 export const KEEP_COPY_NATIVE = {
   queue: "KEEP_COPY_QUEUE_GET",
   begin: "KEEP_COPY_BEGIN",
@@ -187,10 +194,15 @@ export class NativeCopyHandoff {
         void this.#disable();
       }
       if (!isRecord(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
+      let answer: Fetched | null = null;
       try {
-        return await request();
+        answer = await request();
+        return answer;
       } finally {
-        void deps.native.send({ type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION }).catch(() => undefined);
+        const slowed = answer === null ? null : slowedUntil(answer, deps.clock.now());
+        void deps.native.send({
+          type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, ...(slowed === null ? {} : { slowedUntil: slowed }),
+        }).catch(() => undefined);
       }
     };
     this.engine = new KeepACopy({

@@ -15,6 +15,9 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     static let completedLifetime: TimeInterval = 7 * 24 * 60 * 60
     static let maxLeaseSeconds: TimeInterval = 330
     static let ao3StopReasons: Set<String> = ["challenge", "forbidden", "slow_down", "wrong_host", "format_off"]
+    static let ao3GapSeconds: TimeInterval = 6
+    static let slowedMaxSeconds: TimeInterval = 15 * 60
+    static let maxStopSeconds: TimeInterval = 24 * 60 * 60
 
     struct Work: Codable, Equatable, Sendable {
         let workId: String
@@ -137,15 +140,16 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     }
 
     func sharedStop(now: Date) -> Stop? {
-        guard let stop = read(Stop.self, stopFile), stop.until > Self.ms(now) else { return nil }
+        guard let stop = read(Stop.self, stopFile), stop.until > Self.ms(now),
+              stop.until <= Self.ms(now) + Int64(Self.maxStopSeconds * 1_000) else { return nil }
         return stop
     }
 
-    func shareStop(_ stop: Stop) { exclusively { shareStopUnlocked(stop) } }
+    func shareStop(_ stop: Stop, now: Date = Date()) { exclusively { shareStopUnlocked(stop, now: now) } }
 
-    private func shareStopUnlocked(_ stop: Stop) {
+    private func shareStopUnlocked(_ stop: Stop, now: Date) {
         guard Self.ao3StopReasons.contains(stop.reason) else { return }
-        if let current = read(Stop.self, stopFile), current.until >= stop.until { return }
+        if let current = sharedStop(now: now), current.until >= stop.until { return }
         try? write(stop, stopFile)
     }
 
@@ -157,6 +161,7 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
 
     private func takeAO3Unlocked(holder: String, seconds: TimeInterval, now: Date) -> Int64? {
         guard read(Queue.self, queueFile)?.enabled == true else { return Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000) }
+        if let stop = sharedStop(now: now), Self.ao3StopReasons.contains(stop.reason) { return stop.until }
         if let lease = read(Lease.self, leaseFile), lease.holder != holder, lease.until > Self.ms(now),
            lease.until <= Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000) { return lease.until }
         let until = Self.ms(now) + Int64(min(Self.maxLeaseSeconds, max(1, seconds)) * 1_000)
@@ -164,10 +169,17 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
         return nil
     }
 
-    func releaseAO3(holder: String) { exclusively { releaseAO3Unlocked(holder: holder) } }
+    func releaseAO3(holder: String, now: Date = Date(), slowedUntil: Int64? = nil) {
+        exclusively { releaseAO3Unlocked(holder: holder, now: now, slowedUntil: slowedUntil) }
+    }
 
-    private func releaseAO3Unlocked(holder: String) {
-        if read(Lease.self, leaseFile)?.holder == holder { try? FileManager.default.removeItem(at: leaseFile) }
+    private func releaseAO3Unlocked(holder: String, now: Date, slowedUntil: Int64?) {
+        if read(Lease.self, leaseFile)?.holder == holder {
+            try? write(Lease(holder: holder, until: Self.ms(now) + Int64(Self.ao3GapSeconds * 1_000)), leaseFile)
+        }
+        if let slowedUntil, slowedUntil > Self.ms(now), read(Queue.self, queueFile)?.enabled == true {
+            shareStopUnlocked(.init(until: min(slowedUntil, Self.ms(now) + Int64(Self.slowedMaxSeconds * 1_000)), reason: "slow_down"), now: now)
+        }
     }
 
     static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
@@ -217,7 +229,7 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
             guard keys(["waiting", "stopped"]) else { return refuse("invalid_request") }
             if enabled, let stopped = message["stopped"] as? [String: Any], let until = (stopped["until"] as? NSNumber)?.int64Value,
                until > Self.ms(now), let code = stopped["code"] as? String, code.count <= 40 {
-                shareStopUnlocked(.init(until: min(until, Self.ms(now) + 24 * 60 * 60 * 1_000), reason: code))
+                shareStopUnlocked(.init(until: min(until, Self.ms(now) + 24 * 60 * 60 * 1_000), reason: code), now: now)
             }
             return queueAnswer(now: now)
         case "KEEP_COPY_AO3_LOCK":
@@ -228,8 +240,10 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
             }
             return ["ok": true, "granted": true]
         case "KEEP_COPY_AO3_UNLOCK":
-            guard keys([]) else { return refuse("invalid_request") }
-            releaseAO3Unlocked(holder: holder)
+            guard keys(["slowedUntil"]) else { return refuse("invalid_request") }
+            let slowed = message["slowedUntil"].flatMap { ($0 as? NSNumber)?.int64Value }
+            if message["slowedUntil"] != nil, slowed == nil { return refuse("invalid_request") }
+            releaseAO3Unlocked(holder: holder, now: now, slowedUntil: slowed)
             return ["ok": true]
         case "KEEP_COPY_BEGIN":
             guard keys(["transferId", "workId", "updatedAt", "format", "byteLength", "sha256", "fileName", "partBytes", "partCount"]),

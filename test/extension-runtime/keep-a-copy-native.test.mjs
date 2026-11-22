@@ -15,6 +15,7 @@ import {
   partCount,
   readQueueAnswer,
   readerTab,
+  slowedUntil,
   tabRunner,
 } from "../../.trace-build/extension-runtime/keep-a-copy-native.mjs";
 import { ao3HtmlDownloadOf, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab } from "../../.trace-build/extension-runtime/keep-a-copy-tab.mjs";
@@ -84,7 +85,7 @@ function ao3(routes) {
 
 function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin = false, stoppedUntil = null, locked = true, offered = undefined } = {}) {
   const app = { messages: [], transfers: new Map(), completed: new Set(), saved: [], skipped: [], aborted: [], works, enabled, stoppedUntil, locked, offered,
-    leases: [], leaseHeld: false, appHoldsAO3: false, disabledBegin: false };
+    leases: [], unlocks: [], leaseHeld: false, appHoldsAO3: false, disabledBegin: false };
   app.send = async (message) => {
     if (message.type === KEEP_COPY_NATIVE.lock) {
       app.leases.push(message);
@@ -94,7 +95,7 @@ function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin =
       app.leaseHeld = true;
       return { ok: true, granted: true };
     }
-    if (message.type === KEEP_COPY_NATIVE.unlock) { app.leaseHeld = false; return { ok: true }; }
+    if (message.type === KEEP_COPY_NATIVE.unlock) { app.unlocks.push(message); app.leaseHeld = false; return { ok: true }; }
     app.messages.push(message);
     assert.equal(message.protocolVersion, 2);
     assert.ok(JSON.stringify(message).length < INBOX_MAX, `${message.type} is over the inbox's 512 KiB`);
@@ -593,6 +594,30 @@ test("only stops from AO3's own answers are shared with the app", async () => {
   assert.equal(refused.code, "forbidden");
   await box.handoff.askQueue(true);
   assert.deepEqual(app.messages.filter((m) => m.type === KEEP_COPY_NATIVE.queue).at(-1).stopped, { code: "forbidden", until: refused.until });
+});
+
+test("unlock passes AO3's slow_down to the app", async () => {
+  const response = (status, retryAfter = null) => ({ kind: "response", status, url: workURL("1"), contentType: "text/html", retryAfter, cfMitigated: null });
+  assert.equal(slowedUntil(response(429, "200"), NOW), NOW + 200_000, "Retry-After");
+  assert.equal(slowedUntil(response(503), NOW), NOW + 60_000, "60 s minimum");
+  assert.equal(slowedUntil(response(445), NOW), NOW + 60_000, "445");
+  assert.equal(slowedUntil(response(200), NOW), null);
+  assert.equal(slowedUntil(response(403), NOW), null, "403 is a stop");
+  assert.equal(slowedUntil({ kind: "failed", code: "network" }, NOW), null, "no answer");
+  const site = ao3({ [fileURL("99800051")]: epub(1_000) });
+  const app = fakeApp({ works: [{ workId: "99800051", reason: "refused", pace: "reader" }] });
+  const box = harness({ app, site });
+  const fetchImpl = site.fetchImpl;
+  site.fetchImpl = async (url, init) => (String(url) === workURL("99800051")
+    ? new Response("slow down", { status: 429, headers: { "content-type": "text/html", "retry-after": "120" } })
+    : fetchImpl(url, init));
+  await box.handoff.askQueue(true);
+  await box.handoff.engine.tick();
+  assert.equal(app.unlocks.at(-1).slowedUntil, box.now + 120_000, "sent on unlock");
+  site.fetchImpl = fetchImpl;
+  box.now += 120_000;
+  await box.handoff.engine.tick();
+  assert.equal(app.unlocks.at(-1).slowedUntil, undefined, "not after a normal answer");
 });
 
 test("the AO3 tab is the current one or the last used", () => {

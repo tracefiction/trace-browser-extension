@@ -15554,6 +15554,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
 
   // src/extension-runtime/keep-a-copy-native.mts
   var KEEP_COPY_PROTOCOL_VERSION = 2;
+  function slowedUntil(answer, now) {
+    if (answer.kind !== "response") return null;
+    const busy = [429, 445, 502, 503, 504].includes(answer.status) || answer.status >= 520 && answer.status <= 526;
+    return busy ? now + Math.max(RETRY_BASE_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
+  }
   var KEEP_COPY_NATIVE = {
     queue: "KEEP_COPY_QUEUE_GET",
     begin: "KEEP_COPY_BEGIN",
@@ -15651,10 +15656,17 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           void this.#disable();
         }
         if (!isRecord28(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
+        let answer = null;
         try {
-          return await request2();
+          answer = await request2();
+          return answer;
         } finally {
-          void deps.native.send({ type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION }).catch(() => void 0);
+          const slowed = answer === null ? null : slowedUntil(answer, deps.clock.now());
+          void deps.native.send({
+            type: KEEP_COPY_NATIVE.unlock,
+            protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
+            ...slowed === null ? {} : { slowedUntil: slowed }
+          }).catch(() => void 0);
         }
       };
       this.engine = new KeepACopy({
