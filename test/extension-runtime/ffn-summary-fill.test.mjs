@@ -255,6 +255,7 @@ test("check page is detected by its markup", () => {
       `<html><head><title>Archive of Our Own</title></head><body><p>${title}: /cdn-cgi/challenge-platform/ is written here as words.</p></body></html>`,
     ]) assert.equal(isChallengePage(page), false, page);
   }
+  assert.equal(isChallengePage('<html><head><title>Archive of Our Own</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body></body></html>'), false);
   for (const markup of [
     '<a href="https://example.org/cdn-cgi/challenge-platform/x">a link</a>',
     '<a href="/cdn-cgi/challenge-platform/x">a link</a>',

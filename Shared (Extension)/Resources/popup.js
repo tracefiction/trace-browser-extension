@@ -642,7 +642,7 @@ function keepACopyLine(view) {
   const withCopy = Math.min(kept, Math.max(0, Number(view.withCopy) || 0));
   const count = `${withCopy.toLocaleString("en-US")} of ${kept.toLocaleString("en-US")}`;
   if (view.stopped?.code === "save_failed") return "Paused: several files could not be saved. Trace tries again later.";
-  if (view.stopped?.code === "unreadable") return "AO3 couldn’t make the file";
+  if (view.stopped?.code === "unreadable") return `Paused: several stories in a row couldn’t be copied. Trace tries again at ${keepACopyTime(view.stopped.until)}.`;
   if (view.stopped?.code === "format_off") return "AO3 isn’t offering EPUB downloads right now";
   if (view.stopped?.unavailable) return `Waiting for AO3 · ${count}`;
   if (view.stopped) return `Paused by AO3 until ${keepACopyTime(view.stopped.until)}`;

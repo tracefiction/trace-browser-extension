@@ -5,6 +5,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 ## Unreleased
 
 - Clearer wording in the toolbar tooltip and two page notices.
+- A page carrying Cloudflare's bot-detection script is no longer mistaken for AO3's or FanFiction.net's check page.
 
 ## 1.0.8
 

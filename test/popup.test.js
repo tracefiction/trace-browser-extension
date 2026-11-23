@@ -1730,7 +1730,7 @@ test("Keep a Copy line shows the count or AO3 status", async () => {
     [{ kept: 0, withCopy: 0, lastCopyAt: null, stopped: null }, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace"],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "slow_down", until } }, "Paused by AO3 until 14:05"],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "slow_down", until, unavailable: true } }, "Waiting for AO3 · 312 of 340"],
-    [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "unreadable", until } }, "AO3 couldn’t make the file"],
+    [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "unreadable", until } }, "Paused: several stories in a row couldn’t be copied. Trace tries again at 14:05."],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "format_off", until, fromAO3: true } }, "AO3 isn’t offering EPUB downloads right now"],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: null, htmlInstead: true }, "Saving HTML copies while AO3 isn’t offering EPUB · 312 of 340"],
   ]) {

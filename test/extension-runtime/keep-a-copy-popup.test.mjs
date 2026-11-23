@@ -245,7 +245,7 @@ test("signed out and unreadable stories don't blame AO3", async () => {
   assert.equal(box.text("noticeText"), "Sign in to AO3 to carry on backing up your lists.");
   box.done();
   box = await open({ ...VIEW, stopped: { code: "unreadable", until: at(14, 5) } });
-  assert.equal(box.text("noticeText"), "AO3 couldn't make the file");
+  assert.equal(box.text("noticeText"), "Several stories in a row couldn't be copied. It tries again at 14:05.");
   box.done();
 });
 

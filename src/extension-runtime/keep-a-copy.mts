@@ -15,9 +15,12 @@ export const REQUEST_GAP_MS = 30_000;
 export const WINDOW_MAX_READS = 30;
 export const WINDOW_MS = 6 * 60 * 60_000;
 export const STOP_MS = 60 * 60_000;
+export const PAUSE_MS = 15 * 60_000;
 export const STOP_MAX_MS = 24 * 60 * 60_000;
 export const FORMAT_OFF_MS = 21_600_000;
-export const MISSES_MAX = 3;
+export const MISSES_MAX = 10;
+const MISSES_AFTER_STOP = 3;
+const SAVE_FAILS_MAX = 3;
 export const KEEP_A_COPY_MESSAGE = {
   page: "KEEP_A_COPY_PAGE",
   view: "KEEP_A_COPY_VIEW",
@@ -337,7 +340,7 @@ export const RETRYABLE_SKIPS: readonly SkipCode[] = ["not_a_file", "too_large", 
 export type Verdict =
   | { readonly kind: "ok" }
   | { readonly kind: "skip"; readonly code: SkipCode }
-  | { readonly kind: "retry"; readonly waitMs: number | null; readonly network?: true; readonly own?: true; readonly busy?: true; readonly lost?: true }
+  | { readonly kind: "retry"; readonly waitMs: number | null; readonly network?: true; readonly own?: true; readonly busy?: true; readonly lost?: true; readonly server?: true }
   | { readonly kind: "stop"; readonly code: StopCode; readonly waitMs: number | null };
 
 const bytesText = (bytes: Uint8Array, from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
@@ -373,7 +376,8 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
   const text = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8_192)) : "");
   const html = expect === "page" || expect === "session" || /text\/html/i.test(answer.contentType ?? "");
   if (answer.cfMitigated?.toLowerCase() === "challenge" || (html && isChallengePage(text))) return { kind: "stop", code: "challenge", waitMs };
-  if ([429, 445, 502, 503, 504].includes(answer.status) || (answer.status >= 520 && answer.status <= 526)) return { kind: "retry", waitMs };
+  if (answer.status === 429 || answer.status === 445) return { kind: "retry", waitMs };
+  if ([502, 503, 504].includes(answer.status) || (answer.status >= 520 && answer.status <= 526)) return { kind: "retry", waitMs, server: true };
   if (answer.status === 403 || answer.status === 418) {
     return expect === "session" && LOGIN_MARKERS.test(text) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
   }
@@ -562,6 +566,7 @@ export interface KeepState {
     misses: number;
     failedSaves?: number;
     failures?: number;
+    stopsInARow?: number;
     slowedUntil?: number;
     formatOff?: CopyFormat;
     htmlFor?: CopyFormat;
@@ -1166,10 +1171,10 @@ export class KeepACopy {
       this.#drop(state, item.workId);
       state.queue.push(item);
     }
-    const failed = (verdict.kind === "retry" && !verdict.busy && !verdict.lost) || (verdict.kind === "stop" && !NOT_AO3_FAILING.includes(verdict.code) && verdict.code !== "format_off");
-    const timeFromAO3 = failed && verdict.waitMs !== null && !(verdict.kind === "retry" && verdict.own);
-    if (failed) pacer.failures = timeFromAO3 ? 0 : (pacer.failures ?? 0) + 1;
-    else if (verdict.kind !== "retry" && !(verdict.kind === "stop" && verdict.code === "save_failed")) pacer.failures = 0;
+    const failed = verdict.kind === "retry" && !verdict.busy && !verdict.lost && (verdict.network === true || verdict.server === true);
+    const timeFromAO3 = verdict.kind === "retry" && !verdict.busy && !verdict.lost && !verdict.own && verdict.waitMs !== null;
+    if (failed && !timeFromAO3) pacer.failures = (pacer.failures ?? 0) + 1;
+    else if (timeFromAO3 || (verdict.kind !== "retry" && !(verdict.kind === "stop" && verdict.code === "save_failed"))) pacer.failures = 0;
     if (verdict.kind === "retry" && (verdict.busy || verdict.lost)) {
       pacer.dueAt = after + (verdict.waitMs ?? NETWORK_RETRY_MS);
     } else if (verdict.kind === "retry") {
@@ -1183,6 +1188,10 @@ export class KeepACopy {
     } else {
       pacer.retries = 0;
       if (verdict.kind === "stop") this.#stop(state, verdict.code, verdict.waitMs, after, true);
+    }
+    if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) {
+      pacer.misses = 0;
+      delete pacer.stopsInARow;
     }
     const stopped = state.pacer.stopped as KeepState["pacer"]["stopped"];
     return Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
@@ -1200,7 +1209,9 @@ export class KeepACopy {
     state.pacer.misses = 0;
     state.pacer.failedSaves = 0;
     const unavailable = waitMs === null && !NOT_AO3_FAILING.includes(code) && code !== "format_off" && (state.pacer.failures ?? 0) >= MAX_CONSECUTIVE_RETRIES;
-    const wait = code === "signed_out" ? STOP_MAX_MS : code === "format_off" ? FORMAT_OFF_MS : Math.min(STOP_MAX_MS, Math.max(STOP_MS, waitMs ?? 0));
+    const paused = (code === "slow_down" || code === "wrong_host" || code === "unreadable") && !state.pacer.stopsInARow;
+    const wait = code === "signed_out" ? STOP_MAX_MS : code === "format_off" ? FORMAT_OFF_MS : Math.min(STOP_MAX_MS, Math.max(paused ? PAUSE_MS : STOP_MS, waitMs ?? 0));
+    if (code !== "format_off" && code !== "save_failed" && code !== "signed_out") state.pacer.stopsInARow = (state.pacer.stopsInARow ?? 0) + 1;
     if (code === "format_off") {
       state.pacer.formatOff = state.settings.format;
       delete state.pacer.htmlFor;
@@ -1247,12 +1258,12 @@ export class KeepACopy {
     if (item) item.lastFailure = "save";
     state.pacer.dueAt = Math.max(state.pacer.dueAt, now + backoff(item?.attempts ?? 1));
     state.pacer.failedSaves = (state.pacer.failedSaves ?? 0) + 1;
-    return state.pacer.failedSaves >= MISSES_MAX ? { kind: "stop", code: "save_failed", waitMs: null } : null;
+    return state.pacer.failedSaves >= SAVE_FAILS_MAX ? { kind: "stop", code: "save_failed", waitMs: null } : null;
   }
 
   #miss(state: KeepState): Verdict | null {
     state.pacer.misses += 1;
-    return state.pacer.misses >= MISSES_MAX ? { kind: "stop", code: "unreadable", waitMs: null } : null;
+    return state.pacer.misses >= (state.pacer.stopsInARow ? MISSES_AFTER_STOP : MISSES_MAX) ? { kind: "stop", code: "unreadable", waitMs: null } : null;
   }
 
   async #workStep(state: KeepState, item: QueueItem): Promise<Verdict> {

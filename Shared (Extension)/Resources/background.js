@@ -7101,7 +7101,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     if (headers?.get("cf-mitigated")?.toLowerCase() === "challenge") return true;
     const head = html.slice(0, 8192);
     const title = /<title\b[^<>]*>([^<]{0,200})<\/title>/i.exec(head)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
-    return /^(?:just a moment|attention required|please wait)(?:\.{3}|!)?(?: \| cloudflare)?$/i.test(title) || /<[a-z][^<>]*\s(?:src|action)\s*=\s*["']\/cdn-cgi\/challenge-platform\//i.test(head) || /<[a-z][^<>]*\sid\s*=\s*["'](?:challenge-form["']|cf-chl-)/i.test(head) || /<script\b[^<>]*>[^<]*\b_?cf_chl_/i.test(head);
+    return /^(?:just a moment|attention required|please wait)(?:\.{3}|!)?(?: \| cloudflare)?$/i.test(title) || /<[a-z][^<>]*\s(?:src|action)\s*=\s*["']\/cdn-cgi\/challenge-platform\/(?!scripts\/jsd\/)/i.test(head) || /<[a-z][^<>]*\sid\s*=\s*["'](?:challenge-form["']|cf-chl-)/i.test(head) || /<script\b[^<>]*>[^<]*\b_?cf_chl_/i.test(head);
   }
   var NO_NOTE = Object.freeze({ status: null, host: null, path: null, cf: null });
   function ffnPathType(pathname) {
@@ -13841,9 +13841,12 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var WINDOW_MAX_READS = 30;
   var WINDOW_MS = 6 * 60 * 6e4;
   var STOP_MS2 = 60 * 6e4;
+  var PAUSE_MS = 15 * 6e4;
   var STOP_MAX_MS = 24 * 60 * 6e4;
   var FORMAT_OFF_MS = 216e5;
-  var MISSES_MAX = 3;
+  var MISSES_MAX = 10;
+  var MISSES_AFTER_STOP = 3;
+  var SAVE_FAILS_MAX = 3;
   var KEEP_A_COPY_MESSAGE = {
     page: "KEEP_A_COPY_PAGE",
     view: "KEEP_A_COPY_VIEW",
@@ -14088,7 +14091,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const text2 = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8192)) : "");
     const html = expect === "page" || expect === "session" || /text\/html/i.test(answer.contentType ?? "");
     if (answer.cfMitigated?.toLowerCase() === "challenge" || html && isChallengePage(text2)) return { kind: "stop", code: "challenge", waitMs };
-    if ([429, 445, 502, 503, 504].includes(answer.status) || answer.status >= 520 && answer.status <= 526) return { kind: "retry", waitMs };
+    if (answer.status === 429 || answer.status === 445) return { kind: "retry", waitMs };
+    if ([502, 503, 504].includes(answer.status) || answer.status >= 520 && answer.status <= 526) return { kind: "retry", waitMs, server: true };
     if (answer.status === 403 || answer.status === 418) {
       return expect === "session" && LOGIN_MARKERS.test(text2) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
     }
@@ -14655,10 +14659,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         this.#drop(state, item.workId);
         state.queue.push(item);
       }
-      const failed2 = verdict.kind === "retry" && !verdict.busy && !verdict.lost || verdict.kind === "stop" && !NOT_AO3_FAILING.includes(verdict.code) && verdict.code !== "format_off";
-      const timeFromAO3 = failed2 && verdict.waitMs !== null && !(verdict.kind === "retry" && verdict.own);
-      if (failed2) pacer.failures = timeFromAO3 ? 0 : (pacer.failures ?? 0) + 1;
-      else if (verdict.kind !== "retry" && !(verdict.kind === "stop" && verdict.code === "save_failed")) pacer.failures = 0;
+      const failed2 = verdict.kind === "retry" && !verdict.busy && !verdict.lost && (verdict.network === true || verdict.server === true);
+      const timeFromAO3 = verdict.kind === "retry" && !verdict.busy && !verdict.lost && !verdict.own && verdict.waitMs !== null;
+      if (failed2 && !timeFromAO3) pacer.failures = (pacer.failures ?? 0) + 1;
+      else if (timeFromAO3 || verdict.kind !== "retry" && !(verdict.kind === "stop" && verdict.code === "save_failed")) pacer.failures = 0;
       if (verdict.kind === "retry" && (verdict.busy || verdict.lost)) {
         pacer.dueAt = after + (verdict.waitMs ?? NETWORK_RETRY_MS);
       } else if (verdict.kind === "retry") {
@@ -14672,6 +14676,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       } else {
         pacer.retries = 0;
         if (verdict.kind === "stop") this.#stop(state, verdict.code, verdict.waitMs, after, true);
+      }
+      if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) {
+        pacer.misses = 0;
+        delete pacer.stopsInARow;
       }
       const stopped = state.pacer.stopped;
       return Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
@@ -14687,7 +14695,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       state.pacer.misses = 0;
       state.pacer.failedSaves = 0;
       const unavailable = waitMs === null && !NOT_AO3_FAILING.includes(code) && code !== "format_off" && (state.pacer.failures ?? 0) >= MAX_CONSECUTIVE_RETRIES;
-      const wait = code === "signed_out" ? STOP_MAX_MS : code === "format_off" ? FORMAT_OFF_MS : Math.min(STOP_MAX_MS, Math.max(STOP_MS2, waitMs ?? 0));
+      const paused = (code === "slow_down" || code === "wrong_host" || code === "unreadable") && !state.pacer.stopsInARow;
+      const wait = code === "signed_out" ? STOP_MAX_MS : code === "format_off" ? FORMAT_OFF_MS : Math.min(STOP_MAX_MS, Math.max(paused ? PAUSE_MS : STOP_MS2, waitMs ?? 0));
+      if (code !== "format_off" && code !== "save_failed" && code !== "signed_out") state.pacer.stopsInARow = (state.pacer.stopsInARow ?? 0) + 1;
       if (code === "format_off") {
         state.pacer.formatOff = state.settings.format;
         delete state.pacer.htmlFor;
@@ -14728,11 +14738,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (item) item.lastFailure = "save";
       state.pacer.dueAt = Math.max(state.pacer.dueAt, now + backoff(item?.attempts ?? 1));
       state.pacer.failedSaves = (state.pacer.failedSaves ?? 0) + 1;
-      return state.pacer.failedSaves >= MISSES_MAX ? { kind: "stop", code: "save_failed", waitMs: null } : null;
+      return state.pacer.failedSaves >= SAVE_FAILS_MAX ? { kind: "stop", code: "save_failed", waitMs: null } : null;
     }
     #miss(state) {
       state.pacer.misses += 1;
-      return state.pacer.misses >= MISSES_MAX ? { kind: "stop", code: "unreadable", waitMs: null } : null;
+      return state.pacer.misses >= (state.pacer.stopsInARow ? MISSES_AFTER_STOP : MISSES_MAX) ? { kind: "stop", code: "unreadable", waitMs: null } : null;
     }
     async #workStep(state, item) {
       const work = this.#keep(state, item.workId);
