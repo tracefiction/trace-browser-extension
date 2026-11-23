@@ -15,7 +15,6 @@ import {
   partCount,
   readQueueAnswer,
   readerTab,
-  slowedUntil,
   tabRunner,
 } from "../../.trace-build/extension-runtime/keep-a-copy-native.mjs";
 import { ao3HtmlDownloadOf, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab } from "../../.trace-build/extension-runtime/keep-a-copy-tab.mjs";
@@ -93,7 +92,7 @@ function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin =
       if (app.oldHandler) return { type: "error", status: "error", error: "unknown_message_type", receivedType: message.type };
       if (app.appHoldsAO3 || app.leaseHeld) return { ok: true, granted: false, until: 0 };
       app.leaseHeld = true;
-      return { ok: true, granted: true };
+      return { ok: true, granted: true, lease: NOW + app.leases.length };
     }
     if (message.type === KEEP_COPY_NATIVE.unlock) { app.unlocks.push(message); app.leaseHeld = false; return { ok: true }; }
     app.messages.push(message);
@@ -590,28 +589,49 @@ test("only stops from AO3's own answers are shared with the app", async () => {
   assert.deepEqual(app.messages.filter((m) => m.type === KEEP_COPY_NATIVE.queue).at(-1).stopped, { code: "forbidden", until: refused.until });
 });
 
-test("unlock passes AO3's slow_down to the app", async () => {
-  const response = (status, retryAfter = null) => ({ kind: "response", status, url: workURL("1"), contentType: "text/html", retryAfter, cfMitigated: null });
-  assert.equal(slowedUntil(response(429, "200"), NOW), NOW + 200_000, "Retry-After");
-  assert.equal(slowedUntil(response(503), NOW), NOW + 20_000, "20 s minimum");
-  assert.equal(slowedUntil(response(445), NOW), NOW + 20_000, "445");
-  assert.equal(slowedUntil(response(200), NOW), null);
-  assert.equal(slowedUntil(response(403), NOW), null, "403 is a stop");
-  assert.equal(slowedUntil({ kind: "failed", code: "network" }, NOW), null, "no answer");
-  const site = ao3({ [fileURL("99800051")]: epub(1_000) });
+test("unlock hands back its own lease and passes on the wait Safari set", async () => {
+  const site = ao3({ [workURL("99800051")]: workPage("99800051"), [fileURL("99800051")]: epub(1_000) });
   const app = fakeApp({ works: [{ workId: "99800051", reason: "refused", pace: "reader" }] });
   const box = harness({ app, site });
   const fetchImpl = site.fetchImpl;
-  site.fetchImpl = async (url, init) => (String(url) === workURL("99800051")
-    ? new Response("slow down", { status: 429, headers: { "content-type": "text/html", "retry-after": "120" } })
+  const answers = [[429, {}], [429, {}], [429, { "retry-after": "3600" }]];
+  site.fetchImpl = async (url, init) => (String(url) === workURL("99800051") && answers.length > 0
+    ? (() => { const [status, headers] = answers.shift(); return new Response("slow down", { status, headers: { "content-type": "text/html", ...headers } }); })()
     : fetchImpl(url, init));
   await box.handoff.askQueue(true);
-  await box.handoff.engine.tick();
-  assert.equal(app.unlocks.at(-1).slowedUntil, box.now + 120_000, "sent on unlock");
-  site.fetchImpl = fetchImpl;
-  box.now += 120_000;
-  await box.handoff.engine.tick();
+  const shared = [];
+  for (let i = 0; i < 3; i += 1) {
+    const wait = await box.handoff.engine.tick();
+    shared.push(app.unlocks.at(-1).slowedUntil - box.now);
+    box.now += wait;
+  }
+  assert.deepEqual(shared, [20_000, 60_000, 3_600_000]);
+  assert.deepEqual(app.unlocks.map((unlock) => unlock.lease), app.leases.map((_, i) => NOW + i + 1));
+  await box.drain();
   assert.equal(app.unlocks.at(-1).slowedUntil, undefined, "not after a normal answer");
+  assert.equal(app.unlocks.at(-1).stoppedUntil, undefined);
+  assert.equal(app.leaseHeld, false);
+});
+
+test("a refusal is passed to the app as Safari's stop, with its reason", async () => {
+  const refusals = [
+    ["a 403", new Response("<h2>Error 403</h2>", { status: 403, headers: { "content-type": "text/html" } }), "forbidden"],
+    ["a 418", new Response("<h2>I'm a teapot</h2>", { status: 418, headers: { "content-type": "text/html" } }), "forbidden"],
+    ["a check page", new Response("<html><head><title>Just a moment...</title></head></html>", { status: 200, headers: { "content-type": "text/html" } }), "challenge"],
+    ["cf-mitigated", new Response("busy", { status: 503, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } }), "challenge"],
+  ];
+  for (const [what, response, reason] of refusals) {
+    const site = ao3({});
+    site.fetchImpl = async () => response;
+    const app = fakeApp({ works: [{ workId: "99800052", reason: "refused", pace: "reader" }] });
+    const box = harness({ app, site });
+    await box.handoff.askQueue(true);
+    await box.handoff.engine.tick();
+    const stopped = (await box.handoff.engine.view()).stopped;
+    assert.equal(stopped.code, reason, what);
+    assert.deepEqual(app.unlocks.map(({ stoppedUntil, stopReason, slowedUntil }) => ({ stoppedUntil, stopReason, slowedUntil })),
+      [{ stoppedUntil: box.now + 15 * 60_000, stopReason: reason, slowedUntil: undefined }], what);
+  }
 });
 
 test("the AO3 tab is the current one or the last used", () => {

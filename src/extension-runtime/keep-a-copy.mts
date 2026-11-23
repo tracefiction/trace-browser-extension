@@ -348,7 +348,7 @@ export const RETRYABLE_SKIPS: readonly SkipCode[] = ["not_a_file", "too_large", 
 export type Verdict =
   | { readonly kind: "ok" }
   | { readonly kind: "skip"; readonly code: SkipCode }
-  | { readonly kind: "retry"; readonly waitMs: number | null; readonly network?: true; readonly own?: true; readonly busy?: true; readonly lost?: true; readonly server?: true }
+  | { readonly kind: "retry"; readonly waitMs: number | null; readonly network?: true; readonly offline?: true; readonly own?: true; readonly busy?: true; readonly lost?: true; readonly server?: true }
   | { readonly kind: "stop"; readonly code: StopCode; readonly waitMs: number | null };
 
 const bytesText = (bytes: Uint8Array, from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
@@ -378,7 +378,7 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
     if (answer.code === "too_large") return { kind: "skip", code: "too_large" };
     if (answer.code === "busy") return { kind: "retry", waitMs: NETWORK_RETRY_MS, busy: true, own: true };
     if (answer.code === "lost") return { kind: "retry", waitMs: NETWORK_RETRY_MS, lost: true, own: true };
-    return { kind: "retry", waitMs: NETWORK_RETRY_MS, network: true, own: true };
+    return { kind: "retry", waitMs: NETWORK_RETRY_MS, network: true, own: true, ...(answer.code === "network" ? { offline: true as const } : {}) };
   }
   const waitMs = retryAfterMs(answer.retryAfter, now);
   const text = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8_192)) : "");
@@ -644,7 +644,13 @@ export interface KeepPorts {
   remove(downloadId: number, filename: string, url?: string): Promise<void>;
   quiet?(on: boolean): void;
   skipped?(workId: string, code: SkipCode): void;
+  answered?(wait: AO3Wait | null): void;
   readonly ownerLists?: boolean;
+}
+
+export interface AO3Wait {
+  readonly code: StopCode;
+  readonly until: number;
 }
 
 export interface WantedWork {
@@ -704,6 +710,7 @@ export class KeepACopy {
   #scope: Scope;
   #dirty = new Set<string>();
   #settingsChanged = false;
+  #told: AO3Wait | null = null;
 
   constructor(private readonly ports: KeepPorts, private readonly defaults: Settings = DEFAULT_SETTINGS, scope: Scope = "") {
     this.#scope = scope;
@@ -1043,9 +1050,13 @@ export class KeepACopy {
 
   tick(): Promise<number | null> {
     return this.#serial(async (state) => {
+      this.#told = null;
       try {
         return await this.#step(state);
       } finally {
+        const told = this.#told;
+        this.#told = null;
+        this.ports.answered?.(told);
         this.#setQuiet(this.#batchRunning(state));
       }
     });
@@ -1219,6 +1230,9 @@ export class KeepACopy {
       if (verdict.kind === "stop") this.#stop(state, verdict.code, verdict.waitMs, after, true);
     }
     if (item && fileWait) item.linkAt = Math.max(item.linkAt ?? 0, pacer.dueAt);
+    const told = state.pacer.stopped as KeepState["pacer"]["stopped"];
+    if (verdict.kind === "stop" && told?.fromAO3) this.#told = { code: told.code, until: told.until };
+    else if (verdict.kind === "retry" && !verdict.busy && !verdict.lost && !verdict.offline) this.#told = { code: "slow_down", until: pacer.dueAt };
     if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) pacer.misses = 0;
     if (verdict.kind !== "retry" && !sentNothing) delete pacer.busySince;
     if (verdict.kind === "ok" && !sentNothing && pace === "reader" && pacer.widenLeft !== undefined) {

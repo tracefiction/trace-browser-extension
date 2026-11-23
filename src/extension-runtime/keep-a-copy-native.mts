@@ -1,11 +1,10 @@
 import { REQUEST_TIMEOUT_MS } from "./ao3-history-import.mjs";
-import { retryAfterMs } from "./ao3-history-page.mjs";
 import {
-  BUSY_FIRST_MS,
   KeepACopy,
   MAX_FILE_BYTES,
   MAX_HTML_BYTES,
   MAX_PAGE_CHARS,
+  type AO3Wait,
   type CopyFormat,
   type Fetched,
   type KeepState,
@@ -20,11 +19,6 @@ import { keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, type TabAn
 
 export const KEEP_COPY_PROTOCOL_VERSION = 2;
 
-export function slowedUntil(answer: Fetched, now: number): number | null {
-  if (answer.kind !== "response") return null;
-  const busy = [429, 445, 502, 503, 504].includes(answer.status) || (answer.status >= 520 && answer.status <= 526);
-  return busy ? now + Math.max(BUSY_FIRST_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
-}
 export const KEEP_COPY_NATIVE = {
   queue: "KEEP_COPY_QUEUE_GET",
   begin: "KEEP_COPY_BEGIN",
@@ -182,6 +176,7 @@ export class NativeCopyHandoff {
   #lastQueueAt = -Infinity;
   #leaseUnsupported = false;
   #stepTab: ReaderTab | null = null;
+  #held: { readonly lease: number | null } | null = null;
 
   constructor(private readonly deps: NativeHandoffDeps) {
     const leased = async (timeoutMs: number, request: () => Promise<Fetched>): Promise<Fetched> => {
@@ -195,15 +190,13 @@ export class NativeCopyHandoff {
         void this.#disable();
       }
       if (!isRecord(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
-      let answer: Fetched | null = null;
+      this.#release(null);
+      this.#held = { lease: typeof lease.lease === "number" && Number.isSafeInteger(lease.lease) ? lease.lease : null };
       try {
-        answer = await request();
-        return answer;
-      } finally {
-        const slowed = answer === null ? null : slowedUntil(answer, deps.clock.now());
-        void deps.native.send({
-          type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, ...(slowed === null ? {} : { slowedUntil: slowed }),
-        }).catch(() => undefined);
+        return await request();
+      } catch (error) {
+        this.#release(null);
+        throw error;
       }
     };
     this.engine = new KeepACopy({
@@ -245,7 +238,19 @@ export class NativeCopyHandoff {
       },
       remove: async () => undefined,
       skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => undefined),
+      answered: (wait) => this.#release(wait),
     }, NATIVE_DEFAULTS);
+  }
+
+  #release(wait: AO3Wait | null): void {
+    const held = this.#held;
+    if (held === null) return;
+    this.#held = null;
+    void this.deps.native.send({
+      type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
+      ...(held.lease === null ? {} : { lease: held.lease }),
+      ...(wait === null ? {} : wait.code === "slow_down" ? { slowedUntil: wait.until } : { stoppedUntil: wait.until, stopReason: wait.code }),
+    }).catch(() => undefined);
   }
 
   async askQueue(force = false): Promise<boolean> {

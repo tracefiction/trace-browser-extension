@@ -14093,7 +14093,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (answer.code === "too_large") return { kind: "skip", code: "too_large" };
       if (answer.code === "busy") return { kind: "retry", waitMs: NETWORK_RETRY_MS, busy: true, own: true };
       if (answer.code === "lost") return { kind: "retry", waitMs: NETWORK_RETRY_MS, lost: true, own: true };
-      return { kind: "retry", waitMs: NETWORK_RETRY_MS, network: true, own: true };
+      return { kind: "retry", waitMs: NETWORK_RETRY_MS, network: true, own: true, ...answer.code === "network" ? { offline: true } : {} };
     }
     const waitMs = retryAfterMs(answer.retryAfter, now);
     const text2 = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8192)) : "");
@@ -14221,6 +14221,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #scope;
     #dirty = /* @__PURE__ */ new Set();
     #settingsChanged = false;
+    #told = null;
     async #load() {
       if (!this.#state) {
         const scope2 = this.#scope;
@@ -14529,9 +14530,13 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     tick() {
       return this.#serial(async (state) => {
+        this.#told = null;
         try {
           return await this.#step(state);
         } finally {
+          const told = this.#told;
+          this.#told = null;
+          this.ports.answered?.(told);
           this.#setQuiet(this.#batchRunning(state));
         }
       });
@@ -14702,6 +14707,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         if (verdict.kind === "stop") this.#stop(state, verdict.code, verdict.waitMs, after, true);
       }
       if (item && fileWait) item.linkAt = Math.max(item.linkAt ?? 0, pacer.dueAt);
+      const told = state.pacer.stopped;
+      if (verdict.kind === "stop" && told?.fromAO3) this.#told = { code: told.code, until: told.until };
+      else if (verdict.kind === "retry" && !verdict.busy && !verdict.lost && !verdict.offline) this.#told = { code: "slow_down", until: pacer.dueAt };
       if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) pacer.misses = 0;
       if (verdict.kind !== "retry" && !sentNothing) delete pacer.busySince;
       if (verdict.kind === "ok" && !sentNothing && pace === "reader" && pacer.widenLeft !== void 0) {
@@ -15607,11 +15615,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
 
   // src/extension-runtime/keep-a-copy-native.mts
   var KEEP_COPY_PROTOCOL_VERSION = 2;
-  function slowedUntil(answer, now) {
-    if (answer.kind !== "response") return null;
-    const busy = [429, 445, 502, 503, 504].includes(answer.status) || answer.status >= 520 && answer.status <= 526;
-    return busy ? now + Math.max(BUSY_FIRST_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
-  }
   var KEEP_COPY_NATIVE = {
     queue: "KEEP_COPY_QUEUE_GET",
     begin: "KEEP_COPY_BEGIN",
@@ -15709,17 +15712,13 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           void this.#disable();
         }
         if (!isRecord28(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
-        let answer = null;
+        this.#release(null);
+        this.#held = { lease: typeof lease.lease === "number" && Number.isSafeInteger(lease.lease) ? lease.lease : null };
         try {
-          answer = await request2();
-          return answer;
-        } finally {
-          const slowed = answer === null ? null : slowedUntil(answer, deps.clock.now());
-          void deps.native.send({
-            type: KEEP_COPY_NATIVE.unlock,
-            protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
-            ...slowed === null ? {} : { slowedUntil: slowed }
-          }).catch(() => void 0);
+          return await request2();
+        } catch (error) {
+          this.#release(null);
+          throw error;
         }
       };
       this.engine = new KeepACopy({
@@ -15759,7 +15758,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           if (record5?.downloadId === downloadId && record5.state === "open") await this.#fail(record5, "gave_up");
         },
         remove: async () => void 0,
-        skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => void 0)
+        skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => void 0),
+        answered: (wait) => this.#release(wait)
       }, NATIVE_DEFAULTS);
     }
     engine;
@@ -15769,6 +15769,18 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #lastQueueAt = -Infinity;
     #leaseUnsupported = false;
     #stepTab = null;
+    #held = null;
+    #release(wait) {
+      const held = this.#held;
+      if (held === null) return;
+      this.#held = null;
+      void this.deps.native.send({
+        type: KEEP_COPY_NATIVE.unlock,
+        protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
+        ...held.lease === null ? {} : { lease: held.lease },
+        ...wait === null ? {} : wait.code === "slow_down" ? { slowedUntil: wait.until } : { stoppedUntil: wait.until, stopReason: wait.code }
+      }).catch(() => void 0);
+    }
     async askQueue(force = false) {
       const now = this.deps.clock.now();
       if (!force && now - this.#lastQueueAt < QUEUE_EVERY_MS) return (await this.engine.view()).waiting > 0;
