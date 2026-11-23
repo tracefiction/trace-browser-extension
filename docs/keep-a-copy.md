@@ -58,16 +58,16 @@ A backup is the one thing here that makes a lot of requests. Each page of a list
 
 ## When AO3 says no
 
-- A check page, a 403 or a 418: everything stops for an hour, or for as long as AO3 asks (`Retry-After`), up to a day.
-- A 429, a 503, another "busy" answer, or no answer at all: it waits a minute, or as long as AO3 asks, and tries again. After a second one it waits two minutes. A third in a row stops everything for an hour, or as long as AO3 asks.
+- A check page, a 403 or a 418: everything stops for 15 minutes, or for as long as AO3 asks (`Retry-After`), up to a day.
+- A 429, a 503, another "busy" answer, no answer at all, or AO3 sending the request to another site: it tries again after 20 seconds, then every minute, until AO3 answers as usual. It never stops for this. When AO3 says how long to wait (`Retry-After`), it waits that long, up to a day. For the weekly check, it never asks sooner than its usual 30 seconds. It doesn't read the other site's page.
 - A story that's gone (404 or 410): it's skipped.
 - A Download menu that has neither the format you chose nor HTML: nothing is skipped. AO3 decides which formats it offers for the whole site, so this isn't about the one story. Everything stops for six hours, then the extension looks at the page of one story anyone can read, and stops again if neither your format nor HTML is there yet. If the only stories waiting are locked and it has no other story to look at, it asks nothing and goes on waiting. It carries on when a Download menu offers the format, or HTML, again, straight away if that's on a story's page you've just opened yourself. Your format stays as you set it.
-- Three stories with no usable file, with no file saved in between: everything stops for an hour, in case the fault is AO3's.
+- Ten stories in a row it can't copy, with no file saved in between: everything stops for 5 minutes, in case the fault is AO3's.
 - Three files in a row that couldn't be saved to disk: everything stops for an hour.
 - Signed out of AO3 while a backup is still reading your lists: everything stops until the extension sees you signed in again, or for a day. Once it's on to the stories, the locked ones are skipped and the rest carry on.
 - Any one request for a story is tried three times at most, then the story is listed as skipped. "Try again" in the popup puts those back in the queue, at the same pace.
 
-The popup says when it has stopped and why. When AO3 turned it away, or asked it to wait and said for how long, it also says when it will try again.
+The popup says when it has stopped and why. When AO3 turned it away, or asked it to wait more than two minutes and said for how long, it also says when it will try again.
 
 ## What it stores
 

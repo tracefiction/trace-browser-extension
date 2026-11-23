@@ -5,7 +5,8 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 ## Unreleased
 
 - Clearer wording in the toolbar tooltip and two page notices.
-- A page carrying Cloudflare's bot-detection script is no longer mistaken for AO3's or FanFiction.net's check page.
+- Keep a Copy no longer stops when an ordinary AO3 page includes Cloudflare's script. It took that page for AO3's check page. Improve story details on FanFiction.net had the same fault.
+- When AO3 is busy, Keep a Copy now tries again after 20 seconds and then every minute, instead of waiting longer each time and stopping for an hour. A check page, a 403 or a 418 now pauses it for 15 minutes, and ten stories in a row it can't copy pause it for 5.
 
 ## 1.0.8
 

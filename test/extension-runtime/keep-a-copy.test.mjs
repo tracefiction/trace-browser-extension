@@ -746,7 +746,7 @@ test("ten unreadable files in a row pause the queue, ten more pause it again", a
   assert.equal(wait, UNREADABLE_MS);
 });
 
-test("a work that finished well starts the misses again", async () => {
+test("a copied work resets the unreadable count", async () => {
   const ids = ["99800001", "99800002", "99800003"];
   const answers = {};
   for (const id of ids) {
@@ -3101,7 +3101,7 @@ test("a backup reading its lists shows AO3 busy too", async () => {
   assert.equal(stopped?.unavailable, true);
 });
 
-test("AO3 busy isn't said while the six-hour reads are what holds", async () => {
+test("AO3 busy isn't shown while the six-hour limit holds the queue", async () => {
   const box = harness({ [workURL("99800001")]: html(workURL("99800001"), "Retry later", 429) });
   await box.engine.want([{ workId: "99800001", have: null, pace: "check" }]);
   for (let i = 0; i < 8; i += 1) box.now += await box.engine.tick();
