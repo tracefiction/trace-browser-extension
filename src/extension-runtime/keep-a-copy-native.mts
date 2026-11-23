@@ -144,32 +144,52 @@ const samePlace = (a: ReaderTab, b: ReaderTab) => a.id === b.id && a.windowId ==
 export const HANDOVER_MS = 6_000;
 const HISTORY_TURN_SECONDS = Math.ceil((REQUEST_TIMEOUT_MS + 5_000) / 1_000) + 5;
 
+export interface Ao3Turn {
+  readonly answer: unknown;
+  readonly token: number | null;
+}
+
+type TurnWait = AO3Wait | Parameters<HistoryTurn["give"]>[0];
+
 export class Ao3Turns {
-  #held: { readonly who: string; readonly lease: number | null; readonly until: number } | null = null;
+  #held: { readonly token: number; readonly who: string; readonly lease: number | null; readonly until: number } | null = null;
   #handed: { readonly by: string; readonly until: number } | null = null;
+  #tokens = 0;
+  #heard = false;
 
   constructor(private readonly native: NativePort, private readonly clock: { now(): number }) {}
 
-  async take(who: string, seconds: number): Promise<unknown> {
+  async take(who: string, seconds: number): Promise<Ao3Turn> {
     const now = this.clock.now();
     const held = this.#held !== null && this.#held.who !== who && this.#held.until > now ? this.#held.until : null;
     const handed = this.#handed !== null && this.#handed.by !== who && this.#handed.until > now ? this.#handed.until : null;
-    if (held !== null || handed !== null) return { ok: true, granted: false, until: held ?? handed };
-    const mine = { who, lease: null, until: now + seconds * 1_000 };
+    if (held !== null || handed !== null) return { answer: { ok: true, granted: false, until: held ?? handed }, token: null };
+    const mine = { token: ++this.#tokens, who, lease: null, until: now + seconds * 1_000 };
     this.#held = mine;
     const answer = await this.native.send({ type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds }).catch(() => null);
-    if (this.#held === mine) {
-      const granted = isRecord(answer) && answer.ok === true && answer.granted === true;
-      this.#held = granted ? { ...mine, lease: typeof answer.lease === "number" && Number.isSafeInteger(answer.lease) ? answer.lease : null } : null;
+    if (isRecord(answer)) this.#heard = true;
+    const granted = isRecord(answer) && answer.ok === true && answer.granted === true;
+    if (this.#held !== mine) return { answer, token: null };
+    if (!granted) {
+      this.#held = null;
+      return { answer, token: null };
     }
-    return answer;
+    this.#held = { ...mine, lease: typeof answer.lease === "number" && Number.isSafeInteger(answer.lease) ? answer.lease : null };
+    return { answer, token: mine.token };
   }
 
-  release(who: string, wait: AO3Wait | Parameters<HistoryTurn["give"]>[0]): void {
+  waitFor(turn: Ao3Turn): number | null {
+    if (turn.token !== null) return null;
+    const { answer } = turn;
+    if (isRecord(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return answer.until;
+    return answer === null && this.#heard ? this.clock.now() + HANDOVER_MS : null;
+  }
+
+  release(token: number | null, wait: TurnWait): void {
     const held = this.#held;
-    if (held === null || held.who !== who) return;
+    if (token === null || held === null || held.token !== token) return;
     this.#held = null;
-    this.#handed = { by: who, until: this.clock.now() + HANDOVER_MS };
+    this.#handed = { by: held.who, until: this.clock.now() + HANDOVER_MS };
     void this.native.send({
       type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
       ...(held.lease === null ? {} : { lease: held.lease }),
@@ -181,17 +201,17 @@ export class Ao3Turns {
 export const AO3_TURN_MESSAGE = "TRACE_AO3_TURN";
 const SUMMARY_TURN_SECONDS = 15;
 
-export async function answerAo3Turn(turns: Ao3Turns, message: Record<string, unknown>, now: number): Promise<unknown> {
+export async function answerAo3Turn(turns: Ao3Turns, message: Record<string, unknown>, now: number, tabId: number): Promise<unknown> {
   if (message.action === "take") {
-    const answer = await turns.take("summary", SUMMARY_TURN_SECONDS);
-    if (isRecord(answer) && answer.ok === true && answer.granted === true) return { ok: true, wait: 0, turn: true };
-    if (isRecord(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return { ok: true, wait: Math.max(1_000, answer.until - now) };
-    return { ok: true, wait: 0, turn: false };
+    const turn = await turns.take(`summary:${tabId}`, SUMMARY_TURN_SECONDS);
+    if (turn.token !== null) return { ok: true, wait: 0, turn: true, token: turn.token };
+    const until = turns.waitFor(turn);
+    return until === null ? { ok: true, wait: 0, turn: false } : { ok: true, wait: Math.max(1_000, until - now) };
   }
   if (message.action !== "give") return null;
   const status = typeof message.status === "number" ? message.status : 0;
   const asked = retryAfterMs(typeof message.retryAfter === "string" ? message.retryAfter : null, now) ?? 0;
-  turns.release("summary", typeof message.cfMitigated === "string" && message.cfMitigated.toLowerCase() === "challenge"
+  turns.release(typeof message.token === "number" ? message.token : null, typeof message.cfMitigated === "string" && message.cfMitigated.toLowerCase() === "challenge"
     ? { code: "challenge", until: now + Math.max(REFUSAL_MS, asked) }
     : status === 403 || status === 418 ? { code: "forbidden", until: now + Math.max(REFUSAL_MS, asked) }
     : isBusyStatus(status) ? { code: "slow_down", until: now + Math.max(BUSY_FIRST_MS, asked) }
@@ -201,19 +221,25 @@ export async function answerAo3Turn(turns: Ao3Turns, message: Record<string, unk
 
 export function installAo3TurnMessages(runtime: RuntimePort, turns: Ao3Turns): void {
   runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!isRecord(message) || message.type !== AO3_TURN_MESSAGE || ao3TabSender(sender, runtime.id) === null) return false;
-    void answerAo3Turn(turns, message, Date.now()).then(sendResponse, () => sendResponse(null));
+    const tabId = ao3TabSender(sender, runtime.id);
+    if (!isRecord(message) || message.type !== AO3_TURN_MESSAGE || tabId === null) return false;
+    void answerAo3Turn(turns, message, Date.now(), tabId).then(sendResponse, () => sendResponse(null));
     return true;
   });
 }
 
 export function historyTurn(turns: Ao3Turns): HistoryTurn {
+  let token: number | null = null;
   return {
     take: async () => {
-      const answer = await turns.take("history", HISTORY_TURN_SECONDS);
-      return isRecord(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number" ? answer.until : null;
+      const turn = await turns.take("history", HISTORY_TURN_SECONDS);
+      token = turn.token;
+      return turns.waitFor(turn);
     },
-    give: (wait) => turns.release("history", wait),
+    give: (wait) => {
+      turns.release(token, wait);
+      token = null;
+    },
   };
 }
 
@@ -260,22 +286,25 @@ export class NativeCopyHandoff {
   #leaseUnsupported = false;
   #stepTab: ReaderTab | null = null;
   readonly #turns: Ao3Turns;
+  #turn: number | null = null;
 
   constructor(private readonly deps: NativeHandoffDeps) {
     this.#turns = deps.turns ?? new Ao3Turns(deps.native, deps.clock);
     const leased = async (timeoutMs: number, request: () => Promise<Fetched>): Promise<Fetched> => {
-      const lease = await this.#turns.take("keep", Math.ceil(timeoutMs / 1_000) + 5);
+      const turn = await this.#turns.take("keep", Math.ceil(timeoutMs / 1_000) + 5);
+      const lease = turn.answer;
       if (disabledAnswer(lease)) void this.#disable();
       if (isRecord(lease) && (lease.error === "unknown_message_type" || lease.error === "unsupported")) {
         if (!this.#leaseUnsupported) console.warn("Keep a Copy is off in Safari: this Trace app version can't share AO3 access.");
         this.#leaseUnsupported = true;
         void this.#disable();
       }
-      if (!isRecord(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
+      if (turn.token === null) return { kind: "failed", code: "busy" };
+      this.#turn = turn.token;
       try {
         return await request();
       } catch (error) {
-        this.#turns.release("keep", null);
+        this.#hand(null);
         throw error;
       }
     };
@@ -318,8 +347,13 @@ export class NativeCopyHandoff {
       },
       remove: async () => undefined,
       skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => undefined),
-      answered: (wait) => this.#turns.release("keep", wait),
+      answered: (wait) => this.#hand(wait),
     }, NATIVE_DEFAULTS);
+  }
+
+  #hand(wait: AO3Wait | null): void {
+    this.#turns.release(this.#turn, wait);
+    this.#turn = null;
   }
 
   async askQueue(force = false): Promise<boolean> {

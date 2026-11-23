@@ -1334,14 +1334,15 @@ function takeAo3Turn(go) {
       }, Math.min(wait, AO3_TURN_WAIT_MAX_MS));
       return;
     }
-    go(Boolean(reply && reply.turn === true));
+    go(reply && reply.turn === true && typeof reply.token === "number" ? reply.token : null);
   });
 }
 
-function giveAo3Turn(facts) {
+function giveAo3Turn(token, facts) {
   sendCollectorMessageBestEffort({
     type: AO3_TURN_MESSAGE,
     action: "give",
+    token: token,
     status: facts && typeof facts.status === "number" ? facts.status : null,
     retryAfter: facts && typeof facts.retryAfter === "string" ? facts.retryAfter : null,
     cfMitigated: facts && typeof facts.cfMitigated === "string" ? facts.cfMitigated : null,
@@ -1371,7 +1372,7 @@ function backfillWorkSummaryNow(item, workId) {
   workSummaryBackfillInFlight = true;
   takeAo3Turn(function (turn) {
     fetchAo3WorkSummary(workId, function (summary, ok, facts) {
-      if (turn) giveAo3Turn(facts);
+      if (turn !== null) giveAo3Turn(turn, facts);
       workSummaryBackfilled(item, summary, ok);
     });
   });

@@ -15766,25 +15766,37 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     #held = null;
     #handed = null;
+    #tokens = 0;
+    #heard = false;
     async take(who, seconds) {
       const now = this.clock.now();
       const held = this.#held !== null && this.#held.who !== who && this.#held.until > now ? this.#held.until : null;
       const handed = this.#handed !== null && this.#handed.by !== who && this.#handed.until > now ? this.#handed.until : null;
-      if (held !== null || handed !== null) return { ok: true, granted: false, until: held ?? handed };
-      const mine = { who, lease: null, until: now + seconds * 1e3 };
+      if (held !== null || handed !== null) return { answer: { ok: true, granted: false, until: held ?? handed }, token: null };
+      const mine = { token: ++this.#tokens, who, lease: null, until: now + seconds * 1e3 };
       this.#held = mine;
       const answer = await this.native.send({ type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds }).catch(() => null);
-      if (this.#held === mine) {
-        const granted = isRecord28(answer) && answer.ok === true && answer.granted === true;
-        this.#held = granted ? { ...mine, lease: typeof answer.lease === "number" && Number.isSafeInteger(answer.lease) ? answer.lease : null } : null;
+      if (isRecord28(answer)) this.#heard = true;
+      const granted = isRecord28(answer) && answer.ok === true && answer.granted === true;
+      if (this.#held !== mine) return { answer, token: null };
+      if (!granted) {
+        this.#held = null;
+        return { answer, token: null };
       }
-      return answer;
+      this.#held = { ...mine, lease: typeof answer.lease === "number" && Number.isSafeInteger(answer.lease) ? answer.lease : null };
+      return { answer, token: mine.token };
     }
-    release(who, wait) {
+    waitFor(turn) {
+      if (turn.token !== null) return null;
+      const { answer } = turn;
+      if (isRecord28(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return answer.until;
+      return answer === null && this.#heard ? this.clock.now() + HANDOVER_MS : null;
+    }
+    release(token, wait) {
       const held = this.#held;
-      if (held === null || held.who !== who) return;
+      if (token === null || held === null || held.token !== token) return;
       this.#held = null;
-      this.#handed = { by: who, until: this.clock.now() + HANDOVER_MS };
+      this.#handed = { by: held.who, until: this.clock.now() + HANDOVER_MS };
       void this.native.send({
         type: KEEP_COPY_NATIVE.unlock,
         protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
@@ -15795,33 +15807,39 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   };
   var AO3_TURN_MESSAGE = "TRACE_AO3_TURN";
   var SUMMARY_TURN_SECONDS = 15;
-  async function answerAo3Turn(turns, message, now) {
+  async function answerAo3Turn(turns, message, now, tabId) {
     if (message.action === "take") {
-      const answer = await turns.take("summary", SUMMARY_TURN_SECONDS);
-      if (isRecord28(answer) && answer.ok === true && answer.granted === true) return { ok: true, wait: 0, turn: true };
-      if (isRecord28(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return { ok: true, wait: Math.max(1e3, answer.until - now) };
-      return { ok: true, wait: 0, turn: false };
+      const turn = await turns.take(`summary:${tabId}`, SUMMARY_TURN_SECONDS);
+      if (turn.token !== null) return { ok: true, wait: 0, turn: true, token: turn.token };
+      const until = turns.waitFor(turn);
+      return until === null ? { ok: true, wait: 0, turn: false } : { ok: true, wait: Math.max(1e3, until - now) };
     }
     if (message.action !== "give") return null;
     const status2 = typeof message.status === "number" ? message.status : 0;
     const asked = retryAfterMs(typeof message.retryAfter === "string" ? message.retryAfter : null, now) ?? 0;
-    turns.release("summary", typeof message.cfMitigated === "string" && message.cfMitigated.toLowerCase() === "challenge" ? { code: "challenge", until: now + Math.max(REFUSAL_MS, asked) } : status2 === 403 || status2 === 418 ? { code: "forbidden", until: now + Math.max(REFUSAL_MS, asked) } : isBusyStatus(status2) ? { code: "slow_down", until: now + Math.max(BUSY_FIRST_MS, asked) } : null);
+    turns.release(typeof message.token === "number" ? message.token : null, typeof message.cfMitigated === "string" && message.cfMitigated.toLowerCase() === "challenge" ? { code: "challenge", until: now + Math.max(REFUSAL_MS, asked) } : status2 === 403 || status2 === 418 ? { code: "forbidden", until: now + Math.max(REFUSAL_MS, asked) } : isBusyStatus(status2) ? { code: "slow_down", until: now + Math.max(BUSY_FIRST_MS, asked) } : null);
     return { ok: true };
   }
   function installAo3TurnMessages(runtime, turns) {
     runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (!isRecord28(message) || message.type !== AO3_TURN_MESSAGE || ao3TabSender(sender, runtime.id) === null) return false;
-      void answerAo3Turn(turns, message, Date.now()).then(sendResponse, () => sendResponse(null));
+      const tabId = ao3TabSender(sender, runtime.id);
+      if (!isRecord28(message) || message.type !== AO3_TURN_MESSAGE || tabId === null) return false;
+      void answerAo3Turn(turns, message, Date.now(), tabId).then(sendResponse, () => sendResponse(null));
       return true;
     });
   }
   function historyTurn(turns) {
+    let token = null;
     return {
       take: async () => {
-        const answer = await turns.take("history", HISTORY_TURN_SECONDS);
-        return isRecord28(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number" ? answer.until : null;
+        const turn = await turns.take("history", HISTORY_TURN_SECONDS);
+        token = turn.token;
+        return turns.waitFor(turn);
       },
-      give: (wait) => turns.release("history", wait)
+      give: (wait) => {
+        turns.release(token, wait);
+        token = null;
+      }
     };
   }
   function fromTab(answer) {
@@ -15837,18 +15855,20 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       this.deps = deps;
       this.#turns = deps.turns ?? new Ao3Turns(deps.native, deps.clock);
       const leased = async (timeoutMs, request2) => {
-        const lease = await this.#turns.take("keep", Math.ceil(timeoutMs / 1e3) + 5);
+        const turn = await this.#turns.take("keep", Math.ceil(timeoutMs / 1e3) + 5);
+        const lease = turn.answer;
         if (disabledAnswer(lease)) void this.#disable();
         if (isRecord28(lease) && (lease.error === "unknown_message_type" || lease.error === "unsupported")) {
           if (!this.#leaseUnsupported) console.warn("Keep a Copy is off in Safari: this Trace app version can't share AO3 access.");
           this.#leaseUnsupported = true;
           void this.#disable();
         }
-        if (!isRecord28(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
+        if (turn.token === null) return { kind: "failed", code: "busy" };
+        this.#turn = turn.token;
         try {
           return await request2();
         } catch (error) {
-          this.#turns.release("keep", null);
+          this.#hand(null);
           throw error;
         }
       };
@@ -15890,7 +15910,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         },
         remove: async () => void 0,
         skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => void 0),
-        answered: (wait) => this.#turns.release("keep", wait)
+        answered: (wait) => this.#hand(wait)
       }, NATIVE_DEFAULTS);
     }
     engine;
@@ -15901,6 +15921,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #leaseUnsupported = false;
     #stepTab = null;
     #turns;
+    #turn = null;
+    #hand(wait) {
+      this.#turns.release(this.#turn, wait);
+      this.#turn = null;
+    }
     async askQueue(force = false) {
       const now = this.deps.clock.now();
       if (!force && now - this.#lastQueueAt < QUEUE_EVERY_MS) return (await this.engine.view()).waiting > 0;

@@ -461,7 +461,7 @@ test("summary backfill waits its turn at AO3 in Safari and hands it back", async
     fetchImpl: () => Promise.resolve({ ok: false, status: 429, headers: new Map([["retry-after", "120"]]), text: () => Promise.resolve("") }),
     turn: (message) => {
       if (message.action === "take") takes.push(Date.now());
-      return message.action === "take" ? { ok: true, wait: takes.length === 1 ? 300 : 0, turn: true } : { ok: true };
+      return message.action === "take" ? { ok: true, wait: takes.length === 1 ? 300 : 0, turn: true, token: 41 } : { ok: true };
     },
   });
   assert.equal(h.maybeBackfillWorkSummary(h.item), true);
@@ -471,7 +471,7 @@ test("summary backfill waits its turn at AO3 in Safari and hands it back", async
   assert.equal(takes.length, 2);
   assert.equal(h.fetchCalls.length, 1);
   const gives = h.sent.filter((m) => m && m.type === "TRACE_AO3_TURN" && m.action === "give");
-  assert.deepEqual(gives.map(({ status, retryAfter }) => ({ status, retryAfter })), [{ status: 429, retryAfter: "120" }]);
+  assert.deepEqual(gives.map(({ token, status, retryAfter }) => ({ token, status, retryAfter })), [{ token: 41, status: 429, retryAfter: "120" }]);
 });
 
 test("summary backfill with nobody to ask reads AO3 as before", async () => {
