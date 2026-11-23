@@ -797,6 +797,27 @@ test("the tab holds the file as a blob and serves it in parts", async (t) => {
   assert.deepEqual(site.modes, ["omit", "omit", "omit", "include", "omit"]);
 });
 
+test("the tab keeps a busy answer's Retry-After whatever its body", async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const failing = () => new ReadableStream({ pull(controller) { controller.error(new TypeError("reset")); } });
+  for (const [what, status, body, headers] of [
+    ["declared over the limit", 429, () => "x".repeat(2_000), { "content-length": "2000" }],
+    ["over the limit", 503, () => "x".repeat(2_000), {}],
+    ["a body that fails", 429, failing, {}],
+  ]) {
+    for (const as of ["text", "file"]) {
+      globalThis.fetch = async () => new Response(body(), { status, headers: { "content-type": "text/html", "retry-after": "3600", ...headers } });
+      const answer = await keepCopyFetchInTab(workURL("99800072"), as, 5_000, 1_000, "keep-copy:7:busy", "omit");
+      assert.equal(answer.kind, "response", `${what}, ${as}`);
+      assert.equal(answer.status, status, `${what}, ${as}`);
+      assert.equal(answer.retryAfter, "3600", `${what}, ${as}`);
+    }
+  }
+  globalThis.fetch = async () => new Response("x".repeat(2_000), { status: 200, headers: { "content-type": "text/html" } });
+  assert.deepEqual(await keepCopyFetchInTab(workURL("99800072"), "text", 5_000, 1_000, "", "omit"), { kind: "failed", code: "too_large" });
+});
+
 test("a slow but moving transfer is waited on past 15 minutes", async () => {
   const file = epub(PART_BYTES * 4);
   const site = ao3({ [workURL("99800081")]: workPage("99800081"), [fileURL("99800081")]: file });

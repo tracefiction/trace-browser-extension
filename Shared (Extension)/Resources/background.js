@@ -13734,12 +13734,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let busy = null;
     try {
       const signedIn = credentials === "include";
       const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn ? "manual" : "follow", signal: controller.signal });
       if (response.type === "opaqueredirect") return { kind: "redirect", url };
-      const declared = Number(response.headers.get("content-length"));
-      if (Number.isFinite(declared) && declared > limit) return { kind: "failed", code: "too_large" };
       const facts = {
         status: response.status,
         url: response.url || url,
@@ -13747,6 +13746,15 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         retryAfter: response.headers.get("retry-after"),
         cfMitigated: response.headers.get("cf-mitigated")
       };
+      const status2 = facts.status;
+      if (status2 === 429 || status2 === 445 || [502, 503, 504].includes(status2) || status2 >= 520 && status2 <= 526) {
+        busy = { kind: "response", ...facts, ...as === "text" ? { text: "" } : {} };
+      }
+      const declared = Number(response.headers.get("content-length"));
+      if (Number.isFinite(declared) && declared > limit) {
+        await response.body?.cancel().catch(() => void 0);
+        return busy ?? { kind: "failed", code: "too_large" };
+      }
       const reader = response.body?.getReader();
       const decoder = new TextDecoder();
       let text2 = "";
@@ -13766,7 +13774,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         length += value.length;
         if (length > limit) {
           await reader.cancel().catch(() => void 0);
-          return { kind: "failed", code: "too_large" };
+          return busy ?? { kind: "failed", code: "too_large" };
         }
         if (as === "text") {
           text2 += decoder.decode(value, { stream: true });
@@ -13812,7 +13820,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
       return { kind: "response", ...facts, head, size: length, handle, sha256: digest(), ...htmlWork === void 0 ? {} : { htmlWork } };
     } catch {
-      return { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
+      return busy ?? { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
     } finally {
       clearTimeout(timer);
     }
@@ -14087,6 +14095,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     return bytesText(bytes, 60, 68) === "BOOKMOBI";
   }
+  var isBusyStatus = (status2) => status2 === 429 || status2 === 445 || [502, 503, 504].includes(status2) || status2 >= 520 && status2 <= 526;
   function classifyAnswer(answer, expect, now) {
     if (answer.kind === "redirect") return expect === "session" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
     if (answer.kind === "failed") {
@@ -14099,8 +14108,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const text2 = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8192)) : "");
     const html = expect === "page" || expect === "session" || /text\/html/i.test(answer.contentType ?? "");
     if (answer.cfMitigated?.toLowerCase() === "challenge" || html && isChallengePage(text2)) return { kind: "stop", code: "challenge", waitMs };
-    if (answer.status === 429 || answer.status === 445) return { kind: "retry", waitMs };
-    if ([502, 503, 504].includes(answer.status) || answer.status >= 520 && answer.status <= 526) return { kind: "retry", waitMs, server: true };
+    if (isBusyStatus(answer.status)) return { kind: "retry", waitMs, ...answer.status === 429 || answer.status === 445 ? {} : { server: true } };
     if (answer.status === 403 || answer.status === 418) {
       return expect === "session" && LOGIN_MARKERS.test(text2) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
     }
@@ -15146,11 +15154,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   async function requestAO3(url, as, timeoutMs, limit, credentials = "omit") {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let busy = null;
     try {
       const response = await fetch(url, { credentials, redirect: credentials === "include" ? "manual" : "follow", signal: controller.signal });
       if (response.type === "opaqueredirect") return { kind: "redirect", url };
-      const bytes = await readCapped(response, limit);
-      if (!bytes) return { kind: "failed", code: "too_large" };
       const facts = {
         status: response.status,
         url: response.url || url,
@@ -15158,13 +15165,16 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         retryAfter: response.headers.get("retry-after"),
         cfMitigated: response.headers.get("cf-mitigated")
       };
+      if (isBusyStatus(facts.status)) busy = { kind: "response", ...facts, ...as === "text" ? { text: "" } : {} };
+      const bytes = await readCapped(response, limit);
+      if (!bytes) return busy ?? { kind: "failed", code: "too_large" };
       if (as === "text") return { kind: "response", ...facts, text: new TextDecoder().decode(bytes) };
       const handle = URL.createObjectURL(new Blob([bytes], { type: facts.contentType ?? "application/octet-stream" }));
       const html = /text\/html/i.test(facts.contentType ?? "") || /\.html?(?:[?#]|$)/i.test(url);
       const htmlWork = !html ? void 0 : bytes.length > MAX_HTML_BYTES ? null : ao3HtmlDownload(new TextDecoder().decode(bytes));
       return { kind: "response", ...facts, bytes: bytes.slice(0, HEAD_BYTES), size: bytes.length, handle, ...htmlWork === void 0 ? {} : { htmlWork } };
     } catch {
-      return { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
+      return busy ?? { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
     } finally {
       clearTimeout(timer);
     }

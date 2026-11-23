@@ -1,4 +1,4 @@
-import { MAX_HTML_BYTES, ao3HtmlDownload, type Fetched } from "./keep-a-copy.mjs";
+import { MAX_HTML_BYTES, ao3HtmlDownload, isBusyStatus, type Fetched } from "./keep-a-copy.mjs";
 
 export const HEAD_BYTES = 8_192;
 
@@ -31,11 +31,10 @@ async function readCapped(response: Response, limit: number): Promise<Uint8Array
 export async function requestAO3(url: string, as: "text" | "file", timeoutMs: number, limit: number, credentials: "omit" | "include" = "omit"): Promise<Fetched> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let busy: Fetched | null = null;
   try {
     const response = await fetch(url, { credentials, redirect: credentials === "include" ? "manual" : "follow", signal: controller.signal });
     if (response.type === "opaqueredirect") return { kind: "redirect", url };
-    const bytes = await readCapped(response, limit);
-    if (!bytes) return { kind: "failed", code: "too_large" };
     const facts = {
       status: response.status,
       url: response.url || url,
@@ -43,13 +42,16 @@ export async function requestAO3(url: string, as: "text" | "file", timeoutMs: nu
       retryAfter: response.headers.get("retry-after"),
       cfMitigated: response.headers.get("cf-mitigated"),
     };
+    if (isBusyStatus(facts.status)) busy = { kind: "response", ...facts, ...(as === "text" ? { text: "" } : {}) };
+    const bytes = await readCapped(response, limit);
+    if (!bytes) return busy ?? { kind: "failed", code: "too_large" };
     if (as === "text") return { kind: "response", ...facts, text: new TextDecoder().decode(bytes) };
     const handle = URL.createObjectURL(new Blob([bytes as BlobPart], { type: facts.contentType ?? "application/octet-stream" }));
     const html = /text\/html/i.test(facts.contentType ?? "") || /\.html?(?:[?#]|$)/i.test(url);
     const htmlWork = !html ? undefined : bytes.length > MAX_HTML_BYTES ? null : ao3HtmlDownload(new TextDecoder().decode(bytes));
     return { kind: "response", ...facts, bytes: bytes.slice(0, HEAD_BYTES), size: bytes.length, handle, ...(htmlWork === undefined ? {} : { htmlWork }) };
   } catch {
-    return { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
+    return busy ?? { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
   } finally {
     clearTimeout(timer);
   }

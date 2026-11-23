@@ -133,12 +133,11 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let busy: TabAnswer | null = null;
   try {
     const signedIn = credentials === "include";
     const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn ? "manual" : "follow", signal: controller.signal });
     if (response.type === "opaqueredirect") return { kind: "redirect", url };
-    const declared = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > limit) return { kind: "failed", code: "too_large" };
     const facts = {
       status: response.status,
       url: response.url || url,
@@ -146,6 +145,15 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
       retryAfter: response.headers.get("retry-after"),
       cfMitigated: response.headers.get("cf-mitigated"),
     };
+    const status = facts.status;
+    if (status === 429 || status === 445 || [502, 503, 504].includes(status) || (status >= 520 && status <= 526)) {
+      busy = { kind: "response", ...facts, ...(as === "text" ? { text: "" } : {}) };
+    }
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > limit) {
+      await response.body?.cancel().catch(() => undefined);
+      return busy ?? { kind: "failed", code: "too_large" };
+    }
     const reader = response.body?.getReader();
     const decoder = new TextDecoder();
     let text = "";
@@ -165,7 +173,7 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
       length += value.length;
       if (length > limit) {
         await reader.cancel().catch(() => undefined);
-        return { kind: "failed", code: "too_large" };
+        return busy ?? { kind: "failed", code: "too_large" };
       }
       if (as === "text") {
         text += decoder.decode(value, { stream: true });
@@ -211,7 +219,7 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
     }
     return { kind: "response", ...facts, head, size: length, handle, sha256: digest(), ...(htmlWork === undefined ? {} : { htmlWork }) };
   } catch {
-    return { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
+    return busy ?? { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
   } finally {
     clearTimeout(timer);
   }

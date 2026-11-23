@@ -372,6 +372,8 @@ export function looksLikeFormat(format: CopyFormat, bytes: Uint8Array): boolean 
   return bytesText(bytes, 60, 68) === "BOOKMOBI";
 }
 
+export const isBusyStatus = (status: number) => status === 429 || status === 445 || [502, 503, 504].includes(status) || (status >= 520 && status <= 526);
+
 export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "session", now: number): Verdict {
   if (answer.kind === "redirect") return expect === "session" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
   if (answer.kind === "failed") {
@@ -384,8 +386,7 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
   const text = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8_192)) : "");
   const html = expect === "page" || expect === "session" || /text\/html/i.test(answer.contentType ?? "");
   if (answer.cfMitigated?.toLowerCase() === "challenge" || (html && isChallengePage(text))) return { kind: "stop", code: "challenge", waitMs };
-  if (answer.status === 429 || answer.status === 445) return { kind: "retry", waitMs };
-  if ([502, 503, 504].includes(answer.status) || (answer.status >= 520 && answer.status <= 526)) return { kind: "retry", waitMs, server: true };
+  if (isBusyStatus(answer.status)) return { kind: "retry", waitMs, ...(answer.status === 429 || answer.status === 445 ? {} : { server: true as const }) };
   if (answer.status === 403 || answer.status === 418) {
     return expect === "session" && LOGIN_MARKERS.test(text) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
   }

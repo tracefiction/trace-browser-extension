@@ -1612,6 +1612,28 @@ test("a redirected locked file is not followed", async () => {
   assert.deepEqual((await box.engine.view()).skipped, { no_download: 1 });
 });
 
+test("a busy answer keeps its Retry-After whatever its body", async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const failing = () => new ReadableStream({ pull(controller) { controller.error(new TypeError("reset")); } });
+  for (const [what, status, body, headers] of [
+    ["declared over the limit", 429, () => "x".repeat(2_000), { "content-length": "2000" }],
+    ["over the limit", 503, () => "x".repeat(2_000), {}],
+    ["a body that fails", 429, failing, {}],
+  ]) {
+    for (const as of ["text", "file"]) {
+      globalThis.fetch = async () => new Response(body(), { status, headers: { "content-type": "text/html", "retry-after": "3600", ...headers } });
+      const answer = await requestAO3(workURL("99800005"), as, 5_000, 1_000);
+      assert.equal(answer.kind, "response", `${what}, ${as}`);
+      assert.deepEqual(classifyAnswer(answer, as === "text" ? "page" : "epub", NOW), { kind: "retry", waitMs: 3_600_000, ...(status === 503 ? { server: true } : {}) }, `${what}, ${as}`);
+    }
+  }
+  globalThis.fetch = async () => new Response("x".repeat(2_000), { status: 200, headers: { "content-type": "text/html", "retry-after": "3600" } });
+  assert.deepEqual(await requestAO3(workURL("99800005"), "text", 5_000, 1_000), { kind: "failed", code: "too_large" });
+  globalThis.fetch = async () => new Response(failing(), { status: 200 });
+  assert.deepEqual(await requestAO3(workURL("99800005"), "text", 5_000, 1_000), { kind: "failed", code: "network" });
+});
+
 test("background reads works signed out and lists signed in", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const realFetch = globalThis.fetch;
