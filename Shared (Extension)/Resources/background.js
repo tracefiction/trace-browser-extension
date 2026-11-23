@@ -14630,9 +14630,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (pacer.formatOff !== void 0 && !held) {
         const look = this.#formatLook(state, waits, running !== null);
         if (look) {
-          delete look.link;
-          delete look.linkAt;
-          delete look.linkFor;
+          this.#forget(look);
           item = look;
         } else if (running) {
           item = null;
@@ -14679,6 +14677,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (sentNothing) pacer.window.reads = Math.max(0, pacer.window.reads - 1);
       const siteWide = verdict.kind === "stop" && verdict.code !== "unreadable" && verdict.code !== "save_failed" || verdict.kind === "retry" && !verdict.lost && (!verdict.busy || sentNothing);
       if (item && siteWide) item.attempts = Math.max(0, (item.attempts ?? 1) - 1);
+      const fileWait = item?.link !== void 0 && verdict.kind === "retry" && !verdict.lost;
       if (item && verdict.kind === "retry" && verdict.network) {
         this.#drop(state, item.workId);
         state.queue.push(item);
@@ -14702,6 +14701,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         pacer.retries = 0;
         if (verdict.kind === "stop") this.#stop(state, verdict.code, verdict.waitMs, after, true);
       }
+      if (item && fileWait) item.linkAt = Math.max(item.linkAt ?? 0, pacer.dueAt);
       if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) pacer.misses = 0;
       if (verdict.kind !== "retry" && !sentNothing) delete pacer.busySince;
       if (verdict.kind === "ok" && !sentNothing && pace === "reader" && pacer.widenLeft !== void 0) {
@@ -14755,7 +14755,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #formatLook(state, waits, reading) {
       const open = (queued) => state.works[queued.workId]?.restricted !== true && !waits(queued);
       const waiting = state.queue.find(open);
-      if (waiting || reading || this.ports.fileWithPage || !state.queue.some((queued) => !waits(queued))) return waiting ?? null;
+      if (waiting || reading || this.ports.ownerLists || !state.queue.some((queued) => !waits(queued))) return waiting ?? null;
       const copied = Object.values(state.works).find((work) => !work.restricted && !work.updatesOff && work.copy !== null && !work.skipped);
       if (!copied) return null;
       this.#enqueue(state, { workId: copied.workId, pace: "check" });
@@ -14777,16 +14777,16 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const format = state.settings.format;
       const skip = this.#skipper(state, item, work);
       if (work.restricted) {
-        delete item.link;
-        delete item.linkFor;
         if (!state.settings.locked) return this.#leftLocked(state, item, work);
+        if (item.link && item.linkLocked && this.#fresh(item, readDownloadLink(item.link.url)?.format, this.#lockedFormat(state))) {
+          const verdict = await this.#fileStep(state, item, work, item.link, "include", item.listed);
+          if (verdict.kind === "retry" && verdict.lost) this.#forget(item);
+          return verdict;
+        }
+        this.#forget(item);
         return this.#lockedStep(state, item, work);
       }
-      if (item.link && ((item.linkFor ?? readDownloadLink(item.link.url)?.format) !== format || this.ports.clock.now() - (item.linkAt ?? 0) > LINK_MAX_AGE_MS)) {
-        delete item.link;
-        delete item.linkAt;
-        delete item.linkFor;
-      }
+      if (item.link && (item.linkLocked || !this.#fresh(item, item.linkFor ?? readDownloadLink(item.link.url)?.format, format))) this.#forget(item);
       if (!item.link) {
         const answer = await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}?view_adult=true`, "page", "omit");
         const verdict = classifyAnswer(answer, "page", this.ports.clock.now());
@@ -14813,7 +14813,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           this.#drop(state, item.workId);
           return verdict;
         }
-        if (this.ports.fileWithPage) return this.#fileStep(state, item, work, link, "omit");
         item.link = link;
         item.linkAt = this.ports.clock.now();
         if (link === html) item.linkFor = format;
@@ -14822,6 +14821,18 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         return verdict;
       }
       return this.#fileStep(state, item, work, item.link, "omit");
+    }
+    #fresh(item, format, wanted) {
+      return format === wanted && this.ports.clock.now() - (item.linkAt ?? 0) <= LINK_MAX_AGE_MS;
+    }
+    #forget(item) {
+      delete item.link;
+      delete item.linkAt;
+      delete item.linkFor;
+      delete item.linkLocked;
+    }
+    #lockedFormat(state) {
+      return state.pacer.htmlFor === state.settings.format ? "html" : state.settings.format;
     }
     #skipper(state, item, work) {
       return (code) => {
@@ -14840,17 +14851,17 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         this.ports.skipped?.(work.workId, "locked");
       }
       this.#drop(state, work.workId);
-      if (item) delete item.link;
+      if (item) this.#forget(item);
       return { kind: "skip", code: "locked" };
     }
     #nowLocked(item, work, verdict) {
       work.restricted = true;
-      delete item.link;
+      this.#forget(item);
       item.attempts = 0;
       return verdict;
     }
     async #lockedStep(state, item, work) {
-      const format = state.pacer.htmlFor === state.settings.format ? "html" : state.settings.format;
+      const format = this.#lockedFormat(state);
       const skip = this.#skipper(state, item, work);
       const answer = await this.#fetch(`${AO3_ORIGIN}/works/${work.workId}/navigate`, "page", "include");
       const verdict = classifyAnswer(answer, "session", this.ports.clock.now());
@@ -14868,7 +14879,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         this.#drop(state, item.workId);
         return verdict;
       }
-      return this.#fileStep(state, item, work, { url: lockedFileURL(work.workId, index.title, format, version), updatedAt: version }, "include", item.listed);
+      item.link = { url: lockedFileURL(work.workId, index.title, format, version), updatedAt: version };
+      item.linkAt = this.ports.clock.now();
+      item.linkLocked = true;
+      item.attempts = 0;
+      return verdict;
     }
     async #fileStep(state, item, work, link, credentials, listed) {
       const format = readDownloadLink(link.url)?.format ?? state.settings.format;
@@ -15712,7 +15727,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         random: deps.random,
         read: (scope2) => deps.store.read(scope2),
         write: (state, changed, scope2) => deps.store.write(state, changed, scope2),
-        fileWithPage: true,
         ownerLists: true,
         fetchPage: async (url, credentials) => {
           const tab = await deps.tabs.find();
@@ -15721,10 +15735,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           return leased(REQUEST_TIMEOUT_MS9 + 5e3, async () => fromTab(await deps.tabs.run(tab.id, keepCopyFetchInTab, [url, "text", REQUEST_TIMEOUT_MS9, MAX_PAGE_CHARS * 2, "", credentials], REQUEST_TIMEOUT_MS9 + 5e3)));
         },
         fetchFile: async (url, credentials) => {
-          const pinned = this.#stepTab;
-          this.#stepTab = null;
           const tab = await deps.tabs.find();
-          if (pinned === null || tab === null || !samePlace(pinned, tab)) return { kind: "failed", code: "busy" };
+          if (tab === null) return { kind: "failed", code: "busy" };
+          if (credentials === "include" && (this.#stepTab === null || !samePlace(this.#stepTab, tab))) return { kind: "failed", code: "lost" };
           const handle = `keep-copy:${tab.id}:${deps.newId()}`;
           return leased(FILE_TIMEOUT_MS2 + 5e3, async () => {
             const answer = await deps.tabs.run(tab.id, keepCopyFetchInTab, [url, "file", FILE_TIMEOUT_MS2, MAX_FILE_BYTES, handle, credentials], FILE_TIMEOUT_MS2 + 5e3);

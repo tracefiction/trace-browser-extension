@@ -5,8 +5,8 @@ Safari has no downloads API, so in Safari the Trace app keeps the copies. The ex
 ## How it reads AO3
 
 - One request to AO3 at a time, shared with the app: whoever asks AO3 first holds it until their request is done. Requests for `pace: "reader"` are 6 to 7 s apart. Requests for `pace: "check"` are 30 s apart, at most 30 in six hours. A check page, 403 or 418 stops the queue for an hour or more.
-- A public work's page is read signed out (`credentials: "omit"`), and its file comes from the Download link on that page, in the same step.
-- A locked work is read from its Chapter Index (`/works/<id>/navigate`) with the tab's sign-in, following no redirect. Its file is copied right after that read. A sign-in page, a redirect, or the index shown signed out is reported `needs_sign_in`.
+- A public work's page is read signed out (`credentials: "omit"`), and its file comes from the Download link on that page. The file is a request of its own: it waits its turn and the gap like any other, and a busy answer for it asks for the file again, not the page.
+- A locked work is read from its Chapter Index (`/works/<id>/navigate`) with the tab's sign-in, following no redirect. Its file is asked for next, as a request of its own, in the same tab. A sign-in page, a redirect, or the index shown signed out is reported `needs_sign_in`.
 - A locked work's `updatedAt` is its latest chapter's date (seconds since 1970) plus its chapter count, plus 100,000,000,000. That gives twelve digits, so it can't be mistaken for a Download link's `updated_at`.
 - Only a real file is handed over: an EPUB of at most 50 MiB, or AO3's own HTML download of that very work, of at most 32 MiB. HTML is used only when the work offers HTML and not EPUB.
 - It runs only in the tab the reader is on, while that tab is on AO3. The file stays in that tab, and the background sends it one part at a time.

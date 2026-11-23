@@ -482,18 +482,14 @@ test("leaving the tab or a blocked script does not count as a stop", async () =>
   const site = ao3({ [workURL("99800036")]: workPage("99800036"), [fileURL("99800036")]: epub(1_000) });
   const app = fakeApp({ works: [{ workId: "99800036", reason: "refused", pace: "reader" }] });
   const box = harness({ app, site });
-  const fetchImpl = site.fetchImpl;
-  site.fetchImpl = async (url, init) => {
-    const answer = await fetchImpl(url, init);
-    if (String(url) === workURL("99800036")) box.tab = { ...TAB, id: box.tab.id === 7 ? 8 : 7 };
-    return answer;
-  };
   await box.handoff.askQueue(true);
-  for (let i = 0; i < 2; i += 1) box.now += (await box.handoff.engine.tick()) ?? 0;
-  site.fetchImpl = fetchImpl;
+  box.now += (await box.handoff.engine.tick()) ?? 0;
+  box.tab = null;
+  for (let i = 0; i < 3; i += 1) box.now += (await box.handoff.engine.tick()) ?? 0;
+  box.tab = TAB;
   box.scriptFails = true;
   for (let i = 0; i < 5; i += 1) box.now += (await box.handoff.engine.tick()) ?? 0;
-  assert.deepEqual(site.requests, Array(2).fill(workURL("99800036")));
+  assert.deepEqual(site.requests, [workURL("99800036")]);
   assert.equal((await box.handoff.engine.view()).stopped, null);
   await box.handoff.askQueue(true);
   assert.equal(app.messages.filter((m) => m.type === KEEP_COPY_NATIVE.queue).at(-1).stopped, null);
@@ -875,21 +871,50 @@ test("only the open tab's work goes at the reader's pace", async () => {
   assert.deepEqual(queue.map(({ workId, pace }) => [workId, pace]), [["99800085", "check"], ["99800086", "reader"]]);
 });
 
-test("a page and its file come from the same tab", async () => {
+test("a work's page and its file are two turns at AO3", async () => {
   const site = ao3({ [workURL("99800087")]: workPage("99800087"), [fileURL("99800087")]: epub(3_000) });
-  const app = fakeApp({ works: [{ workId: "99800087", reason: "refused" }] });
+  const app = fakeApp({ works: [{ workId: "99800087", reason: "refused", pace: "reader" }] });
+  const box = harness({ app, site });
+  await box.handoff.askQueue(true);
+  const wait = await box.handoff.engine.tick();
+  assert.deepEqual(site.requests, [workURL("99800087")]);
+  assert.ok(wait >= 6_000, `the file waits its own gap: ${wait} ms`);
+  assert.equal(app.leases.length, 1);
+  box.now += wait;
+  await box.handoff.engine.tick();
+  assert.deepEqual(site.requests, [workURL("99800087"), fileURL("99800087")]);
+  assert.equal(app.leases.length, 2);
+  assert.equal((await box.store.read("")).pacer.window.reads, 2);
+});
+
+test("a busy file is asked for again without its page", async () => {
+  const site = ao3({ [workURL("99800089")]: workPage("99800089"), [fileURL("99800089")]: epub(3_000) });
+  const app = fakeApp({ works: [{ workId: "99800089", reason: "refused", pace: "reader" }] });
   const box = harness({ app, site });
   const fetchImpl = site.fetchImpl;
-  site.fetchImpl = async (url, init) => {
-    const answer = await fetchImpl(url, init);
-    if (String(url) === workURL("99800087")) box.tab = { ...TAB, id: 8 };
-    return answer;
-  };
+  const busy = [{ "retry-after": "600" }, {}];
+  site.fetchImpl = async (url, init) => (String(url) === fileURL("99800089") && busy.length > 0
+    ? (site.requests.push(String(url)), new Response("slow down", { status: 429, headers: { "content-type": "text/html", ...busy.shift() } }))
+    : fetchImpl(url, init));
   await box.handoff.askQueue(true);
-  await box.handoff.engine.tick();
-  assert.deepEqual(site.requests, [workURL("99800087")]);
-  assert.deepEqual(box.ran, [7]);
-  assert.equal(app.messages.some((m) => m.type === KEEP_COPY_NATIVE.begin), false);
+  await box.drain();
+  await until(async () => app.saved.length === 1, "the file handed over");
+  assert.deepEqual(site.requests, [workURL("99800089"), fileURL("99800089"), fileURL("99800089"), fileURL("99800089")]);
+});
+
+test("a locked work's file is asked for in its Chapter Index's tab", async () => {
+  const version = lockedVersion({ latestAt: Date.parse("2026-10-01T00:00:00Z") / 1_000, chapters: 1 });
+  const lockedFile = lockedFileURL("99800090", "Invented work 99800090", "epub", version);
+  const site = ao3({ [navigateURL("99800090")]: chapterIndex("99800090"), [lockedFile]: epub(2_000) });
+  const app = fakeApp({ works: [{ workId: "99800090", reason: "locked", pace: "reader" }] });
+  const box = harness({ app, site });
+  await box.handoff.askQueue(true);
+  box.now += await box.handoff.engine.tick();
+  box.tab = { ...TAB, id: 8 };
+  await box.drain();
+  await until(async () => app.saved.length === 1, "the locked file handed over");
+  assert.deepEqual(site.requests, [navigateURL("99800090"), navigateURL("99800090"), lockedFile]);
+  assert.deepEqual(box.ran.filter((id) => id !== undefined).slice(0, 2), [7, 8]);
 });
 
 test("the tab's running hash matches SHA-256 at each block", async (t) => {

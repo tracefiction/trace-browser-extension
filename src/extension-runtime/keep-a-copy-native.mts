@@ -211,7 +211,6 @@ export class NativeCopyHandoff {
       random: deps.random,
       read: (scope) => deps.store.read(scope),
       write: (state, changed, scope) => deps.store.write(state, changed, scope),
-      fileWithPage: true,
       ownerLists: true,
       fetchPage: async (url, credentials) => {
         const tab = await deps.tabs.find();
@@ -221,10 +220,9 @@ export class NativeCopyHandoff {
           fromTab(await deps.tabs.run<TabAnswer>(tab.id, keepCopyFetchInTab, [url, "text", REQUEST_TIMEOUT_MS, MAX_PAGE_CHARS * 2, "", credentials], REQUEST_TIMEOUT_MS + 5_000)));
       },
       fetchFile: async (url, credentials) => {
-        const pinned = this.#stepTab;
-        this.#stepTab = null;
         const tab = await deps.tabs.find();
-        if (pinned === null || tab === null || !samePlace(pinned, tab)) return { kind: "failed", code: "busy" };
+        if (tab === null) return { kind: "failed", code: "busy" };
+        if (credentials === "include" && (this.#stepTab === null || !samePlace(this.#stepTab, tab))) return { kind: "failed", code: "lost" };
         const handle = `keep-copy:${tab.id}:${deps.newId()}`;
         return leased(FILE_TIMEOUT_MS + 5_000, async () => {
           const answer = await deps.tabs.run<TabAnswer>(tab.id, keepCopyFetchInTab, [url, "file", FILE_TIMEOUT_MS, MAX_FILE_BYTES, handle, credentials], FILE_TIMEOUT_MS + 5_000);

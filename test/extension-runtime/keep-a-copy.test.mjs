@@ -1579,10 +1579,27 @@ test("a busy file fetcher is not a stop", async () => {
   box.engine = new KeepACopy(box.ports);
   box.stored.queue = [];
   await box.engine.notePage(readWorkPage(workPage("99800008", { restricted: true })), "bookmark");
-  for (let i = 0; i < 6 && !box.stored.works["99800008"].skipped; i += 1) box.now += await box.engine.tick();
-  assert.equal(box.stored.works["99800008"].skipped, "failed");
+  for (let i = 0; i < 6; i += 1) box.now += await box.engine.tick();
+  assert.equal(box.stored.works["99800008"].skipped, null);
   assert.equal(box.stored.pacer.stopped, null);
-  assert.equal(box.modes.filter(([url]) => url === navigateURL("99800008")).length, 3);
+  assert.equal(box.stored.pacer.window.reads, 1);
+  assert.equal(box.stored.queue[0].attempts, 0);
+  assert.equal(box.modes.filter(([url]) => url === navigateURL("99800008")).length, 1, "its Chapter Index is read once");
+});
+
+test("a locked work's file has its own turn", async () => {
+  const lockedFile = lockedFileURL("99800008", "Invented work 99800008", "epub", lockedVersion({ chapters: 1, latestAt: dayOf("2026-10-01") }));
+  const box = harness({ [navigateURL("99800008")]: html(navigateURL("99800008"), chapterIndex("99800008")), [lockedFile]: file(lockedFile, epub()) });
+  await box.engine.updateSettings({ locked: true });
+  await box.engine.notePage(readWorkPage(workPage("99800008", { restricted: true })), "bookmark");
+  const wait = await box.engine.tick();
+  assert.deepEqual(box.requests, [navigateURL("99800008")]);
+  assert.ok(wait >= PAGE_GAP_MS, `${wait} ms`);
+  box.now += wait;
+  await box.engine.tick();
+  assert.deepEqual(box.requests, [navigateURL("99800008"), lockedFile]);
+  assert.deepEqual(box.fileModes, [[lockedFile, "include"]]);
+  assert.equal(box.stored.pacer.window.reads, 2);
 });
 
 test("a redirected locked file is not followed", async () => {
@@ -1992,10 +2009,10 @@ test("Library works wait for the format the same way", async () => {
   assert.equal(box.requests.length, 2);
 });
 
-test("with fileWithPage, only queued works are rechecked", async () => {
+test("when the app keeps the list, only queued works are rechecked", async () => {
   const SAFARI = { ...DEFAULT_SETTINGS, locked: true };
   const asked = harness({ [workURL("99800001")]: neitherPage("99800001") });
-  asked.ports.fileWithPage = true;
+  asked.ports.ownerLists = true;
   asked.engine = new KeepACopy(asked.ports, SAFARI);
   await asked.engine.want([{ workId: "99800001", have: null, pace: "check" }]);
   assert.equal(await asked.engine.tick(), FORMAT_OFF_MS);
@@ -2004,7 +2021,7 @@ test("with fileWithPage, only queued works are rechecked", async () => {
   assert.equal(asked.stored.works["99800001"].skipped, null);
 
   const box = harness({ [workURL("99800002")]: neitherPage("99800002") });
-  box.ports.fileWithPage = true;
+  box.ports.ownerLists = true;
   box.engine = new KeepACopy(box.ports, SAFARI);
   await box.engine.want([{ workId: "99800008", have: null, pace: "check" }]);
   await box.engine.holdUntil(box.now + 60 * 60_000, "format_off");
