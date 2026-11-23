@@ -1,9 +1,15 @@
-import { REQUEST_TIMEOUT_MS } from "./ao3-history-import.mjs";
+import { REQUEST_TIMEOUT_MS, type HistoryTurn } from "./ao3-history-import.mjs";
+import { ao3TabSender } from "./ao3-history-import-runtime.mjs";
+import type { RuntimePort } from "./browser-platform.mjs";
+import { retryAfterMs } from "./ao3-history-page.mjs";
 import {
+  BUSY_FIRST_MS,
   KeepACopy,
   MAX_FILE_BYTES,
   MAX_HTML_BYTES,
   MAX_PAGE_CHARS,
+  REFUSAL_MS,
+  isBusyStatus,
   type AO3Wait,
   type CopyFormat,
   type Fetched,
@@ -135,6 +141,82 @@ export interface ReaderTab {
 
 const samePlace = (a: ReaderTab, b: ReaderTab) => a.id === b.id && a.windowId === b.windowId && a.incognito === b.incognito;
 
+export const HANDOVER_MS = 6_000;
+const HISTORY_TURN_SECONDS = Math.ceil((REQUEST_TIMEOUT_MS + 5_000) / 1_000) + 5;
+
+export class Ao3Turns {
+  #held: { readonly who: string; readonly lease: number | null; readonly until: number } | null = null;
+  #handed: { readonly by: string; readonly until: number } | null = null;
+
+  constructor(private readonly native: NativePort, private readonly clock: { now(): number }) {}
+
+  async take(who: string, seconds: number): Promise<unknown> {
+    const now = this.clock.now();
+    const held = this.#held !== null && this.#held.who !== who && this.#held.until > now ? this.#held.until : null;
+    const handed = this.#handed !== null && this.#handed.by !== who && this.#handed.until > now ? this.#handed.until : null;
+    if (held !== null || handed !== null) return { ok: true, granted: false, until: held ?? handed };
+    const mine = { who, lease: null, until: now + seconds * 1_000 };
+    this.#held = mine;
+    const answer = await this.native.send({ type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds }).catch(() => null);
+    if (this.#held === mine) {
+      const granted = isRecord(answer) && answer.ok === true && answer.granted === true;
+      this.#held = granted ? { ...mine, lease: typeof answer.lease === "number" && Number.isSafeInteger(answer.lease) ? answer.lease : null } : null;
+    }
+    return answer;
+  }
+
+  release(who: string, wait: AO3Wait | Parameters<HistoryTurn["give"]>[0]): void {
+    const held = this.#held;
+    if (held === null || held.who !== who) return;
+    this.#held = null;
+    this.#handed = { by: who, until: this.clock.now() + HANDOVER_MS };
+    void this.native.send({
+      type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
+      ...(held.lease === null ? {} : { lease: held.lease }),
+      ...(wait === null ? {} : wait.code === "slow_down" ? { slowedUntil: wait.until } : { stoppedUntil: wait.until, stopReason: wait.code }),
+    }).catch(() => undefined);
+  }
+}
+
+export const AO3_TURN_MESSAGE = "TRACE_AO3_TURN";
+const SUMMARY_TURN_SECONDS = 15;
+
+export async function answerAo3Turn(turns: Ao3Turns, message: Record<string, unknown>, now: number): Promise<unknown> {
+  if (message.action === "take") {
+    const answer = await turns.take("summary", SUMMARY_TURN_SECONDS);
+    if (isRecord(answer) && answer.ok === true && answer.granted === true) return { ok: true, wait: 0, turn: true };
+    if (isRecord(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return { ok: true, wait: Math.max(1_000, answer.until - now) };
+    return { ok: true, wait: 0, turn: false };
+  }
+  if (message.action !== "give") return null;
+  const status = typeof message.status === "number" ? message.status : 0;
+  const asked = retryAfterMs(typeof message.retryAfter === "string" ? message.retryAfter : null, now) ?? 0;
+  turns.release("summary", typeof message.cfMitigated === "string" && message.cfMitigated.toLowerCase() === "challenge"
+    ? { code: "challenge", until: now + Math.max(REFUSAL_MS, asked) }
+    : status === 403 || status === 418 ? { code: "forbidden", until: now + Math.max(REFUSAL_MS, asked) }
+    : isBusyStatus(status) ? { code: "slow_down", until: now + Math.max(BUSY_FIRST_MS, asked) }
+    : null);
+  return { ok: true };
+}
+
+export function installAo3TurnMessages(runtime: RuntimePort, turns: Ao3Turns): void {
+  runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isRecord(message) || message.type !== AO3_TURN_MESSAGE || ao3TabSender(sender, runtime.id) === null) return false;
+    void answerAo3Turn(turns, message, Date.now()).then(sendResponse, () => sendResponse(null));
+    return true;
+  });
+}
+
+export function historyTurn(turns: Ao3Turns): HistoryTurn {
+  return {
+    take: async () => {
+      const answer = await turns.take("history", HISTORY_TURN_SECONDS);
+      return isRecord(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number" ? answer.until : null;
+    },
+    give: (wait) => turns.release("history", wait),
+  };
+}
+
 export interface TabPort {
   find(): Promise<ReaderTab | null>;
   run<T>(tabId: number, func: (...args: never[]) => unknown, args: readonly unknown[], timeoutMs: number): Promise<T | null | undefined>;
@@ -155,6 +237,7 @@ export interface NativeHandoffDeps {
   readonly random: () => number;
   newId(): string;
   sleep(ms: number): Promise<void>;
+  readonly turns?: Ao3Turns;
 }
 
 function fromTab(answer: TabAnswer | null | undefined): Fetched {
@@ -176,13 +259,12 @@ export class NativeCopyHandoff {
   #lastQueueAt = -Infinity;
   #leaseUnsupported = false;
   #stepTab: ReaderTab | null = null;
-  #held: { readonly lease: number | null } | null = null;
+  readonly #turns: Ao3Turns;
 
   constructor(private readonly deps: NativeHandoffDeps) {
+    this.#turns = deps.turns ?? new Ao3Turns(deps.native, deps.clock);
     const leased = async (timeoutMs: number, request: () => Promise<Fetched>): Promise<Fetched> => {
-      const lease = await deps.native.send({
-        type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds: Math.ceil(timeoutMs / 1_000) + 5,
-      }).catch(() => null);
+      const lease = await this.#turns.take("keep", Math.ceil(timeoutMs / 1_000) + 5);
       if (disabledAnswer(lease)) void this.#disable();
       if (isRecord(lease) && (lease.error === "unknown_message_type" || lease.error === "unsupported")) {
         if (!this.#leaseUnsupported) console.warn("Keep a Copy is off in Safari: this Trace app version can't share AO3 access.");
@@ -190,12 +272,10 @@ export class NativeCopyHandoff {
         void this.#disable();
       }
       if (!isRecord(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
-      this.#release(null);
-      this.#held = { lease: typeof lease.lease === "number" && Number.isSafeInteger(lease.lease) ? lease.lease : null };
       try {
         return await request();
       } catch (error) {
-        this.#release(null);
+        this.#turns.release("keep", null);
         throw error;
       }
     };
@@ -238,19 +318,8 @@ export class NativeCopyHandoff {
       },
       remove: async () => undefined,
       skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => undefined),
-      answered: (wait) => this.#release(wait),
+      answered: (wait) => this.#turns.release("keep", wait),
     }, NATIVE_DEFAULTS);
-  }
-
-  #release(wait: AO3Wait | null): void {
-    const held = this.#held;
-    if (held === null) return;
-    this.#held = null;
-    void this.deps.native.send({
-      type: KEEP_COPY_NATIVE.unlock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
-      ...(held.lease === null ? {} : { lease: held.lease }),
-      ...(wait === null ? {} : wait.code === "slow_down" ? { slowedUntil: wait.until } : { stoppedUntil: wait.until, stopReason: wait.code }),
-    }).catch(() => undefined);
   }
 
   async askQueue(force = false): Promise<boolean> {
@@ -428,6 +497,7 @@ export interface NativeKeepEnvironment {
   readonly indexedDB: IDBFactory;
   sendNative(message: Readonly<Record<string, unknown>>, timeoutMs: number): Promise<unknown>;
   newId(): string;
+  readonly turns?: Ao3Turns;
 }
 
 const NATIVE_ALARM = "trace-keep-a-copy-native";
@@ -495,6 +565,7 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
     random: Math.random,
     newId: () => env.newId(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    ...(env.turns ? { turns: env.turns } : {}),
   });
 
   let running = false;

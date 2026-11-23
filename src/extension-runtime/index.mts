@@ -19,7 +19,7 @@ import { installAo3HistoryImport, worksSince } from "./ao3-history-import-runtim
 import { historyParts, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
 import { storySaveActivity } from "./story-save-activity.mjs";
 import { installTraceKeepACopy } from "./keep-a-copy-library.mjs";
-import { installNativeKeepACopy, type NativeKeepEnvironment } from "./keep-a-copy-native.mjs";
+import { Ao3Turns, NATIVE_TIMEOUT_MS, historyTurn, installAo3TurnMessages, installNativeKeepACopy, type NativeKeepEnvironment } from "./keep-a-copy-native.mjs";
 export * from "./account-summary.mjs";
 export * from "./billing-conversion.mjs";
 export * from "./archive-readiness-status.mjs";
@@ -261,6 +261,15 @@ try {
       sessionArea: extension.storage.session ?? null,
     },
   });
+  const keep = extension as unknown as Parameters<typeof installTraceKeepACopy>[0];
+  const ao3Turns = __TRACE_KEEP_A_COPY__ &&
+    __TRACE_SESSION_MODE__ === "kernel" &&
+    !(keep.downloads !== undefined && keep.storage.onChanged !== undefined) &&
+    typeof extension.runtime.sendNativeMessage === "function" &&
+    extension.scripting?.executeScript !== undefined
+    ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS) }, Date)
+    : null;
+  if (ao3Turns) installAo3TurnMessages(extension.runtime, ao3Turns);
   if (
     __TRACE_AO3_HISTORY_IMPORT__ &&
     __TRACE_SESSION_MODE__ === "kernel" &&
@@ -286,6 +295,7 @@ try {
       ...(webHistoryHandoff ? { webHistory: { origin: __TRACE_WEB_ORIGIN__,
         answer: (message: unknown) => historySession.answerWebHistory(message),
         discard: () => webHistoryHandoff.discard() } } : {}),
+      ...(ao3Turns ? { turn: historyTurn(ao3Turns) } : {}),
     });
     webHistoryHandoff?.useSource(async (capturedAt, since) =>
       historyParts(worksSince(await historyImport.works(), since), capturedAt));
@@ -294,10 +304,9 @@ try {
     __TRACE_KEEP_A_COPY__ &&
     __TRACE_SESSION_MODE__ === "kernel"
   ) {
-    const keep = extension as unknown as Parameters<typeof installTraceKeepACopy>[0];
     if (keep.downloads !== undefined && keep.storage.onChanged !== undefined) {
       installTraceKeepACopy(keep, session);
-    } else if (typeof extension.runtime.sendNativeMessage === "function" && extension.scripting?.executeScript !== undefined) {
+    } else if (ao3Turns) {
       installNativeKeepACopy({
         tabs: extension.tabs as unknown as NativeKeepEnvironment["tabs"],
         scripting: extension.scripting as unknown as NativeKeepEnvironment["scripting"],
@@ -305,6 +314,7 @@ try {
         indexedDB: scope.indexedDB,
         sendNative: (message, timeoutMs) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, timeoutMs),
         newId: randomId,
+        turns: ao3Turns,
       });
     }
   }

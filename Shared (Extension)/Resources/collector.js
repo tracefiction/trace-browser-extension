@@ -1192,6 +1192,8 @@ var WORK_SUMMARY_BACKFILL_TIMEOUT_MS = 8_000;
 var WORK_SUMMARY_BACKFILL_BACKOFF_MS = 10 * 60 * 1000;
 var workSummaryBackfillInFlight = false;
 var workSummaryBackfillBackoffUntil = 0;
+var AO3_TURN_MESSAGE = "TRACE_AO3_TURN";
+var AO3_TURN_WAIT_MAX_MS = 16 * 60 * 1000;
 
 function workSummaryBackfillWorkId(item) {
   if (!item || item.src !== "ao3" || item.ctx !== "story") return null;
@@ -1248,12 +1250,13 @@ function fetchAo3Html(url, done) {
     return;
   }
   var settled = false;
+  var facts = null;
   var controller = typeof AbortController === "function" ? new AbortController() : null;
   var finish = function (summary, ok) {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    done(summary, ok);
+    done(summary, ok, facts);
   };
   var timer = setTimeout(function () {
     if (controller) controller.abort();
@@ -1269,6 +1272,14 @@ function fetchAo3Html(url, done) {
       });
     })
     .then(function (response) {
+      if (response) {
+        var headers = response.headers && typeof response.headers.get === "function" ? response.headers : null;
+        facts = {
+          status: response.status,
+          retryAfter: headers ? headers.get("retry-after") : null,
+          cfMitigated: headers ? headers.get("cf-mitigated") : null,
+        };
+      }
       if (!response || !response.ok) {
         finish(null, false);
         return null;
@@ -1291,9 +1302,9 @@ function fetchAo3WorkListing(workId, done) {
     return;
   }
   var query = encodeURIComponent("id:" + id);
-  fetchAo3Html(location.origin + "/works/search?work_search%5Bquery%5D=" + query, function (html, ok) {
+  fetchAo3Html(location.origin + "/works/search?work_search%5Bquery%5D=" + query, function (html, ok, facts) {
     if (!ok) {
-      done(null, false);
+      done(null, false, facts);
       return;
     }
     var item = null;
@@ -1304,13 +1315,36 @@ function fetchAo3WorkListing(workId, done) {
     } catch (_) {
       item = null;
     }
-    done(item && item.t ? item : null, true);
+    done(item && item.t ? item : null, true, facts);
   });
 }
 
 function fetchAo3WorkSummary(workId, done) {
-  fetchAo3WorkListing(workId, function (item, ok) {
-    done(item ? item.sm : null, ok);
+  fetchAo3WorkListing(workId, function (item, ok, facts) {
+    done(item ? item.sm : null, ok, facts);
+  });
+}
+
+function takeAo3Turn(go) {
+  sendCollectorMessage({ type: AO3_TURN_MESSAGE, action: "take" }, function (reply) {
+    var wait = reply && typeof reply.wait === "number" && isFinite(reply.wait) ? reply.wait : 0;
+    if (wait > 0) {
+      setTimeout(function () {
+        takeAo3Turn(go);
+      }, Math.min(wait, AO3_TURN_WAIT_MAX_MS));
+      return;
+    }
+    go(Boolean(reply && reply.turn === true));
+  });
+}
+
+function giveAo3Turn(facts) {
+  sendCollectorMessageBestEffort({
+    type: AO3_TURN_MESSAGE,
+    action: "give",
+    status: facts && typeof facts.status === "number" ? facts.status : null,
+    retryAfter: facts && typeof facts.retryAfter === "string" ? facts.retryAfter : null,
+    cfMitigated: facts && typeof facts.cfMitigated === "string" ? facts.cfMitigated : null,
   });
 }
 
@@ -1335,21 +1369,28 @@ function workSummaryBackfillItem(item, summary) {
 
 function backfillWorkSummaryNow(item, workId) {
   workSummaryBackfillInFlight = true;
-  fetchAo3WorkSummary(workId, function (summary, ok) {
-    workSummaryBackfillInFlight = false;
-    if (!ok) {
-      workSummaryBackfillBackoffUntil = Date.now() + WORK_SUMMARY_BACKFILL_BACKOFF_MS;
-      return;
-    }
-    if (!summary) return;
-    sendCollectorMessageBestEffort({
-      type: "TRACE_METADATA_BROADCAST",
-      payload: {
-        s: "ao3",
-        at: new Date().toISOString(),
-        item: workSummaryBackfillItem(item, summary),
-      },
+  takeAo3Turn(function (turn) {
+    fetchAo3WorkSummary(workId, function (summary, ok, facts) {
+      if (turn) giveAo3Turn(facts);
+      workSummaryBackfilled(item, summary, ok);
     });
+  });
+}
+
+function workSummaryBackfilled(item, summary, ok) {
+  workSummaryBackfillInFlight = false;
+  if (!ok) {
+    workSummaryBackfillBackoffUntil = Date.now() + WORK_SUMMARY_BACKFILL_BACKOFF_MS;
+    return;
+  }
+  if (!summary) return;
+  sendCollectorMessageBestEffort({
+    type: "TRACE_METADATA_BROADCAST",
+    payload: {
+      s: "ao3",
+      at: new Date().toISOString(),
+      item: workSummaryBackfillItem(item, summary),
+    },
   });
 }
 

@@ -315,7 +315,7 @@ test("collectAO3Work reads a one-shot's summary", () => {
 
 const CHAPTER_2_URL = "https://archiveofourown.org/works/99077201/chapters/990990002";
 
-function backfillHarness({ fetchImpl, prefs = {} } = {}) {
+function backfillHarness({ fetchImpl, prefs = {}, turn = () => ({ ok: true }) } = {}) {
   const dom = domFromFixture(path.join("ao3-work-summary", "chapter-2.html"), CHAPTER_2_URL);
   const sent = [];
   const fetchCalls = [];
@@ -324,7 +324,7 @@ function backfillHarness({ fetchImpl, prefs = {} } = {}) {
       onMessage: { addListener() {} },
       sendMessage(message, cb) {
         sent.push(message);
-        if (typeof cb === "function") cb({ ok: true });
+        if (typeof cb === "function") cb(message && message.type === "TRACE_AO3_TURN" ? turn(message) : { ok: true });
       },
       lastError: null,
     },
@@ -453,6 +453,34 @@ test("packaged scripts never open a work with the reader's session", () => {
   const opened = background.split("\n").filter((line) => line.includes("view_adult=true"));
   for (const line of opened) assert.match(line, /\?view_adult=true`, "page", "omit"\)/, line.trim());
   if (opened.length > 0) assert.match(background, /if \(credentials === "include" && !mayUseSession\(url\)\) credentials = "omit";/);
+});
+
+test("summary backfill waits its turn at AO3 in Safari and hands it back", async () => {
+  const takes = [];
+  const h = backfillHarness({
+    fetchImpl: () => Promise.resolve({ ok: false, status: 429, headers: new Map([["retry-after", "120"]]), text: () => Promise.resolve("") }),
+    turn: (message) => {
+      if (message.action === "take") takes.push(Date.now());
+      return message.action === "take" ? { ok: true, wait: takes.length === 1 ? 300 : 0, turn: true } : { ok: true };
+    },
+  });
+  assert.equal(h.maybeBackfillWorkSummary(h.item), true);
+  await delay(1_600);
+  assert.equal(h.fetchCalls.length, 0, "not while Keep a Copy has AO3");
+  await delay(500);
+  assert.equal(takes.length, 2);
+  assert.equal(h.fetchCalls.length, 1);
+  const gives = h.sent.filter((m) => m && m.type === "TRACE_AO3_TURN" && m.action === "give");
+  assert.deepEqual(gives.map(({ status, retryAfter }) => ({ status, retryAfter })), [{ status: 429, retryAfter: "120" }]);
+});
+
+test("summary backfill with nobody to ask reads AO3 as before", async () => {
+  const h = backfillHarness({ fetchImpl: okSearchResult("99077201", WORK_SUMMARY), turn: () => undefined });
+  assert.equal(h.maybeBackfillWorkSummary(h.item), true);
+  await delay(1_800);
+  assert.equal(h.fetchCalls.length, 1);
+  assert.equal(h.sent.filter((m) => m && m.type === "TRACE_AO3_TURN" && m.action === "give").length, 0);
+  assert.equal(h.sent.filter((m) => m && m.type === "TRACE_METADATA_BROADCAST").length, 1);
 });
 
 test("summary backfill keeps paragraphs from AO3 search", async () => {

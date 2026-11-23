@@ -12528,6 +12528,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const today = new Date(now);
     return `${today.getFullYear() - (today.getMonth() === 0 ? 1 : 0)}-01-01`;
   }
+  var REFUSAL_SHARED_MS = 15 * 6e4;
   var clone2 = (value) => structuredClone(value);
   function isRun(value) {
     if (!value || typeof value !== "object") return false;
@@ -12804,11 +12805,20 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           if (tabId !== null && tabId !== run.tabId) await this.#write(next);
           return { wait: next.timing.dueAt - now };
         }
+        const turn = this.#ports.turn;
+        const refused = turn === void 0 ? null : await turn.take().catch(() => null);
+        if (refused !== null) {
+          if (tabId !== null && tabId !== run.tabId) await this.#write(next);
+          return { wait: Math.max(1e3, refused - this.#ports.clock.now()) };
+        }
         const token = this.#ports.newId();
         next.inFlight = { token, at: now, page: next.nextPage };
         next.timing.dueAt = now + LOST_AFTER_MS;
         const failure6 = await this.#writeFailure(next);
-        if (failure6 !== null) return this.#pauseWith(next, failure6, now);
+        if (failure6 !== null) {
+          turn?.give(null);
+          return this.#pauseWith(next, failure6, now);
+        }
         return { fetch: historyPageURL(next.user, next.nextPage), token };
       });
       if ("stop" in instruction) await this.#alarm(false);
@@ -12825,13 +12835,17 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         next.inFlight = null;
         const now = this.#ports.clock.now();
         if (next.status !== "running") {
+          this.#ports.turn?.give(null);
           await this.#write(next);
           return this.#instruction(next);
         }
         const result = classifyHistoryAnswer(answer, next.user, page, now);
-        if (result.kind === "page") return this.#keep(next, page, result.read, now);
-        if (result.kind === "retry") return this.#retry(next, page, result, now);
-        return this.#pauseWith(next, result.code, now);
+        const told = result.kind === "page" ? this.#keep(next, page, result.read, now) : result.kind === "retry" ? this.#retry(next, page, result, now) : this.#pauseWith(next, result.code, now);
+        try {
+          return await told;
+        } finally {
+          this.#ports.turn?.give(result.kind === "retry" && result.code !== "network" ? { code: "slow_down", until: next.timing.dueAt } : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + REFUSAL_SHARED_MS } : null);
+        }
       });
       if ("stop" in instruction) await this.#alarm(false);
       return instruction;
@@ -13419,6 +13433,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       account: environment.account,
       saveActivity: environment.saveActivity,
       ...environment.reviewOnWeb === void 0 ? {} : { yearFirst: environment.reviewOnWeb },
+      ...environment.turn === void 0 ? {} : { turn: environment.turn },
       async ensureLoop(sourceTabId) {
         const tab = await ao3Tab(sourceTabId);
         if (typeof tab === "string") return "failed";
@@ -15740,6 +15755,73 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     return typeof next === "number" && Number.isSafeInteger(next) && next >= 0 && next <= parts ? next : null;
   }
   var samePlace = (a, b) => a.id === b.id && a.windowId === b.windowId && a.incognito === b.incognito;
+  var HANDOVER_MS = 6e3;
+  var HISTORY_TURN_SECONDS = Math.ceil((REQUEST_TIMEOUT_MS9 + 5e3) / 1e3) + 5;
+  var Ao3Turns = class {
+    constructor(native, clock) {
+      this.native = native;
+      this.clock = clock;
+    }
+    #held = null;
+    #handed = null;
+    async take(who, seconds) {
+      const now = this.clock.now();
+      const held = this.#held !== null && this.#held.who !== who && this.#held.until > now ? this.#held.until : null;
+      const handed = this.#handed !== null && this.#handed.by !== who && this.#handed.until > now ? this.#handed.until : null;
+      if (held !== null || handed !== null) return { ok: true, granted: false, until: held ?? handed };
+      const mine = { who, lease: null, until: now + seconds * 1e3 };
+      this.#held = mine;
+      const answer = await this.native.send({ type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds }).catch(() => null);
+      if (this.#held === mine) {
+        const granted = isRecord28(answer) && answer.ok === true && answer.granted === true;
+        this.#held = granted ? { ...mine, lease: typeof answer.lease === "number" && Number.isSafeInteger(answer.lease) ? answer.lease : null } : null;
+      }
+      return answer;
+    }
+    release(who, wait) {
+      const held = this.#held;
+      if (held === null || held.who !== who) return;
+      this.#held = null;
+      this.#handed = { by: who, until: this.clock.now() + HANDOVER_MS };
+      void this.native.send({
+        type: KEEP_COPY_NATIVE.unlock,
+        protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
+        ...held.lease === null ? {} : { lease: held.lease },
+        ...wait === null ? {} : wait.code === "slow_down" ? { slowedUntil: wait.until } : { stoppedUntil: wait.until, stopReason: wait.code }
+      }).catch(() => void 0);
+    }
+  };
+  var AO3_TURN_MESSAGE = "TRACE_AO3_TURN";
+  var SUMMARY_TURN_SECONDS = 15;
+  async function answerAo3Turn(turns, message, now) {
+    if (message.action === "take") {
+      const answer = await turns.take("summary", SUMMARY_TURN_SECONDS);
+      if (isRecord28(answer) && answer.ok === true && answer.granted === true) return { ok: true, wait: 0, turn: true };
+      if (isRecord28(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return { ok: true, wait: Math.max(1e3, answer.until - now) };
+      return { ok: true, wait: 0, turn: false };
+    }
+    if (message.action !== "give") return null;
+    const status2 = typeof message.status === "number" ? message.status : 0;
+    const asked = retryAfterMs(typeof message.retryAfter === "string" ? message.retryAfter : null, now) ?? 0;
+    turns.release("summary", typeof message.cfMitigated === "string" && message.cfMitigated.toLowerCase() === "challenge" ? { code: "challenge", until: now + Math.max(REFUSAL_MS, asked) } : status2 === 403 || status2 === 418 ? { code: "forbidden", until: now + Math.max(REFUSAL_MS, asked) } : isBusyStatus(status2) ? { code: "slow_down", until: now + Math.max(BUSY_FIRST_MS, asked) } : null);
+    return { ok: true };
+  }
+  function installAo3TurnMessages(runtime, turns) {
+    runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (!isRecord28(message) || message.type !== AO3_TURN_MESSAGE || ao3TabSender(sender, runtime.id) === null) return false;
+      void answerAo3Turn(turns, message, Date.now()).then(sendResponse, () => sendResponse(null));
+      return true;
+    });
+  }
+  function historyTurn(turns) {
+    return {
+      take: async () => {
+        const answer = await turns.take("history", HISTORY_TURN_SECONDS);
+        return isRecord28(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number" ? answer.until : null;
+      },
+      give: (wait) => turns.release("history", wait)
+    };
+  }
   function fromTab(answer) {
     if (answer === void 0) return { kind: "failed", code: "busy" };
     if (!isRecord28(answer)) return { kind: "failed", code: "lost" };
@@ -15751,12 +15833,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var NativeCopyHandoff = class {
     constructor(deps) {
       this.deps = deps;
+      this.#turns = deps.turns ?? new Ao3Turns(deps.native, deps.clock);
       const leased = async (timeoutMs, request2) => {
-        const lease = await deps.native.send({
-          type: KEEP_COPY_NATIVE.lock,
-          protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
-          seconds: Math.ceil(timeoutMs / 1e3) + 5
-        }).catch(() => null);
+        const lease = await this.#turns.take("keep", Math.ceil(timeoutMs / 1e3) + 5);
         if (disabledAnswer(lease)) void this.#disable();
         if (isRecord28(lease) && (lease.error === "unknown_message_type" || lease.error === "unsupported")) {
           if (!this.#leaseUnsupported) console.warn("Keep a Copy is off in Safari: this Trace app version can't share AO3 access.");
@@ -15764,12 +15843,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           void this.#disable();
         }
         if (!isRecord28(lease) || lease.ok !== true || lease.granted !== true) return { kind: "failed", code: "busy" };
-        this.#release(null);
-        this.#held = { lease: typeof lease.lease === "number" && Number.isSafeInteger(lease.lease) ? lease.lease : null };
         try {
           return await request2();
         } catch (error) {
-          this.#release(null);
+          this.#turns.release("keep", null);
           throw error;
         }
       };
@@ -15811,7 +15888,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         },
         remove: async () => void 0,
         skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => void 0),
-        answered: (wait) => this.#release(wait)
+        answered: (wait) => this.#turns.release("keep", wait)
       }, NATIVE_DEFAULTS);
     }
     engine;
@@ -15821,18 +15898,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #lastQueueAt = -Infinity;
     #leaseUnsupported = false;
     #stepTab = null;
-    #held = null;
-    #release(wait) {
-      const held = this.#held;
-      if (held === null) return;
-      this.#held = null;
-      void this.deps.native.send({
-        type: KEEP_COPY_NATIVE.unlock,
-        protocolVersion: KEEP_COPY_PROTOCOL_VERSION,
-        ...held.lease === null ? {} : { lease: held.lease },
-        ...wait === null ? {} : wait.code === "slow_down" ? { slowedUntil: wait.until } : { stoppedUntil: wait.until, stopReason: wait.code }
-      }).catch(() => void 0);
-    }
+    #turns;
     async askQueue(force = false) {
       const now = this.deps.clock.now();
       if (!force && now - this.#lastQueueAt < QUEUE_EVERY_MS) return (await this.engine.view()).waiting > 0;
@@ -16045,7 +16111,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       clock: Date,
       random: Math.random,
       newId: () => env.newId(),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      ...env.turns ? { turns: env.turns } : {}
     });
     let running = false;
     let timer = null;
@@ -16239,6 +16306,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         sessionArea: extension.storage.session ?? null
       }
     });
+    const keep = extension;
+    const ao3Turns = !(keep.downloads !== void 0 && keep.storage.onChanged !== void 0) && typeof extension.runtime.sendNativeMessage === "function" && extension.scripting?.executeScript !== void 0 ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS2) }, Date) : null;
+    if (ao3Turns) installAo3TurnMessages(extension.runtime, ao3Turns);
     if (extension.scripting !== void 0) {
       const historySession = session;
       const historyImport = installAo3HistoryImport({
@@ -16261,22 +16331,23 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           origin: "https://www.tracefiction.com",
           answer: (message) => historySession.answerWebHistory(message),
           discard: () => webHistoryHandoff.discard()
-        } } : {}
+        } } : {},
+        ...ao3Turns ? { turn: historyTurn(ao3Turns) } : {}
       });
       webHistoryHandoff?.useSource(async (capturedAt, since) => historyParts(worksSince(await historyImport.works(), since), capturedAt));
     }
     if (true) {
-      const keep = extension;
       if (keep.downloads !== void 0 && keep.storage.onChanged !== void 0) {
         installTraceKeepACopy(keep, session);
-      } else if (typeof extension.runtime.sendNativeMessage === "function" && extension.scripting?.executeScript !== void 0) {
+      } else if (ao3Turns) {
         installNativeKeepACopy({
           tabs: extension.tabs,
           scripting: extension.scripting,
           alarms: extension.alarms,
           indexedDB: scope.indexedDB,
           sendNative: (message, timeoutMs) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, timeoutMs),
-          newId: randomId
+          newId: randomId,
+          turns: ao3Turns
         });
       }
     }

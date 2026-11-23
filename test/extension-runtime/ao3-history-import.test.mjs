@@ -90,6 +90,7 @@ function harness({
   account = { id: ACCOUNT },
   instance = "1",
   yearFirst,
+  turn,
 } = {}) {
   const requests = [];
   const loops = [];
@@ -118,6 +119,7 @@ function harness({
     async ensureLoop(tabId) { loops.push(tabId); return "started"; },
     alarm: { start() {}, stop() {} },
     ...(yearFirst ? { yearFirst } : {}),
+    ...(turn ? { turn } : {}),
   });
   async function drive({ tabId = TAB, limit = 300, until = () => false } = {}) {
     for (let index = 0; index < limit; index += 1) {
@@ -470,6 +472,51 @@ test("429 waits Retry-After, backs off, pauses after three", async () => {
   assert.equal(run.reason, "rate_limited");
   assert.equal(run.timing.gapMs, Math.min(MAX_PAGE_GAP_MS, PAGE_GAP_MS * 2 ** MAX_CONSECUTIVE_RETRIES));
   assert.equal(run.counts.pages, 2);
+});
+
+test("a History page waits while Keep a Copy or the app has AO3", async () => {
+  const clock = fakeClock();
+  const held = { until: clock.now() + 40_000 };
+  const given = [];
+  const turn = {
+    take: async () => (clock.now() < held.until ? held.until : null),
+    give: (wait) => given.push(wait),
+  };
+  const slow = ({ url }) => answer(page([]), { url, status: 429, retryAfter: "120" });
+  const h = harness({ clock, turn, answers: [ok([work(99800001)], 2), slow, ok([work(99800002)])] });
+  await h.history.start(USER, TAB);
+  const first = await h.history.tick(TAB);
+  assert.deepEqual(first, { wait: 40_000 });
+  assert.equal(runOf(h.store).inFlight, null);
+  await h.drive();
+  assert.equal(h.requests[0].at, held.until, "asked as soon as its turn came");
+  assert.equal(h.requests.length, 3);
+  assert.deepEqual(given.map((wait) => wait && wait.code), [null, "slow_down", null]);
+  assert.equal(given[1].until, h.requests[2].at, "the app is told when the next page is asked for");
+  assert.equal(runOf(h.store).status, "finished");
+});
+
+test("a History refusal is passed on as a 15-minute stop", async () => {
+  const clock = fakeClock();
+  const given = [];
+  const challenge = ({ url }) => answer(page([work(99800001)]), { url, cfMitigated: "challenge" });
+  const h = harness({ clock, turn: { take: async () => null, give: (wait) => given.push(wait) }, answers: [challenge] });
+  await h.history.start(USER, TAB);
+  await h.drive();
+  assert.deepEqual(given, [{ code: "challenge", until: h.requests[0].at + 15 * 60_000 }]);
+});
+
+test("with no app to ask, a History import reads exactly as before", async () => {
+  const run = async (turn) => {
+    const slow = ({ url }) => answer(page([]), { url, status: 503, retryAfter: "90" });
+    const h = harness({ ...(turn ? { turn } : {}), answers: [ok([work(99800001)], 2), slow, ok([work(99800002)], 3), ok([work(99800003)])] });
+    await h.history.start(USER, TAB);
+    await h.drive();
+    return h.requests;
+  };
+  const before = await run(null);
+  assert.equal(before.length, 4);
+  assert.deepEqual(await run({ take: async () => null, give: () => undefined }), before);
 });
 
 test("Retry-After over 15 minutes pauses for the reader", async () => {

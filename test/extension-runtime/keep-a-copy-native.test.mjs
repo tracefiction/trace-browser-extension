@@ -4,6 +4,8 @@ import test from "node:test";
 
 import { COPY_FOLDER, AO3_ORIGIN, lockedFileURL, lockedVersion } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
 import {
+  AO3_TURN_MESSAGE,
+  Ao3Turns,
   KEEP_COPY_NATIVE,
   KEEP_COPY_PROTOCOL_VERSION,
   MAX_QUEUE_WORKS,
@@ -14,6 +16,8 @@ import {
   ackedIndex,
   partCount,
   readQueueAnswer,
+  answerAo3Turn,
+  historyTurn,
   readerTab,
   tabRunner,
 } from "../../.trace-build/extension-runtime/keep-a-copy-native.mjs";
@@ -155,7 +159,7 @@ async function until(ready, what, step = async () => undefined) {
   }
 }
 
-function harness({ app, site, store = new IndexedDbKeepStore(new IDBFactory(), IDBKeyRange), tab = TAB }) {
+function harness({ app, site, store = new IndexedDbKeepStore(new IDBFactory(), IDBKeyRange), tab = TAB, turns }) {
   const box = { now: NOW, store, site, app, partReads: [], tab };
   let ids = 0;
   const realFetch = globalThis.fetch;
@@ -181,6 +185,7 @@ function harness({ app, site, store = new IndexedDbKeepStore(new IDBFactory(), I
     random: () => 0,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`,
     sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
+    ...(turns ? { turns } : {}),
   });
   box.drain = async (max = 200) => {
     for (let i = 0; i < max; i += 1) {
@@ -447,6 +452,81 @@ test("an old shared hour is cut once, as the store's own was", async () => {
   await box.handoff.engine.tick();
   await box.handoff.askQueue(true);
   assert.equal((await box.handoff.engine.view()).stopped.until, NOW + 60 * 60_000, "after that, a shared hour is AO3's");
+});
+
+test("Keep a Copy and a History import take turns at AO3, with the gap", async () => {
+  const app = fakeApp({ works: [] });
+  let now = NOW;
+  const turns = new Ao3Turns({ send: (message) => app.send(structuredClone(message)) }, { now: () => now });
+  const history = historyTurn(turns);
+  assert.equal((await turns.take("keep", 30)).granted, true);
+  assert.equal(await history.take(), NOW + 30_000, "History waits for Keep a Copy's request");
+  now += 5_000;
+  turns.release("keep", null);
+  assert.equal(await history.take(), now + 6_000, "and for the gap after it");
+  now += 6_000;
+  assert.equal(await history.take(), null);
+  assert.deepEqual(await turns.take("keep", 30), { ok: true, granted: false, until: now + 30_000 }, "Keep a Copy waits for History's request");
+  history.give({ code: "slow_down", until: now + 60_000 });
+  assert.deepEqual(app.unlocks.at(-1), { type: KEEP_COPY_NATIVE.unlock, protocolVersion: 2, lease: NOW + 2, slowedUntil: now + 60_000 });
+  assert.equal((await turns.take("keep", 30)).granted, false);
+  now += 6_000;
+  assert.equal((await turns.take("keep", 30)).granted, true);
+  turns.release("keep", null);
+  now += 6_000;
+  assert.equal(await history.take(), null);
+  now += 31_000;
+  app.leaseHeld = false;
+  assert.equal((await turns.take("keep", 30)).granted, true, "a turn never handed back runs out");
+  turns.release("keep", null);
+  app.disabledBegin = true;
+  now += 6_000;
+  assert.equal(await history.take(), null, "with Keep a Copy off, History reads as it always has");
+});
+
+test("a story's summary lookup takes its turn at AO3 too", async () => {
+  const app = fakeApp({ works: [] });
+  let now = NOW;
+  const turns = new Ao3Turns({ send: (message) => app.send(structuredClone(message)) }, { now: () => now });
+  const ask = (fields) => answerAo3Turn(turns, { type: AO3_TURN_MESSAGE, ...fields }, now);
+  assert.equal((await turns.take("keep", 30)).granted, true);
+  assert.deepEqual(await ask({ action: "take" }), { ok: true, wait: 30_000 });
+  turns.release("keep", null);
+  now += 6_000;
+  assert.deepEqual(await ask({ action: "take" }), { ok: true, wait: 0, turn: true });
+  assert.deepEqual(await ask({ action: "give", status: 429, retryAfter: "120", cfMitigated: null }), { ok: true });
+  assert.deepEqual(app.unlocks.at(-1).slowedUntil, now + 120_000);
+  now += 6_000;
+  await ask({ action: "take" });
+  await ask({ action: "give", status: 403, retryAfter: null, cfMitigated: null });
+  assert.deepEqual([app.unlocks.at(-1).stoppedUntil, app.unlocks.at(-1).stopReason], [now + 15 * 60_000, "forbidden"]);
+  now += 6_000;
+  await ask({ action: "take" });
+  await ask({ action: "give", status: 200, retryAfter: null, cfMitigated: null });
+  assert.equal(app.unlocks.at(-1).slowedUntil, undefined);
+  assert.equal(app.unlocks.at(-1).stoppedUntil, undefined);
+  app.disabledBegin = true;
+  now += 6_000;
+  assert.deepEqual(await ask({ action: "take" }), { ok: true, wait: 0, turn: false }, "with Keep a Copy off, it reads as before");
+  assert.equal(await ask({ action: "other" }), null);
+});
+
+test("Keep a Copy waits while a History page is read, then carries on", async () => {
+  const site = ao3({ [workURL("99800092")]: workPage("99800092"), [fileURL("99800092")]: epub(1_000) });
+  const app = fakeApp({ works: [{ workId: "99800092", reason: "refused", pace: "reader" }] });
+  const turns = new Ao3Turns({ send: (message) => app.send(structuredClone(message)) }, { now: () => box.now });
+  const box = harness({ app, site, turns });
+  const history = historyTurn(turns);
+  await box.handoff.askQueue(true);
+  assert.equal(await history.take(), null);
+  const wait = await box.handoff.engine.tick();
+  assert.deepEqual(site.requests, []);
+  assert.equal((await box.handoff.engine.view()).stopped, null);
+  history.give(null);
+  box.now += wait;
+  await box.drain();
+  assert.deepEqual(site.requests, [workURL("99800092"), fileURL("99800092")]);
+  assert.equal(await history.take(), null, "and hands AO3 back");
 });
 
 test("AO3 is read only while the app allows it", async () => {

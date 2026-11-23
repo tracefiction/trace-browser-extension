@@ -5,6 +5,7 @@ import {
   Ao3HistoryImport,
   REQUEST_TIMEOUT_MS,
   type HistoryRunView,
+  type HistoryTurn,
 } from "./ao3-history-import.mjs";
 import {
   AO3_USERNAME_PATTERN,
@@ -328,6 +329,7 @@ export interface HistoryImportEnvironment {
     readonly discard: () => Promise<void>;
   };
   readonly store?: HistoryStore;
+  readonly turn?: HistoryTurn;
 }
 
 export type SheetError =
@@ -407,6 +409,7 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     account: environment.account,
     saveActivity: environment.saveActivity,
     ...(environment.reviewOnWeb === undefined ? {} : { yearFirst: environment.reviewOnWeb }),
+    ...(environment.turn === undefined ? {} : { turn: environment.turn }),
     async ensureLoop(sourceTabId) {
       const tab = await ao3Tab(sourceTabId);
       if (typeof tab === "string") return "failed";

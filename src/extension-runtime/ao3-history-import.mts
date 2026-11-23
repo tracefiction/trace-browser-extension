@@ -121,7 +121,15 @@ export interface HistoryImportPorts {
   readonly ensureLoop?: (tabId: number) => Promise<"started" | "running" | "failed">;
   readonly yearFirst?: () => Promise<boolean>;
   readonly alarm?: { start(): Promise<void> | void; stop(): Promise<void> | void };
+  readonly turn?: HistoryTurn;
 }
+
+export interface HistoryTurn {
+  take(): Promise<number | null>;
+  give(wait: { readonly code: "slow_down" | "challenge" | "forbidden"; readonly until: number } | null): void;
+}
+
+const REFUSAL_SHARED_MS = 15 * 60_000;
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -404,11 +412,20 @@ export class Ao3HistoryImport {
         if (tabId !== null && tabId !== run.tabId) await this.#write(next);
         return { wait: next.timing.dueAt - now };
       }
+      const turn = this.#ports.turn;
+      const refused = turn === undefined ? null : await turn.take().catch(() => null);
+      if (refused !== null) {
+        if (tabId !== null && tabId !== run.tabId) await this.#write(next);
+        return { wait: Math.max(1_000, refused - this.#ports.clock.now()) };
+      }
       const token = this.#ports.newId();
       next.inFlight = { token, at: now, page: next.nextPage };
       next.timing.dueAt = now + LOST_AFTER_MS;
       const failure = await this.#writeFailure(next);
-      if (failure !== null) return this.#pauseWith(next, failure, now);
+      if (failure !== null) {
+        turn?.give(null);
+        return this.#pauseWith(next, failure, now);
+      }
       return { fetch: historyPageURL(next.user, next.nextPage), token };
     });
     if ("stop" in instruction) await this.#alarm(false);
@@ -426,13 +443,21 @@ export class Ao3HistoryImport {
       next.inFlight = null;
       const now = this.#ports.clock.now();
       if (next.status !== "running") {
+        this.#ports.turn?.give(null);
         await this.#write(next);
         return this.#instruction(next);
       }
       const result = classifyHistoryAnswer(answer, next.user, page, now);
-      if (result.kind === "page") return this.#keep(next, page, result.read, now);
-      if (result.kind === "retry") return this.#retry(next, page, result, now);
-      return this.#pauseWith(next, result.code, now);
+      const told = result.kind === "page" ? this.#keep(next, page, result.read, now)
+        : result.kind === "retry" ? this.#retry(next, page, result, now)
+        : this.#pauseWith(next, result.code, now);
+      try {
+        return await told;
+      } finally {
+        this.#ports.turn?.give(result.kind === "retry" && result.code !== "network" ? { code: "slow_down", until: next.timing.dueAt }
+          : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + REFUSAL_SHARED_MS }
+          : null);
+      }
     });
     if ("stop" in instruction) await this.#alarm(false);
     return instruction;
