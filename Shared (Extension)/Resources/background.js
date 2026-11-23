@@ -13867,7 +13867,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var FORMAT_OFF_MS = 216e5;
   var MISSES_MAX = 10;
   var SAVE_FAILS_MAX = 3;
-  var PACER_RULES = 2;
+  var PACER_RULES = 3;
   var KEEP_A_COPY_MESSAGE = {
     page: "KEEP_A_COPY_PAGE",
     view: "KEEP_A_COPY_VIEW",
@@ -14205,19 +14205,23 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       pacer: { dueAt: 0, window: { startedAt: now, reads: 0 }, retries: 0, misses: 0, stopped: null, lastCheckAt: now, rules: PACER_RULES }
     };
   }
+  function oldHour(code, until, now) {
+    return (code === "slow_down" || code === "wrong_host") && until - now > PAUSE_MS && until - now <= STOP_MS2;
+  }
   function onTodaysRules(pacer, now) {
     pacer.retries = 0;
     pacer.misses = 0;
     delete pacer.failures;
     delete pacer.failedSaves;
     delete pacer.stopsInARow;
-    delete pacer.slowedUntil;
+    const asked = (pacer.slowedUntil ?? 0) > now ? pacer.slowedUntil : 0;
+    if (!asked) delete pacer.slowedUntil;
     const cut = now + PAUSE_MS;
     const stopped = pacer.stopped;
-    if (stopped && (stopped.code === "slow_down" || stopped.code === "wrong_host" || stopped.code === "unreadable") && stopped.until > cut) {
+    if (stopped && (oldHour(stopped.code, stopped.until, now) || stopped.code === "unreadable" && stopped.until > cut)) {
       pacer.stopped = { code: stopped.code, until: cut, ...stopped.fromAO3 ? { fromAO3: true } : {} };
     }
-    if (!pacer.stopped && pacer.dueAt > now + PAGE_GAP_MS) pacer.dueAt = now + PAGE_GAP_MS;
+    if (!pacer.stopped) pacer.dueAt = Math.max(Math.min(pacer.dueAt, now + REQUEST_GAP_MS2), asked);
     pacer.rules = PACER_RULES;
   }
   function isState(value) {
@@ -14249,13 +14253,17 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #dirty = /* @__PURE__ */ new Set();
     #settingsChanged = false;
     #told = null;
+    #broughtIn = false;
     async #load() {
       if (!this.#state) {
         const scope2 = this.#scope;
         const stored = scope2 === null ? void 0 : await this.ports.read(scope2);
         const pacer = stored?.pacer;
         this.#state ??= isState(stored) ? { ...stored, settings: { ...this.defaults, ...stored.settings }, pending: stored.pending ?? null } : { ...newState(this.ports.clock.now(), this.defaults), ...typeof pacer?.dueAt === "number" ? { pacer } : {} };
-        if (this.#state.pacer.rules !== PACER_RULES) onTodaysRules(this.#state.pacer, this.ports.clock.now());
+        if (this.#state.pacer.rules !== PACER_RULES) {
+          onTodaysRules(this.#state.pacer, this.ports.clock.now());
+          this.#broughtIn = true;
+        }
       }
       return this.#state;
     }
@@ -14550,7 +14558,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     holdUntil(until, code) {
       return this.#serial((state) => {
         const now = this.ports.clock.now();
-        const capped = Math.min(until, now + STOP_MAX_MS);
+        const old = this.#broughtIn && oldHour(code, until, now);
+        this.#broughtIn = false;
+        const capped = Math.min(old ? now + PAUSE_MS : until, now + STOP_MAX_MS);
         if (capped <= now || capped <= (state.pacer.stopped?.until ?? 0)) return;
         state.pacer.stopped = { code, until: capped };
         if (code === "format_off") {
@@ -14562,6 +14572,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     tick() {
       return this.#serial(async (state) => {
         this.#told = null;
+        this.#broughtIn = false;
         try {
           return await this.#step(state);
         } finally {
@@ -14731,7 +14742,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       } else if (verdict.kind === "retry") {
         pacer.retries += 1;
         if (!verdict.offline) pacer.busySince ??= after;
-        pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(pacer.retries === 1 ? BUSY_FIRST_MS : BUSY_EVERY_MS, timeFromAO3 ? verdict.waitMs ?? 0 : 0));
+        pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(pacer.retries === 1 ? BUSY_FIRST_MS : BUSY_EVERY_MS, pace === "check" ? REQUEST_GAP_MS2 : 0, timeFromAO3 ? verdict.waitMs ?? 0 : 0));
         if (timeFromAO3) pacer.slowedUntil = pacer.dueAt;
         if (!verdict.network) {
           pacer.wideGap = pacer.wideGap === void 0 ? WIDE_GAP_MS : WIDE_GAP_MAX_MS;

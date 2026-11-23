@@ -2610,28 +2610,61 @@ test("an old store takes the setting from build defaults", async () => {
   assert.equal((await box.engine.view()).settings.locked, false);
 });
 
-test("an old store's hour and counts come onto these rules once", async () => {
-  const box = harness();
-  const old = newState(NOW);
-  delete old.pacer.rules;
-  Object.assign(old.pacer, { retries: 2, misses: 2, failures: 3, failedSaves: 1, stopsInARow: 1, dueAt: NOW + 600_000, stopped: { code: "slow_down", until: NOW + STOP_MS, unavailable: true } });
-  box.stored = old;
-  box.engine = new KeepACopy(box.ports);
+test("an old store's slow-down stop drops to 15 minutes, refusals are kept", async () => {
+  const load = async (pacer, rules) => {
+    const box = harness();
+    const old = newState(NOW);
+    if (rules === undefined) delete old.pacer.rules;
+    else old.pacer.rules = rules;
+    Object.assign(old.pacer, pacer);
+    box.stored = old;
+    box.engine = new KeepACopy(box.ports);
+    return box;
+  };
+  const box = await load({ retries: 2, misses: 2, failures: 3, failedSaves: 1, stopsInARow: 1, dueAt: NOW + 600_000, stopped: { code: "slow_down", until: NOW + STOP_MS, unavailable: true } });
   const view = await box.engine.view();
   assert.equal(view.stopped.until, NOW + PAUSE_MS);
   await box.engine.noteUser(USER);
   const { pacer } = box.stored;
   assert.deepEqual([pacer.retries, pacer.misses, pacer.failures, pacer.failedSaves, pacer.stopsInARow], [0, 0, undefined, undefined, undefined]);
   assert.equal(pacer.stopped.until, NOW + PAUSE_MS);
-  for (const code of ["challenge", "forbidden"]) {
-    const kept = harness();
-    const state = newState(NOW);
-    delete state.pacer.rules;
-    state.pacer.stopped = { code, until: NOW + STOP_MS };
-    kept.stored = state;
-    kept.engine = new KeepACopy(kept.ports);
-    assert.equal((await kept.engine.view()).stopped.until, NOW + STOP_MS);
+  assert.equal(pacer.rules, 3);
+  for (const rules of [undefined, 2]) {
+    for (const [what, stopped, until] of [
+      ["the old hour", { code: "wrong_host", until: NOW + 40 * 60_000 }, NOW + PAUSE_MS],
+      ["AO3's two hours", { code: "slow_down", until: NOW + 2 * STOP_MS, fromAO3: true }, NOW + 2 * STOP_MS],
+      ["ten minutes", { code: "slow_down", until: NOW + 10 * 60_000 }, NOW + 10 * 60_000],
+      ["a refusal", { code: "challenge", until: NOW + STOP_MS }, NOW + STOP_MS],
+      ["a refusal", { code: "forbidden", until: NOW + STOP_MS }, NOW + STOP_MS],
+    ]) {
+      const kept = await load({ stopped }, rules);
+      assert.equal((await kept.engine.view()).stopped.until, until, `${what}, rules ${rules}`);
+    }
   }
+  const asked = await load({ dueAt: NOW + 3_600_000, slowedUntil: NOW + 3_600_000 }, 2);
+  await asked.engine.noteUser(USER);
+  assert.equal(asked.stored.pacer.slowedUntil, NOW + 3_600_000, "AO3's own Retry-After");
+  assert.equal(asked.stored.pacer.dueAt, NOW + 3_600_000);
+  const recheck = await load({ dueAt: NOW + 30_000 }, 2);
+  await recheck.engine.noteUser(USER);
+  assert.equal(recheck.stored.pacer.dueAt, NOW + 30_000, "a recheck's 30 seconds");
+  const backedOff = await load({ dueAt: NOW + 600_000 }, 2);
+  await backedOff.engine.noteUser(USER);
+  assert.equal(backedOff.stored.pacer.dueAt, NOW + 30_000);
+  const today = await load({ dueAt: NOW + 600_000, stopped: { code: "slow_down", until: NOW + STOP_MS } }, 3);
+  assert.equal((await today.engine.view()).stopped.until, NOW + STOP_MS, "brought in once");
+});
+
+test("a busy recheck waits at least its 30 seconds", async () => {
+  const box = harness({ [workURL("99800001")]: html(workURL("99800001"), "Retry later", 429) });
+  await box.engine.want([{ workId: "99800001", have: null, pace: "check" }]);
+  const waits = [];
+  for (let i = 0; i < 3; i += 1) {
+    const wait = await box.engine.tick();
+    waits.push(wait);
+    box.now += wait;
+  }
+  assert.deepEqual(waits, [30_000, BUSY_EVERY_MS, BUSY_EVERY_MS]);
 });
 
 test("works titled \"Just a Moment\" or \"Please Wait\" are copied", async () => {

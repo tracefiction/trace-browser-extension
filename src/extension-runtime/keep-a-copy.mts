@@ -29,7 +29,7 @@ export const STOP_MAX_MS = 24 * 60 * 60_000;
 export const FORMAT_OFF_MS = 21_600_000;
 export const MISSES_MAX = 10;
 const SAVE_FAILS_MAX = 3;
-const PACER_RULES = 2;
+const PACER_RULES = 3;
 export const KEEP_A_COPY_MESSAGE = {
   page: "KEEP_A_COPY_PAGE",
   view: "KEEP_A_COPY_VIEW",
@@ -612,19 +612,24 @@ export function newState(now: number, defaults: Settings = DEFAULT_SETTINGS): Ke
   };
 }
 
+function oldHour(code: StopCode, until: number, now: number): boolean {
+  return (code === "slow_down" || code === "wrong_host") && until - now > PAUSE_MS && until - now <= STOP_MS;
+}
+
 function onTodaysRules(pacer: KeepState["pacer"], now: number): void {
   pacer.retries = 0;
   pacer.misses = 0;
   delete pacer.failures;
   delete pacer.failedSaves;
   delete pacer.stopsInARow;
-  delete pacer.slowedUntil;
+  const asked = (pacer.slowedUntil ?? 0) > now ? pacer.slowedUntil as number : 0;
+  if (!asked) delete pacer.slowedUntil;
   const cut = now + PAUSE_MS;
   const stopped = pacer.stopped;
-  if (stopped && (stopped.code === "slow_down" || stopped.code === "wrong_host" || stopped.code === "unreadable") && stopped.until > cut) {
+  if (stopped && (oldHour(stopped.code, stopped.until, now) || (stopped.code === "unreadable" && stopped.until > cut))) {
     pacer.stopped = { code: stopped.code, until: cut, ...(stopped.fromAO3 ? { fromAO3: true as const } : {}) };
   }
-  if (!pacer.stopped && pacer.dueAt > now + PAGE_GAP_MS) pacer.dueAt = now + PAGE_GAP_MS;
+  if (!pacer.stopped) pacer.dueAt = Math.max(Math.min(pacer.dueAt, now + REQUEST_GAP_MS), asked);
   pacer.rules = PACER_RULES;
 }
 
@@ -728,6 +733,7 @@ export class KeepACopy {
   #dirty = new Set<string>();
   #settingsChanged = false;
   #told: AO3Wait | null = null;
+  #broughtIn = false;
 
   constructor(private readonly ports: KeepPorts, private readonly defaults: Settings = DEFAULT_SETTINGS, scope: Scope = "") {
     this.#scope = scope;
@@ -740,7 +746,10 @@ export class KeepACopy {
       const pacer = (stored as Partial<KeepState> | undefined)?.pacer;
       this.#state ??= isState(stored) ? { ...stored, settings: { ...this.defaults, ...stored.settings }, pending: stored.pending ?? null }
         : { ...newState(this.ports.clock.now(), this.defaults), ...(typeof pacer?.dueAt === "number" ? { pacer } : {}) };
-      if (this.#state.pacer.rules !== PACER_RULES) onTodaysRules(this.#state.pacer, this.ports.clock.now());
+      if (this.#state.pacer.rules !== PACER_RULES) {
+        onTodaysRules(this.#state.pacer, this.ports.clock.now());
+        this.#broughtIn = true;
+      }
     }
     return this.#state;
   }
@@ -1060,7 +1069,9 @@ export class KeepACopy {
   holdUntil(until: number, code: StopCode): Promise<void> {
     return this.#serial((state) => {
       const now = this.ports.clock.now();
-      const capped = Math.min(until, now + STOP_MAX_MS);
+      const old = this.#broughtIn && oldHour(code, until, now);
+      this.#broughtIn = false;
+      const capped = Math.min(old ? now + PAUSE_MS : until, now + STOP_MAX_MS);
       if (capped <= now || capped <= (state.pacer.stopped?.until ?? 0)) return;
       state.pacer.stopped = { code, until: capped };
       if (code === "format_off") {
@@ -1073,6 +1084,7 @@ export class KeepACopy {
   tick(): Promise<number | null> {
     return this.#serial(async (state) => {
       this.#told = null;
+      this.#broughtIn = false;
       try {
         return await this.#step(state);
       } finally {
@@ -1245,7 +1257,7 @@ export class KeepACopy {
     } else if (verdict.kind === "retry") {
       pacer.retries += 1;
       if (!verdict.offline) pacer.busySince ??= after;
-      pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(pacer.retries === 1 ? BUSY_FIRST_MS : BUSY_EVERY_MS, timeFromAO3 ? verdict.waitMs ?? 0 : 0));
+      pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(pacer.retries === 1 ? BUSY_FIRST_MS : BUSY_EVERY_MS, pace === "check" ? REQUEST_GAP_MS : 0, timeFromAO3 ? verdict.waitMs ?? 0 : 0));
       if (timeFromAO3) pacer.slowedUntil = pacer.dueAt;
       if (!verdict.network) {
         pacer.wideGap = pacer.wideGap === undefined ? WIDE_GAP_MS : WIDE_GAP_MAX_MS;

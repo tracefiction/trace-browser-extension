@@ -109,7 +109,7 @@ function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin =
     switch (message.type) {
       case KEEP_COPY_NATIVE.queue:
         return { ok: true, enabled: app.enabled, format: "epub", locked: app.locked, ...(app.offered ? { offered: app.offered } : {}), works: app.works,
-          ...(app.stoppedUntil === null ? {} : { stoppedUntil: app.stoppedUntil, stopReason: "challenge" }) };
+          ...(app.stoppedUntil === null ? {} : { stoppedUntil: app.stoppedUntil, stopReason: app.stopReason ?? "challenge" }) };
       case KEEP_COPY_NATIVE.begin: {
         if (refuseBegin) return { ok: false, error: "not_wanted" };
         if (app.disabledBegin) return { ok: false, error: "disabled" };
@@ -428,6 +428,27 @@ test("a stop the app hit holds this extension too", async () => {
   assert.deepEqual(site.requests, [workURL("99800031"), fileURL("99800031")]);
 });
 
+test("an old hour shared back on the first start is cut as the store's own was", async () => {
+  const store = new IndexedDbKeepStore(new IDBFactory(), IDBKeyRange);
+  const app = fakeApp({ works: [{ workId: "99800091", reason: "refused", pace: "reader" }], stoppedUntil: 0 });
+  const site = ao3({});
+  const old = harness({ app, site, store });
+  await old.handoff.askQueue(true);
+  const stored = await store.read("");
+  stored.pacer.rules = 2;
+  stored.pacer.stopped = { code: "slow_down", until: NOW + 60 * 60_000 };
+  await store.write(stored, new Set(), "");
+  app.stoppedUntil = NOW + 60 * 60_000;
+  app.stopReason = "slow_down";
+  const box = harness({ app, site, store });
+  await box.handoff.askQueue(true);
+  assert.equal((await box.handoff.engine.view()).stopped.until, NOW + 15 * 60_000);
+  box.now += 60_000;
+  await box.handoff.engine.tick();
+  await box.handoff.askQueue(true);
+  assert.equal((await box.handoff.engine.view()).stopped.until, NOW + 60 * 60_000, "after that, a shared hour is AO3's");
+});
+
 test("AO3 is read only while the app allows it", async () => {
   const file = epub(1_000);
   const site = ao3({ [workURL("99800032")]: workPage("99800032"), [fileURL("99800032")]: file });
@@ -595,7 +616,7 @@ test("only stops from AO3's own answers are shared with the app", async () => {
 test("unlock hands back its own lease and passes on the wait Safari set", async () => {
   const site = ao3({ [workURL("99800051")]: workPage("99800051"), [fileURL("99800051")]: epub(1_000) });
   const app = fakeApp({ works: [{ workId: "99800051", reason: "refused", pace: "reader" }] });
-  const box = harness({ app, site });
+  const box = harness({ app, site, tab: { ...TAB, workId: "99800051" } });
   const fetchImpl = site.fetchImpl;
   const answers = [[429, {}], [429, {}], [429, { "retry-after": "3600" }]];
   site.fetchImpl = async (url, init) => (String(url) === workURL("99800051") && answers.length > 0
