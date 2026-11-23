@@ -142,6 +142,7 @@ export interface ReaderTab {
 const samePlace = (a: ReaderTab, b: ReaderTab) => a.id === b.id && a.windowId === b.windowId && a.incognito === b.incognito;
 
 export const HANDOVER_MS = 6_000;
+const SILENT_MAX = 3;
 const HISTORY_TURN_SECONDS = Math.ceil((REQUEST_TIMEOUT_MS + 5_000) / 1_000) + 5;
 
 export interface Ao3Turn {
@@ -156,6 +157,7 @@ export class Ao3Turns {
   #handed: { readonly by: string; readonly until: number } | null = null;
   #tokens = 0;
   #heard = false;
+  #silent = 0;
 
   constructor(private readonly native: NativePort, private readonly clock: { now(): number }) {}
 
@@ -167,7 +169,12 @@ export class Ao3Turns {
     const mine = { token: ++this.#tokens, who, lease: null, until: now + seconds * 1_000 };
     this.#held = mine;
     const answer = await this.native.send({ type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds }).catch(() => null);
-    if (isRecord(answer)) this.#heard = true;
+    if (isRecord(answer)) {
+      this.#heard = true;
+      this.#silent = 0;
+    } else if (answer === null) {
+      this.#silent += 1;
+    }
     const granted = isRecord(answer) && answer.ok === true && answer.granted === true;
     if (this.#held !== mine) return { answer, token: null };
     if (!granted) {
@@ -182,7 +189,7 @@ export class Ao3Turns {
     if (turn.token !== null) return null;
     const { answer } = turn;
     if (isRecord(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return answer.until;
-    return answer === null && this.#heard ? this.clock.now() + HANDOVER_MS : null;
+    return answer === null && this.#heard && this.#silent < SILENT_MAX ? this.clock.now() + HANDOVER_MS : null;
   }
 
   release(token: number | null, wait: TurnWait): void {

@@ -12195,7 +12195,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return answer.code === "timeout" || answer.code === "network" ? { kind: "retry", code: answer.code, retryAfterMs: null } : { kind: "stop", code: answer.code };
     }
     if (answer.cfMitigated?.toLowerCase() === "challenge") return { kind: "stop", code: "challenge" };
-    if (answer.status === 429 || answer.status === 445) return { kind: "retry", code: "rate_limited", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
+    if (answer.status === 429) return { kind: "retry", code: "rate_limited", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
     if (answer.status === 503) {
       if (isChallengePage(answer.html)) return { kind: "stop", code: "challenge" };
       return { kind: "retry", code: "unavailable", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
@@ -12213,7 +12213,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     if (landed.protocol !== "https:" || landed.hostname !== "archiveofourown.org") return { kind: "stop", code: "wrong_host" };
     if (/^\/users\/(?:login|sign_in)\b|^\/login\b/i.test(landed.pathname)) return { kind: "stop", code: "signed_out" };
     if (answer.status === 401) return { kind: "stop", code: "signed_out" };
-    if (answer.status === 403 || answer.status === 418) return { kind: "stop", code: LOGIN_MARKERS.test(answer.html) ? "signed_out" : "forbidden" };
+    if (answer.status === 403) return { kind: "stop", code: LOGIN_MARKERS.test(answer.html) ? "signed_out" : "forbidden" };
     if (answer.status !== 200) return { kind: "stop", code: "http_error" };
     if (historyPageNumber(answer.url, user) !== page) {
       if (LOGIN_MARKERS.test(answer.html)) return { kind: "stop", code: "signed_out" };
@@ -12530,6 +12530,16 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     return `${today.getFullYear() - (today.getMonth() === 0 ? 1 : 0)}-01-01`;
   }
   var REFUSAL_SHARED_MS = 15 * 6e4;
+  var BUSY_SHARED_MS = 2e4;
+  function sharedWait(answer, result, now) {
+    if (answer.kind === "failed") return answer.code === "timeout" ? { code: "slow_down", until: now + BUSY_SHARED_MS } : null;
+    const asked = retryAfterMs(answer.retryAfter, now) ?? 0;
+    if (answer.cfMitigated?.toLowerCase() === "challenge" || result.kind === "stop" && result.code === "challenge") {
+      return { code: "challenge", until: now + Math.max(REFUSAL_SHARED_MS, asked) };
+    }
+    if ((answer.status === 403 || answer.status === 418) && !LOGIN_MARKERS.test(answer.html)) return { code: "forbidden", until: now + Math.max(REFUSAL_SHARED_MS, asked) };
+    return isBusyStatus(answer.status) ? { code: "slow_down", until: now + Math.max(BUSY_SHARED_MS, asked) } : null;
+  }
   var clone2 = (value) => structuredClone(value);
   function isRun(value) {
     if (!value || typeof value !== "object") return false;
@@ -12845,9 +12855,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         try {
           return await told;
         } finally {
-          const busy = answer.kind === "response" ? isBusyStatus(answer.status) : answer.code === "timeout";
-          const asked = answer.kind === "response" ? retryAfterMs(answer.retryAfter, now) ?? 0 : 0;
-          this.#ports.turn?.give(result.kind === "retry" && busy ? { code: "slow_down", until: next.timing.dueAt } : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + Math.max(REFUSAL_SHARED_MS, asked) } : null);
+          this.#ports.turn?.give(sharedWait(answer, result, now));
         }
       });
       if ("stop" in instruction) await this.#alarm(false);
@@ -15758,6 +15766,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   }
   var samePlace = (a, b) => a.id === b.id && a.windowId === b.windowId && a.incognito === b.incognito;
   var HANDOVER_MS = 6e3;
+  var SILENT_MAX = 3;
   var HISTORY_TURN_SECONDS = Math.ceil((REQUEST_TIMEOUT_MS9 + 5e3) / 1e3) + 5;
   var Ao3Turns = class {
     constructor(native, clock) {
@@ -15768,6 +15777,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #handed = null;
     #tokens = 0;
     #heard = false;
+    #silent = 0;
     async take(who, seconds) {
       const now = this.clock.now();
       const held = this.#held !== null && this.#held.who !== who && this.#held.until > now ? this.#held.until : null;
@@ -15776,7 +15786,12 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const mine = { token: ++this.#tokens, who, lease: null, until: now + seconds * 1e3 };
       this.#held = mine;
       const answer = await this.native.send({ type: KEEP_COPY_NATIVE.lock, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, seconds }).catch(() => null);
-      if (isRecord28(answer)) this.#heard = true;
+      if (isRecord28(answer)) {
+        this.#heard = true;
+        this.#silent = 0;
+      } else if (answer === null) {
+        this.#silent += 1;
+      }
       const granted = isRecord28(answer) && answer.ok === true && answer.granted === true;
       if (this.#held !== mine) return { answer, token: null };
       if (!granted) {
@@ -15790,7 +15805,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (turn.token !== null) return null;
       const { answer } = turn;
       if (isRecord28(answer) && answer.ok === true && answer.granted === false && typeof answer.until === "number") return answer.until;
-      return answer === null && this.#heard ? this.clock.now() + HANDOVER_MS : null;
+      return answer === null && this.#heard && this.#silent < SILENT_MAX ? this.clock.now() + HANDOVER_MS : null;
     }
     release(token, wait) {
       const held = this.#held;

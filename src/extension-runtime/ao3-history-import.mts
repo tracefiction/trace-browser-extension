@@ -3,6 +3,7 @@ import {
   classifyHistoryAnswer,
   historyPageURL,
   isBusyStatus,
+  LOGIN_MARKERS,
   retryAfterMs,
   type ClassifiedAnswer,
   type HistoryPageRead,
@@ -132,6 +133,17 @@ export interface HistoryTurn {
 }
 
 const REFUSAL_SHARED_MS = 15 * 60_000;
+const BUSY_SHARED_MS = 20_000;
+
+function sharedWait(answer: LoadedPage, result: ClassifiedAnswer, now: number): Parameters<HistoryTurn["give"]>[0] {
+  if (answer.kind === "failed") return answer.code === "timeout" ? { code: "slow_down", until: now + BUSY_SHARED_MS } : null;
+  const asked = retryAfterMs(answer.retryAfter, now) ?? 0;
+  if (answer.cfMitigated?.toLowerCase() === "challenge" || (result.kind === "stop" && result.code === "challenge")) {
+    return { code: "challenge", until: now + Math.max(REFUSAL_SHARED_MS, asked) };
+  }
+  if ((answer.status === 403 || answer.status === 418) && !LOGIN_MARKERS.test(answer.html)) return { code: "forbidden", until: now + Math.max(REFUSAL_SHARED_MS, asked) };
+  return isBusyStatus(answer.status) ? { code: "slow_down", until: now + Math.max(BUSY_SHARED_MS, asked) } : null;
+}
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -456,11 +468,7 @@ export class Ao3HistoryImport {
       try {
         return await told;
       } finally {
-        const busy = answer.kind === "response" ? isBusyStatus(answer.status) : answer.code === "timeout";
-        const asked = answer.kind === "response" ? retryAfterMs(answer.retryAfter, now) ?? 0 : 0;
-        this.#ports.turn?.give(result.kind === "retry" && busy ? { code: "slow_down", until: next.timing.dueAt }
-          : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + Math.max(REFUSAL_SHARED_MS, asked) }
-          : null);
+        this.#ports.turn?.give(sharedWait(answer, result, now));
       }
     });
     if ("stop" in instruction) await this.#alarm(false);

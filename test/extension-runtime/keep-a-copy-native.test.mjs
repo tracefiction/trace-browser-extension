@@ -504,9 +504,15 @@ test("History waits when the app doesn't answer, unless it never has", async () 
   now += 6_000;
   app.silent = true;
   assert.equal(await history.take(), now + 6_000, "an app that has answered before is waited for");
+  assert.equal(await history.take(), now + 6_000);
+  assert.equal(await history.take(), null, "a third silence in a row: History goes ahead as in 1.0.8");
   app.silent = false;
   now += 6_000;
   assert.equal(await history.take(), null);
+  history.give(null);
+  now += 6_000;
+  app.silent = true;
+  assert.equal(await history.take(), now + 6_000, "an answer starts the count again");
 });
 
 test("a story's summary lookup takes its turn at AO3 too", async () => {

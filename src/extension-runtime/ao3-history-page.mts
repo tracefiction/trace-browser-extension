@@ -371,7 +371,7 @@ export function classifyHistoryAnswer(answer: LoadedPage, user: string, page: nu
       : { kind: "stop", code: answer.code };
   }
   if (answer.cfMitigated?.toLowerCase() === "challenge") return { kind: "stop", code: "challenge" };
-  if (answer.status === 429 || answer.status === 445) return { kind: "retry", code: "rate_limited", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
+  if (answer.status === 429) return { kind: "retry", code: "rate_limited", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
   if (answer.status === 503) {
     if (isChallengePage(answer.html)) return { kind: "stop", code: "challenge" };
     return { kind: "retry", code: "unavailable", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
@@ -389,7 +389,7 @@ export function classifyHistoryAnswer(answer: LoadedPage, user: string, page: nu
   if (landed.protocol !== "https:" || landed.hostname !== "archiveofourown.org") return { kind: "stop", code: "wrong_host" };
   if (/^\/users\/(?:login|sign_in)\b|^\/login\b/i.test(landed.pathname)) return { kind: "stop", code: "signed_out" };
   if (answer.status === 401) return { kind: "stop", code: "signed_out" };
-  if (answer.status === 403 || answer.status === 418) return { kind: "stop", code: LOGIN_MARKERS.test(answer.html) ? "signed_out" : "forbidden" };
+  if (answer.status === 403) return { kind: "stop", code: LOGIN_MARKERS.test(answer.html) ? "signed_out" : "forbidden" };
   if (answer.status !== 200) return { kind: "stop", code: "http_error" };
   if (historyPageNumber(answer.url, user) !== page) {
     if (LOGIN_MARKERS.test(answer.html)) return { kind: "stop", code: "signed_out" };

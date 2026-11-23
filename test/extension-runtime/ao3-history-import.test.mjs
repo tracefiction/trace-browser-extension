@@ -506,25 +506,31 @@ test("a History refusal is passed on as a 15-minute stop", async () => {
   assert.deepEqual(given, [{ code: "challenge", until: h.requests[0].at + 15 * 60_000 }]);
 });
 
-test("a 418 is a refusal and a 445 is AO3 busy", () => {
+test("with no app, a 418 and a 445 stop History as they always have", async () => {
   const url = pageURL(1);
-  assert.deepEqual(classifyHistoryAnswer(answer("<h2>I'm a teapot</h2>", { url, status: 418 }), USER, 1, 0), { kind: "stop", code: "forbidden" });
-  assert.deepEqual(classifyHistoryAnswer(answer('<body class="logged-out"><form action="/users/login"></form></body>', { url, status: 418 }), USER, 1, 0),
-    { kind: "stop", code: "signed_out" });
-  assert.deepEqual(classifyHistoryAnswer(answer("Heavy traffic", { url, status: 445, retryAfter: "90" }), USER, 1, 0),
-    { kind: "retry", code: "rate_limited", retryAfterMs: 90_000 });
+  for (const status of [418, 445]) {
+    assert.deepEqual(classifyHistoryAnswer(answer("<h2>Not now</h2>", { url, status, retryAfter: "90" }), USER, 1, 0), { kind: "stop", code: "http_error" }, String(status));
+    const h = harness({ answers: [({ url: at }) => answer("<h2>Not now</h2>", { url: at, status, retryAfter: "90" })] });
+    await h.history.start(USER, TAB);
+    assert.deepEqual(await h.drive(), { stop: true }, String(status));
+    assert.equal(h.requests.length, 1, String(status));
+    assert.equal(runOf(h.store).reason, "http_error", String(status));
+  }
 });
 
 test("only AO3's busy answers and refusals are passed on from History", async () => {
   const cases = [
     ["a page with no rows", ({ url }) => answer(page([]), { url }), null],
-    ["a 445", ({ url }) => answer("Heavy traffic", { url, status: 445 }), "slow_down"],
-    ["a 503", ({ url }) => answer("Down", { url, status: 503 }), "slow_down"],
-    ["no answer in time", () => ({ kind: "failed", code: "timeout" }), "slow_down"],
+    ["a 445", ({ url }) => answer("Heavy traffic", { url, status: 445 }), "slow_down", 20_000],
+    ["a 503 asking for two minutes", ({ url }) => answer("Down", { url, status: 503, retryAfter: "120" }), "slow_down", 120_000],
+    ["no answer in time", () => ({ kind: "failed", code: "timeout" }), "slow_down", 20_000],
     ["no connection", () => ({ kind: "failed", code: "network" }), null],
-    ["a 418 asking for an hour", ({ url }) => answer("<h2>I'm a teapot</h2>", { url, status: 418, retryAfter: "3600" }), "forbidden"],
+    ["a 418 asking for an hour", ({ url }) => answer("<h2>I'm a teapot</h2>", { url, status: 418, retryAfter: "3600" }), "forbidden", 3_600_000],
+    ["a 403", ({ url }) => answer("<h2>Error 403</h2>", { url, status: 403 }), "forbidden", 15 * 60_000],
+    ["a 403 sign-in page", ({ url }) => answer('<form action="/users/login"></form>', { url, status: 403 }), null],
+    ["a check page", ({ url }) => answer(page([]), { url, cfMitigated: "challenge" }), "challenge", 15 * 60_000],
   ];
-  for (const [what, reply, code] of cases) {
+  for (const [what, reply, code, ms] of cases) {
     const clock = fakeClock();
     const given = [];
     const h = harness({ clock, turn: { take: async () => null, give: (wait) => given.push(wait) }, answers: [reply] });
@@ -533,8 +539,7 @@ test("only AO3's busy answers and refusals are passed on from History", async ()
     await h.history.answer(next.token, await h.respond(next.fetch));
     assert.equal(given.length, 1, what);
     assert.equal(given[0]?.code ?? null, code, what);
-    if (code === "forbidden") assert.equal(given[0].until, clock.now() + 3_600_000, what);
-    if (code === "slow_down") assert.equal(given[0].until, runOf(h.store).timing.dueAt, what);
+    if (code !== null) assert.equal(given[0].until, clock.now() + ms, what);
   }
 });
 
