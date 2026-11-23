@@ -155,7 +155,7 @@ export function isChallengePage(html: string, headers?: { get(name: string): str
   if (headers?.get("cf-mitigated")?.toLowerCase() === "challenge") return true;
   const head = html.slice(0, 8_192);
   const title = /<title\b[^<>]*>([^<]{0,200})<\/title>/i.exec(head)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
-  return /^(?:just a moment|attention required|please wait)(?:\.{3}|!)?(?: \| cloudflare)?$/i.test(title) ||
+  return /^(?:just a moment|attention required|please wait)(?:\.{3}|…|!)?(?: \| cloudflare)?$/i.test(title) ||
     /<[a-z][^<>]*\s(?:src|action)\s*=\s*["']\/cdn-cgi\/challenge-platform\/(?!scripts\/jsd\/)/i.test(head) ||
     /<[a-z][^<>]*\sid\s*=\s*["'](?:challenge-form["']|cf-chl-)/i.test(head) ||
     /<script\b[^<>]*>[^<]*\b_?cf_chl_/i.test(head);

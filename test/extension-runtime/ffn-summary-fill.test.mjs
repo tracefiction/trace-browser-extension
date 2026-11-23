@@ -242,12 +242,13 @@ test("check page is detected by its markup", () => {
     "<html><head><title>Attention Required! | Cloudflare</title></head><body></body></html>",
     "<html><head><title>Please Wait... | Cloudflare</title></head><body></body></html>",
     "<html><head><title>\n  Just a moment...\n</title></head><body></body></html>",
+    "<html><head><title>Just a moment…</title></head><body></body></html>",
     "<html><head><title>Archive of Our Own</title></head><body><script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=1\"></script></body></html>",
     "<html><head><title>Archive of Our Own</title></head><body><form id=\"challenge-form\" action=\"/x\" method=\"POST\"></form></body></html>",
     "<html><head><title>Archive of Our Own</title></head><body><script>window._cf_chl_opt={cvId: '3'};</script></body></html>",
     "<html><head><title>Archive of Our Own</title></head><body><div id=\"cf-chl-widget-a1\"></div></body></html>",
   ]) assert.equal(isChallengePage(page), true, page);
-  for (const title of ["Just a Moment", "Just a moment...", "Please Wait", "Please wait...", "Attention Required", "Attention Required! | Cloudflare", "The challenge-form", "cf_chl_ and other spells"]) {
+  for (const title of ["Just a Moment", "Just a moment...", "Just a moment…", "Please Wait", "Please wait...", "Attention Required", "Attention Required! | Cloudflare", "The challenge-form", "cf_chl_ and other spells"]) {
     for (const page of [
       `<html><head><title>${title} - Chapter 1 - Sample_Quill - Invented Lanterns [Archive of Our Own]</title></head><body><h2 class="title heading">${title}</h2></body></html>`,
       `<html><head><title>${title} - Sample_Quill - Invented Lanterns</title></head><body><div id="preface"><p class="message"><b>${title}</b></p></div></body></html>`,
