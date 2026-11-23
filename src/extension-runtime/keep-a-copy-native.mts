@@ -1,6 +1,7 @@
-import { REQUEST_TIMEOUT_MS, RETRY_BASE_MS } from "./ao3-history-import.mjs";
+import { REQUEST_TIMEOUT_MS } from "./ao3-history-import.mjs";
 import { retryAfterMs } from "./ao3-history-page.mjs";
 import {
+  BUSY_FIRST_MS,
   KeepACopy,
   MAX_FILE_BYTES,
   MAX_HTML_BYTES,
@@ -22,7 +23,7 @@ export const KEEP_COPY_PROTOCOL_VERSION = 2;
 export function slowedUntil(answer: Fetched, now: number): number | null {
   if (answer.kind !== "response") return null;
   const busy = [429, 445, 502, 503, 504].includes(answer.status) || (answer.status >= 520 && answer.status <= 526);
-  return busy ? now + Math.max(RETRY_BASE_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
+  return busy ? now + Math.max(BUSY_FIRST_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
 }
 export const KEEP_COPY_NATIVE = {
   queue: "KEEP_COPY_QUEUE_GET",

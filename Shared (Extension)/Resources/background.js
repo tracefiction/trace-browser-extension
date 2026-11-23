@@ -15595,7 +15595,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   function slowedUntil(answer, now) {
     if (answer.kind !== "response") return null;
     const busy = [429, 445, 502, 503, 504].includes(answer.status) || answer.status >= 520 && answer.status <= 526;
-    return busy ? now + Math.max(RETRY_BASE_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
+    return busy ? now + Math.max(BUSY_FIRST_MS, retryAfterMs(answer.retryAfter, now) ?? 0) : null;
   }
   var KEEP_COPY_NATIVE = {
     queue: "KEEP_COPY_QUEUE_GET",

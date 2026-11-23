@@ -597,8 +597,8 @@ test("only stops from AO3's own answers are shared with the app", async () => {
 test("unlock passes AO3's slow_down to the app", async () => {
   const response = (status, retryAfter = null) => ({ kind: "response", status, url: workURL("1"), contentType: "text/html", retryAfter, cfMitigated: null });
   assert.equal(slowedUntil(response(429, "200"), NOW), NOW + 200_000, "Retry-After");
-  assert.equal(slowedUntil(response(503), NOW), NOW + 60_000, "60 s minimum");
-  assert.equal(slowedUntil(response(445), NOW), NOW + 60_000, "445");
+  assert.equal(slowedUntil(response(503), NOW), NOW + 20_000, "20 s minimum");
+  assert.equal(slowedUntil(response(445), NOW), NOW + 20_000, "445");
   assert.equal(slowedUntil(response(200), NOW), null);
   assert.equal(slowedUntil(response(403), NOW), null, "403 is a stop");
   assert.equal(slowedUntil({ kind: "failed", code: "network" }, NOW), null, "no answer");
