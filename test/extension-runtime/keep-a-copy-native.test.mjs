@@ -576,12 +576,10 @@ test("only stops from AO3's own answers are shared with the app", async () => {
   const fetchImpl = site.fetchImpl;
   site.fetchImpl = async () => { throw new TypeError("Load failed"); };
   await box.handoff.askQueue(true);
-  for (let i = 0; i < 3; i += 1) {
-    const wait = await box.handoff.engine.tick();
-    if (i < 2) box.now += wait ?? 0;
-  }
+  for (let i = 0; i < 12 && !(await box.handoff.engine.view()).stopped; i += 1) box.now += (await box.handoff.engine.tick()) ?? 0;
   const unanswered = (await box.handoff.engine.view()).stopped;
   assert.equal(unanswered.code, "slow_down");
+  assert.equal(unanswered.unavailable, true);
   assert.equal(unanswered.fromAO3, undefined);
   await box.handoff.askQueue(true);
   assert.equal(app.messages.filter((m) => m.type === KEEP_COPY_NATIVE.queue).at(-1).stopped, null);

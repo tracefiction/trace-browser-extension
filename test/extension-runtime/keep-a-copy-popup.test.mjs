@@ -223,7 +223,7 @@ test("format not offered by AO3 is named with the pause mark", async () => {
 test("AO3 busy or silent shows no time, estimate or \"down\"", async () => {
   const box = await open({ ...VIEW, lastCopyAt: at(21, 40, -1), stopped: { code: "slow_down", until: at(14, 5), unavailable: true } });
   assert.deepEqual(shownOf(box), ["notice", "status", "foldRow"]);
-  assert.equal(box.text("noticeText"), "AO3 is busy or isn't answering right now. Keep a Copy tries again later.");
+  assert.equal(box.text("noticeText"), "AO3 is busy. Keep a Copy keeps trying every minute.");
   assert.equal(box.shown("noticePause"), false);
   assert.equal(box.shown("noticeClock"), true);
   assert.doesNotMatch(box.document.body.textContent, /\bdown\b(?!loads|load)/i);

@@ -16,10 +16,17 @@ export const WINDOW_MAX_READS = 30;
 export const WINDOW_MS = 6 * 60 * 60_000;
 export const STOP_MS = 60 * 60_000;
 export const PAUSE_MS = 15 * 60_000;
+export const REFUSAL_MS = 15 * 60_000;
+export const UNREADABLE_MS = 5 * 60_000;
+export const BUSY_FIRST_MS = 20_000;
+export const BUSY_EVERY_MS = 60_000;
+export const WIDE_GAP_MS = 12_000;
+export const WIDE_GAP_MAX_MS = 20_000;
+export const BUSY_SAID_MS = 5 * 60_000;
+const WIDEN_FOR = 10;
 export const STOP_MAX_MS = 24 * 60 * 60_000;
 export const FORMAT_OFF_MS = 21_600_000;
 export const MISSES_MAX = 10;
-const MISSES_AFTER_STOP = 3;
 const SAVE_FAILS_MAX = 3;
 const PACER_RULES = 2;
 export const KEEP_A_COPY_MESSAGE = {
@@ -389,7 +396,7 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
   } catch {
     return { kind: "stop", code: "wrong_host", waitMs: null };
   }
-  if (landed.protocol !== "https:" || !/^(?:download\.)?archiveofourown\.org$/.test(landed.hostname)) return { kind: "stop", code: "wrong_host", waitMs: null };
+  if (landed.protocol !== "https:" || !/^(?:download\.)?archiveofourown\.org$/.test(landed.hostname)) return { kind: "retry", waitMs: null };
   if (/^\/users\/login\b/i.test(landed.pathname)) {
     return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
   }
@@ -569,6 +576,9 @@ export interface KeepState {
     failures?: number;
     stopsInARow?: number;
     rules?: number;
+    wideGap?: number;
+    widenLeft?: number;
+    busySince?: number;
     slowedUntil?: number;
     formatOff?: CopyFormat;
     htmlFor?: CopyFormat;
@@ -757,8 +767,8 @@ export class KeepACopy {
     const now = this.ports.clock.now();
     const pacer = state.pacer;
     const stopped: StoppedState | null = pacer.stopped && pacer.stopped.until > now ? { ...pacer.stopped }
-      : (pacer.failures ?? 0) >= MAX_CONSECUTIVE_RETRIES ? { code: "slow_down", until: pacer.dueAt, unavailable: true }
       : (pacer.slowedUntil ?? 0) > now ? { code: "slow_down", until: pacer.slowedUntil as number, fromAO3: true }
+      : pacer.busySince !== undefined && now - pacer.busySince >= BUSY_SAID_MS && state.queue.length > 0 ? { code: "slow_down", until: pacer.dueAt, unavailable: true }
       : pacer.formatOff === state.settings.format && state.queue.length > 0 ? { code: "format_off", until: Math.max(now, pacer.dueAt) }
       : null;
     return {
@@ -1168,7 +1178,7 @@ export class KeepACopy {
       this.#drop(state, item.workId);
       return 0;
     }
-    const gap = pace === "reader" ? PAGE_GAP_MS + Math.floor(this.ports.random() * PAGE_GAP_JITTER_MS) : REQUEST_GAP_MS;
+    const gap = pace === "reader" ? Math.max(PAGE_GAP_MS + Math.floor(this.ports.random() * PAGE_GAP_JITTER_MS), pacer.wideGap ?? 0) : REQUEST_GAP_MS;
     pacer.dueAt = now + gap;
     pacer.window.reads += 1;
     if (item) {
@@ -1198,19 +1208,24 @@ export class KeepACopy {
       pacer.dueAt = after + (verdict.waitMs ?? NETWORK_RETRY_MS);
     } else if (verdict.kind === "retry") {
       pacer.retries += 1;
-      if (pacer.retries >= MAX_CONSECUTIVE_RETRIES) {
-        this.#stop(state, "slow_down", timeFromAO3 ? verdict.waitMs : null, after, verdict.network !== true);
-      } else {
-        pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(backoff(pacer.retries), verdict.waitMs ?? 0));
-        if (timeFromAO3) pacer.slowedUntil = pacer.dueAt;
+      pacer.busySince ??= after;
+      pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(pacer.retries === 1 ? BUSY_FIRST_MS : BUSY_EVERY_MS, timeFromAO3 ? verdict.waitMs ?? 0 : 0));
+      if (timeFromAO3) pacer.slowedUntil = pacer.dueAt;
+      if (!verdict.network) {
+        pacer.wideGap = pacer.wideGap === undefined ? WIDE_GAP_MS : WIDE_GAP_MAX_MS;
+        pacer.widenLeft = WIDEN_FOR;
       }
     } else {
       pacer.retries = 0;
       if (verdict.kind === "stop") this.#stop(state, verdict.code, verdict.waitMs, after, true);
     }
-    if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) {
-      pacer.misses = 0;
-      delete pacer.stopsInARow;
+    if (verdict.kind === "ok" && !sentNothing && item && !state.queue.some((queued) => queued.workId === item.workId)) pacer.misses = 0;
+    if (verdict.kind !== "retry" && !sentNothing) delete pacer.busySince;
+    if (verdict.kind === "ok" && !sentNothing && pace === "reader" && pacer.widenLeft !== undefined) {
+      if (pacer.widenLeft <= 1) {
+        delete pacer.widenLeft;
+        delete pacer.wideGap;
+      } else pacer.widenLeft -= 1;
     }
     const stopped = state.pacer.stopped as KeepState["pacer"]["stopped"];
     return Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
@@ -1228,9 +1243,9 @@ export class KeepACopy {
     state.pacer.misses = 0;
     state.pacer.failedSaves = 0;
     const unavailable = waitMs === null && !NOT_AO3_FAILING.includes(code) && code !== "format_off" && (state.pacer.failures ?? 0) >= MAX_CONSECUTIVE_RETRIES;
-    const paused = (code === "slow_down" || code === "wrong_host" || code === "unreadable") && !state.pacer.stopsInARow;
-    const wait = code === "signed_out" ? STOP_MAX_MS : code === "format_off" ? FORMAT_OFF_MS : Math.min(STOP_MAX_MS, Math.max(paused ? PAUSE_MS : STOP_MS, waitMs ?? 0));
-    if (code !== "format_off" && code !== "save_failed" && code !== "signed_out") state.pacer.stopsInARow = (state.pacer.stopsInARow ?? 0) + 1;
+    const least = code === "challenge" || code === "forbidden" ? REFUSAL_MS : code === "unreadable" ? UNREADABLE_MS
+      : code === "slow_down" || code === "wrong_host" ? PAUSE_MS : STOP_MS;
+    const wait = code === "signed_out" ? STOP_MAX_MS : code === "format_off" ? FORMAT_OFF_MS : Math.min(STOP_MAX_MS, Math.max(least, waitMs ?? 0));
     if (code === "format_off") {
       state.pacer.formatOff = state.settings.format;
       delete state.pacer.htmlFor;
@@ -1282,7 +1297,7 @@ export class KeepACopy {
 
   #miss(state: KeepState): Verdict | null {
     state.pacer.misses += 1;
-    return state.pacer.misses >= (state.pacer.stopsInARow ? MISSES_AFTER_STOP : MISSES_MAX) ? { kind: "stop", code: "unreadable", waitMs: null } : null;
+    return state.pacer.misses >= MISSES_MAX ? { kind: "stop", code: "unreadable", waitMs: null } : null;
   }
 
   async #workStep(state: KeepState, item: QueueItem): Promise<Verdict> {

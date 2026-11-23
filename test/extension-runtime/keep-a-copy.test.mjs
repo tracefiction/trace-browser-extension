@@ -45,6 +45,11 @@ import {
   readChapterIndex,
   STOP_MS,
   PAUSE_MS,
+  BUSY_FIRST_MS,
+  BUSY_EVERY_MS,
+  WIDE_GAP_MS,
+  REFUSAL_MS,
+  UNREADABLE_MS,
   MISSES_MAX,
   safeSegment,
 } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
@@ -259,7 +264,7 @@ test("accepts only a real EPUB", () => {
   assert.equal(classifyAnswer({ ...file(url, epub()), cfMitigated: "challenge" }, "epub", NOW).code, "challenge");
   assert.equal(classifyAnswer(file(url, new Uint8Array(0), 418), "epub", NOW).code, "forbidden");
   assert.equal(classifyAnswer(html(url, "Forbidden", 403), "page", NOW).code, "forbidden");
-  assert.equal(classifyAnswer(file("https://example.org/x.epub", epub()), "epub", NOW).code, "wrong_host");
+  assert.equal(classifyAnswer(file("https://example.org/x.epub", epub()), "epub", NOW).kind, "retry");
   assert.deepEqual(classifyAnswer({ kind: "failed", code: "too_large" }, "epub", NOW), { kind: "skip", code: "too_large" });
   assert.deepEqual(classifyAnswer(file(url, epub(), 500), "epub", NOW), { kind: "skip", code: "http_error" });
 });
@@ -410,32 +415,38 @@ test("the queue resumes in a new background from storage", async () => {
   assert.equal(box.stored.queue.length, 0);
 });
 
-test("429s back off, three in a row pause, again stop, a 403 stops at once", async () => {
+test("429s wait 20 s then a minute, never stop, a 403 stops at once", async () => {
   const box = harness({ [workURL("99800009")]: html(workURL("99800009"), "slow down", 429), [epubLink("99800009")]: file(epubLink("99800009"), new Uint8Array(0), 429) });
   await box.engine.notePage(readWorkPage(workPage("99800009")), "bookmark");
-  assert.equal(await box.engine.tick(), RETRY_BASE_MS);
-  box.now += RETRY_BASE_MS;
-  assert.equal(await box.engine.tick(), RETRY_BASE_MS * 2);
-  box.now += RETRY_BASE_MS * 2;
-  assert.equal(await box.engine.tick(), PAUSE_MS);
-  assert.equal(PAUSE_MS, 15 * 60_000);
-  const view = await box.engine.view();
-  assert.equal(view.stopped.code, "slow_down");
-  assert.equal(view.stopped.unavailable, undefined);
+  const waits = [];
+  for (let i = 0; i < 5; i += 1) {
+    const wait = await box.engine.tick();
+    waits.push(wait);
+    box.now += wait;
+  }
+  assert.deepEqual(waits, [BUSY_FIRST_MS, BUSY_EVERY_MS, BUSY_EVERY_MS, BUSY_EVERY_MS, BUSY_EVERY_MS]);
+  assert.equal(box.stored.pacer.stopped, null);
   assert.equal(box.stored.pacer.failures ?? 0, 0);
   assert.equal(box.saved.length, 0);
-  box.now += PAUSE_MS;
-  assert.equal(await box.engine.tick(), RETRY_BASE_MS);
-  box.now += RETRY_BASE_MS;
-  assert.equal(await box.engine.tick(), RETRY_BASE_MS * 2);
-  box.now += RETRY_BASE_MS * 2;
-  assert.equal(await box.engine.tick(), STOP_MS);
 
   const refused = harness({ [epubLink("99800009")]: { ...file(epubLink("99800009"), new Uint8Array(0), 403), retryAfter: String(48 * 3600) } });
   await refused.engine.notePage(readWorkPage(workPage("99800009")), "bookmark");
   assert.equal(await refused.engine.tick(), STOP_MAX_MS);
   assert.equal((await refused.engine.view()).stopped.code, "forbidden");
   assert.equal(refused.requests.length, 1);
+});
+
+test("after a 429 the gap widens to 12 s, for ten good answers", async () => {
+  let busy = true;
+  const box = harness({
+    [workURL("99800001")]: () => (busy ? html(workURL("99800001"), "slow down", 429) : html(workURL("99800001"), workPage("99800001"))),
+    [epubLink("99800001")]: file(epubLink("99800001"), epub()),
+  });
+  await box.engine.noteWork("99800001", "bookmark");
+  box.now += await box.engine.tick();
+  busy = false;
+  assert.equal(await box.engine.tick(), WIDE_GAP_MS);
+  assert.equal(box.stored.pacer.widenLeft, 9);
 });
 
 test("weekly check queues unfinished works whose updated_at moved", async () => {
@@ -715,8 +726,8 @@ test("three failed saves stop the queue as save_failed", async () => {
   assert.equal(box.requests.length, 3);
 });
 
-test("ten unreadable files in a row pause the queue, three more stop it", async () => {
-  const ids = Array.from({ length: 13 }, (_, i) => String(99800001 + i));
+test("ten unreadable files in a row pause the queue, ten more pause it again", async () => {
+  const ids = Array.from({ length: 20 }, (_, i) => String(99800001 + i));
   const answers = {};
   for (const id of ids) {
     answers[workURL(id)] = html(workURL(id), workPage(id));
@@ -728,10 +739,10 @@ test("ten unreadable files in a row pause the queue, three more stop it", async 
   for (let i = 0; i < 40 && !box.stored?.pacer.stopped; i += 1) box.now += wait = await box.engine.tick();
   assert.equal(MISSES_MAX, 10);
   assert.equal(box.stored.pacer.stopped.code, "unreadable");
-  assert.equal(wait, PAUSE_MS);
+  assert.equal(wait, UNREADABLE_MS);
   assert.equal(box.requests.length, 20);
-  for (let i = 0; i < 40 && box.requests.length < 26; i += 1) box.now += wait = await box.engine.tick();
-  assert.equal(wait, STOP_MS);
+  for (let i = 0; i < 40 && box.requests.length < 40; i += 1) box.now += wait = await box.engine.tick();
+  assert.equal(wait, UNREADABLE_MS);
 });
 
 test("a work that finished well starts the misses again", async () => {
@@ -2470,9 +2481,9 @@ test("with locked off, a queued locked work sends nothing", async () => {
   for (const id of ["99800001", "99800002", "99800003"]) await box.engine.noteWork(id, "bookmark");
   box.stored.queue = [box.stored.queue[6], box.stored.queue[0], box.stored.queue[7], box.stored.queue[1], box.stored.queue[8], ...box.stored.queue.slice(2, 6)];
   box.engine = new KeepACopy(box.ports);
-  for (let i = 0; i < 40 && !box.stored.pacer.stopped; i += 1) box.now += (await box.engine.tick()) ?? 0;
+  for (let i = 0; i < 40 && box.requests.length < 3; i += 1) box.now += (await box.engine.tick()) ?? 0;
   assert.equal(box.requests.length, 3);
-  assert.equal(box.stored.pacer.stopped.code, "slow_down");
+  assert.equal(box.requests.every((url) => /\/works\/9980000[123]/.test(url)), true);
   assert.equal(box.requests.some((url) => url.includes("/navigate")), false);
 });
 
@@ -2922,7 +2933,7 @@ test("AO3 giving a time is a pause, whatever failed", async () => {
   const { stopped } = await box.engine.view();
   assert.equal(stopped.code, "slow_down");
   assert.equal(stopped.unavailable, undefined);
-  assert.equal(stopped.until, box.stored.pacer.stopped.until);
+  assert.equal(stopped.until, box.now + 3_600_000);
 });
 
 test("a 429 with a time pauses until that time", async () => {
@@ -2945,7 +2956,7 @@ test("one untimed failure does not show unavailable", async () => {
   const { stopped } = await box.engine.view();
   assert.equal(stopped.code, "forbidden");
   assert.equal(stopped.unavailable, undefined);
-  assert.equal(stopped.until, NOW + STOP_MS);
+  assert.equal(stopped.until, NOW + REFUSAL_MS);
 });
 
 test("repeated untimed failures show unavailable until an answer", async () => {
@@ -2958,14 +2969,13 @@ test("repeated untimed failures show unavailable until an answer", async () => {
   await box.engine.noteWork("99800002", "bookmark");
   await step(box);
   assert.equal((await box.engine.view()).stopped, null, "never on one");
-  await step(box);
-  assert.equal((await box.engine.view()).stopped, null);
+  await step(box, 4);
+  assert.equal((await box.engine.view()).stopped, null, "nor under five minutes");
   await step(box);
   let view = await box.engine.view();
   assert.equal(view.stopped.unavailable, true);
   assert.equal(view.backup, null);
-  assert.ok(box.stored.pacer.stopped.until >= box.now);
-  box.now = box.stored.pacer.stopped.until;
+  assert.equal(box.stored.pacer.stopped, null);
   await box.engine.tick();
   view = await box.engine.view();
   assert.equal(view.stopped.unavailable, true);

@@ -131,7 +131,7 @@ function render(view: PopupView): void {
       : stopped.code === "unreadable" ? `Several stories in a row couldn't be copied. It tries again ${stopEnds(stopped.until, Date.now())}.`
       : stopped.code === "format_off" ? `AO3 isn't offering ${view.settings.format.toUpperCase()} downloads right now. Copies start again on their own when it does.`
       : refused ? `AO3 isn't letting Keep a Copy in right now. It tries again ${stopEnds(stopped.until, Date.now())}.`
-      : waiting ? "AO3 is busy or isn't answering right now. Keep a Copy tries again later."
+      : waiting ? "AO3 is busy. Keep a Copy keeps trying every minute."
       : stopped.code === "slow_down" ? `AO3 asked Keep a Copy to wait. Copying starts again ${stopEnds(stopped.until, Date.now())}.`
       : `Copying is paused. It starts again ${stopEnds(stopped.until, Date.now())}.`;
   }
