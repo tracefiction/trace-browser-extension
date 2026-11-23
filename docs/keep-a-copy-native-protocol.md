@@ -23,14 +23,24 @@ Every message carries `type` and `protocolVersion: 2`, and is answered by one JS
 | `KEEP_COPY_END` | `transferId` | `{ok: true, transferId, saved: true}` |
 | `KEEP_COPY_ABORT` | `transferId`, `reason` | `{ok: true}` |
 | `KEEP_COPY_SKIPPED` | `workId`, `code` | `{ok: true}` |
-| `KEEP_COPY_AO3_LOCK` | `seconds` (the request's time limit, plus a little) | `{ok: true, granted, until?}` |
-| `KEEP_COPY_AO3_UNLOCK` | none | `{ok: true}` |
+| `KEEP_COPY_AO3_LOCK` | `seconds` (the request's time limit, plus a little) | `{ok: true, granted: true, lease}` or `{ok: true, granted: false, until}` |
+| `KEEP_COPY_AO3_UNLOCK` | `lease?`, and either `slowedUntil?` or `stoppedUntil?` with `stopReason?` | `{ok: true}` |
 
 Any message may be refused with `{ok: false, error: "<short code>"}`. The handler's codes are `invalid_request`, `unsupported`, `too_large`, `not_listed`, `disabled`, `conflict`, `unknown_transfer`, `invalid_part`, `incomplete`, `checksum_mismatch` and `storage_unavailable`.
 
 The extension and its handler are built into the same app, so on a device they agree. The handler takes `protocolVersion: 2` only and answers anything else `{ok: false, error: "unsupported"}` without writing. The extension then treats Keep a Copy as off in Safari, says so once and stops asking. It does the same when the app answers LOCK with `unknown_message_type`. While Keep a Copy is off in the app, BEGIN, PART and LOCK are refused with `disabled`, and the extension drops its list.
 
-LOCK takes the shared turn to ask AO3 (`AO3Lease.json`) for at most 330 s, held as `extension:<profile>`. While the app holds it, LOCK answers `granted: false` with `until`, and the extension waits.
+LOCK takes the shared turn to ask AO3 (`AO3Lease.json`) for at most 330 s, held as `extension:<profile>`. A grant carries `lease`, the time in ms since 1970 when that turn ends. While the app holds the turn, or a shared stop is on, LOCK answers `granted: false` with `until`, and the extension waits.
+
+UNLOCK hands the turn back, and the other side may ask AO3 6 s later. With `lease`, it hands back only that turn: if the same profile has since been granted a newer one, the newer one is kept. It also carries what AO3's answer means for the app, once the extension has judged it:
+
+| Field | Meaning |
+| --- | --- |
+| `lease` | The `lease` LOCK granted, a number |
+| `slowedUntil` | AO3 was busy (429, 445, a 5xx, no answer in time, or a redirect off AO3): the time the extension asks again, in ms since 1970. Shared as `slow_down` |
+| `stoppedUntil`, `stopReason` | AO3 refused (a check page, 403 or 418): the end of the extension's stop, with `challenge` or `forbidden` |
+
+The stop is written before the turn is handed back, in the same step. Only AO3's own stops are shared (`challenge`, `forbidden`, `slow_down`, `wrong_host`, `format_off`), the later of two stops wins, and none is kept for more than a day. A field of the wrong type, `stoppedUntil` without `stopReason` or the other way round, or `slowedUntil` with `stoppedUntil` is `invalid_request`.
 
 ### Queue
 
@@ -79,6 +89,6 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
 | `Completed.json` | handler | transfers answered `saved: true` (a week) |
 | `Received/<workId>-<updatedAt>.<format>` | handler | whole files for the app, `.epub` or `.html`; both may be there for one work |
 | `Skipped/` | handler | `KEEP_COPY_SKIPPED`, one file per report |
-| `AO3Lease.json` | both | who may ask AO3 now, and until when |
+| `AO3Lease.json` | both | who may ask AO3 now, and until when; kept when Keep a Copy is switched off, until it ends |
 
 A transfer with no message for 30 minutes is discarded.

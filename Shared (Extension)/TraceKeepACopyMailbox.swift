@@ -16,7 +16,6 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     static let maxLeaseSeconds: TimeInterval = 330
     static let ao3StopReasons: Set<String> = ["challenge", "forbidden", "slow_down", "wrong_host", "format_off"]
     static let ao3GapSeconds: TimeInterval = 6
-    static let slowedMaxSeconds: TimeInterval = 15 * 60
     static let maxStopSeconds: TimeInterval = 24 * 60 * 60
 
     struct Work: Codable, Equatable, Sendable {
@@ -107,7 +106,7 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     func switchOff() {
         exclusively {
             publishUnlocked(Queue(enabled: false, works: []))
-            for item in [receivedFolder, transfersFolder, skippedFolder, completedFile, stopFile, leaseFile] {
+            for item in [receivedFolder, transfersFolder, skippedFolder, completedFile, stopFile] {
                 try? FileManager.default.removeItem(at: item)
             }
         }
@@ -162,30 +161,35 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
 
     private struct Lease: Codable { let holder: String; let until: Int64 }
 
-    func takeAO3(holder: String, seconds: TimeInterval, now: Date = Date()) -> Int64? {
+    enum AO3Turn: Equatable, Sendable {
+        case granted(lease: Int64)
+        case refused(until: Int64)
+    }
+
+    func takeAO3(holder: String, seconds: TimeInterval, now: Date = Date()) -> AO3Turn {
         exclusively { takeAO3Unlocked(holder: holder, seconds: seconds, now: now) }
     }
 
-    private func takeAO3Unlocked(holder: String, seconds: TimeInterval, now: Date) -> Int64? {
-        guard read(Queue.self, queueFile)?.enabled == true else { return Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000) }
-        if let stop = sharedStop(now: now), Self.ao3StopReasons.contains(stop.reason) { return stop.until }
+    private func takeAO3Unlocked(holder: String, seconds: TimeInterval, now: Date) -> AO3Turn {
+        guard read(Queue.self, queueFile)?.enabled == true else { return .refused(until: Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000)) }
+        if let stop = sharedStop(now: now), Self.ao3StopReasons.contains(stop.reason) { return .refused(until: stop.until) }
         if let lease = read(Lease.self, leaseFile), lease.holder != holder, lease.until > Self.ms(now),
-           lease.until <= Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000) { return lease.until }
+           lease.until <= Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000) { return .refused(until: lease.until) }
         let until = Self.ms(now) + Int64(min(Self.maxLeaseSeconds, max(1, seconds)) * 1_000)
-        guard (try? write(Lease(holder: holder, until: until), leaseFile)) != nil else { return Self.ms(now) + 1_000 }
-        return nil
+        guard (try? write(Lease(holder: holder, until: until), leaseFile)) != nil else { return .refused(until: Self.ms(now) + 1_000) }
+        return .granted(lease: until)
     }
 
-    func releaseAO3(holder: String, now: Date = Date(), slowedUntil: Int64? = nil) {
-        exclusively { releaseAO3Unlocked(holder: holder, now: now, slowedUntil: slowedUntil) }
+    func releaseAO3(holder: String, lease: Int64? = nil, now: Date = Date(), stop: Stop? = nil) {
+        exclusively { releaseAO3Unlocked(holder: holder, lease: lease, now: now, stop: stop) }
     }
 
-    private func releaseAO3Unlocked(holder: String, now: Date, slowedUntil: Int64?) {
-        if read(Lease.self, leaseFile)?.holder == holder {
-            try? write(Lease(holder: holder, until: Self.ms(now) + Int64(Self.ao3GapSeconds * 1_000)), leaseFile)
+    private func releaseAO3Unlocked(holder: String, lease: Int64?, now: Date, stop: Stop?) {
+        if let stop, stop.until > Self.ms(now), read(Queue.self, queueFile)?.enabled == true {
+            shareStopUnlocked(.init(until: min(stop.until, Self.ms(now) + Int64(Self.maxStopSeconds * 1_000)), reason: stop.reason), now: now)
         }
-        if let slowedUntil, slowedUntil > Self.ms(now), read(Queue.self, queueFile)?.enabled == true {
-            shareStopUnlocked(.init(until: min(slowedUntil, Self.ms(now) + Int64(Self.slowedMaxSeconds * 1_000)), reason: "slow_down"), now: now)
+        if let held = read(Lease.self, leaseFile), held.holder == holder, lease == nil || held.until == lease {
+            try? write(Lease(holder: holder, until: Self.ms(now) + Int64(Self.ao3GapSeconds * 1_000)), leaseFile)
         }
     }
 
@@ -242,15 +246,21 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
         case "KEEP_COPY_AO3_LOCK":
             guard keys(["seconds"]), let seconds = (message["seconds"] as? NSNumber)?.doubleValue, seconds > 0 else { return refuse("invalid_request") }
             guard enabled else { return refuse("disabled") }
-            if let busyUntil = takeAO3Unlocked(holder: holder, seconds: seconds, now: now) {
-                return ["ok": true, "granted": false, "until": busyUntil]
+            switch takeAO3Unlocked(holder: holder, seconds: seconds, now: now) {
+            case .granted(let lease): return ["ok": true, "granted": true, "lease": lease]
+            case .refused(let until): return ["ok": true, "granted": false, "until": until]
             }
-            return ["ok": true, "granted": true]
         case "KEEP_COPY_AO3_UNLOCK":
-            guard keys(["slowedUntil"]) else { return refuse("invalid_request") }
-            let slowed = message["slowedUntil"].flatMap { ($0 as? NSNumber)?.int64Value }
-            if message["slowedUntil"] != nil, slowed == nil { return refuse("invalid_request") }
-            releaseAO3Unlocked(holder: holder, now: now, slowedUntil: slowed)
+            guard keys(["lease", "slowedUntil", "stoppedUntil", "stopReason"]) else { return refuse("invalid_request") }
+            func number(_ key: String) -> Int64?? { message[key].map { ($0 as? NSNumber)?.int64Value } }
+            let lease = number("lease"), slowed = number("slowedUntil"), stopped = number("stoppedUntil")
+            let reason = message["stopReason"].map { ($0 as? String).flatMap { $0.count <= 40 ? $0 : nil } }
+            guard lease != .some(nil), slowed != .some(nil), stopped != .some(nil), reason != .some(nil),
+                  (stopped == nil) == (reason == nil), slowed == nil || stopped == nil else { return refuse("invalid_request") }
+            let stop: Stop? = if let until = slowed ?? nil { Stop(until: until, reason: "slow_down") }
+                else if let until = stopped ?? nil, let reason = reason ?? nil { Stop(until: until, reason: reason) }
+                else { nil }
+            releaseAO3Unlocked(holder: holder, lease: lease ?? nil, now: now, stop: stop)
             return ["ok": true]
         case "KEEP_COPY_BEGIN":
             guard keys(["transferId", "workId", "updatedAt", "format", "byteLength", "sha256", "fileName", "partBytes", "partCount"]),

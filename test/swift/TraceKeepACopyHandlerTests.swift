@@ -35,7 +35,11 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String, li
                     && answer?["error"] as? String != "invalid_request", "\(type) is answered as itself: \(String(describing: answer))")
         }
         require(send("TRACE_IOS_IMPORT_PREPARE") == nil, "other types keep their own routes")
-        require(send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: one)?["granted"] as? Bool == true, "profile one has AO3")
+        let first = send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: one)
+        require(first?["granted"] as? Bool == true && (first?["lease"] as? NSNumber).map { $0.int64Value > TraceKeepACopyMailbox.ms(Date()) } == true,
+                "profile one has AO3, with its lease")
+        _ = send("KEEP_COPY_AO3_UNLOCK", ["lease": 1], profile: one)
+        require(send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: two)?["granted"] as? Bool == false, "an unlock of another lease frees nothing")
         require(send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: two)?["granted"] as? Bool == false, "profile two waits")
         _ = send("KEEP_COPY_AO3_UNLOCK", profile: two)
         require(send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: two)?["granted"] as? Bool == false, "and can't free one's lease")
