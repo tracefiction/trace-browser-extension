@@ -30,7 +30,7 @@ export function ao3HtmlDownloadOf(head: string, tail: string): string | null {
   const message = /<p\b[^<>]{0,512}\bclass\s*=\s*"[^"<>]*\bmessage\b[^"<>]*"[^<>]{0,512}>([\s\S]{0,4096}?)<\/p>/i.exec(opening)?.[1] ?? "";
   if (!/Posted originally on the/i.test(message.replace(/<[^<>]{0,512}>/g, " ").replace(/\s+/g, " "))) return null;
   if (!/<[a-z][a-z0-9]*\b[^<>]*\sclass\s*=\s*"[^"<>]*\buserstuff\b/i.test(head.slice(chapters, chapters + 65_536))) return null;
-  const works = new Set(Array.from(message.matchAll(/https?:\/\/(?:www\.)?archiveofourown\.org\/works\/([1-9][0-9]{0,19})(?![0-9])/gi), (match) => match[1] ?? ""));
+  const works = new Set(Array.from(message.replace(/<b\b[^<>]{0,512}>[\s\S]{0,4096}?<\/b>/gi, "").matchAll(/https?:\/\/(?:www\.)?archiveofourown\.org\/works\/([1-9][0-9]{0,19})(?![0-9])/gi), (match) => match[1] ?? ""));
   return works.size === 1 ? [...works][0] ?? null : null;
 }
 
@@ -127,7 +127,7 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
     const message = /<p\b[^<>]{0,512}\bclass\s*=\s*"[^"<>]*\bmessage\b[^"<>]*"[^<>]{0,512}>([\s\S]{0,4096}?)<\/p>/i.exec(opening)?.[1] ?? "";
     if (!/Posted originally on the/i.test(message.replace(/<[^<>]{0,512}>/g, " ").replace(/\s+/g, " "))) return null;
     if (!/<[a-z][a-z0-9]*\b[^<>]*\sclass\s*=\s*"[^"<>]*\buserstuff\b/i.test(head.slice(chapters, chapters + 65_536))) return null;
-    const works = new Set(Array.from(message.matchAll(/https?:\/\/(?:www\.)?archiveofourown\.org\/works\/([1-9][0-9]{0,19})(?![0-9])/gi), (match) => match[1] ?? ""));
+    const works = new Set(Array.from(message.replace(/<b\b[^<>]{0,512}>[\s\S]{0,4096}?<\/b>/gi, "").matchAll(/https?:\/\/(?:www\.)?archiveofourown\.org\/works\/([1-9][0-9]{0,19})(?![0-9])/gi), (match) => match[1] ?? ""));
     return works.size === 1 ? [...works][0] ?? null : null;
   }
 

@@ -2208,6 +2208,7 @@ test("recognises AO3's HTML download by preface and chapters", () => {
   assert.equal(ao3HtmlDownload(htmlDownload("99800123")), "99800123");
   assert.equal(ao3HtmlDownload(htmlDownload("99800124", { chapters: 1 })), "99800124");
   assert.equal(ao3HtmlDownload(htmlDownload("99800005").replaceAll("https://archiveofourown.org/works/99800005", "http://www.archiveofourown.org/works/99800005")), "99800005");
+  assert.equal(ao3HtmlDownload(htmlDownload("99800123", { title: "After https://archiveofourown.org/works/99800456" })), "99800123", "a work named in its title");
   const refused = {
     "a waiting page": "<!DOCTYPE html><html><head><title>Archive of Our Own</title><meta http-equiv=\"refresh\" content=\"20\"></head><body><h1>You are in a queue</h1><p>The Archive is very busy. This page will reload.</p></body></html>",
     "the sign-in page": sitePage('<div id="loginform"><form id="new_user" action="/users/login" method="post"><input type="password" name="user[password]"></form></div>'),
@@ -2447,7 +2448,8 @@ test("large files are scanned quickly", () => {
     ao3HtmlDownload(text);
     assert.ok(performance.now() - started < 1_500, `${what}: ${Math.round(performance.now() - started)} ms`);
   }
-  assert.equal(ao3HtmlDownload(download.replace("<b>Invented work 99800001</b>", "<b>Sequel to https://archiveofourown.org/works/99800456</b>")), null);
+  assert.equal(ao3HtmlDownload(download.replace("<b>Invented work 99800001</b>", "<b>Sequel to https://archiveofourown.org/works/99800456</b>")), "99800001");
+  assert.equal(ao3HtmlDownload(download.replace("https://archiveofourown.org/works/99800001\">", "https://archiveofourown.org/works/99800456\">")), null);
   assert.equal(ao3HtmlDownload(download.replace("Invented text 1.", 'Not <i>a</i> page: id="outer" id="preface".')), "99800001");
 });
 
