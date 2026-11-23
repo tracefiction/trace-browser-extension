@@ -2,6 +2,8 @@ import {
   AO3_USERNAME_PATTERN,
   classifyHistoryAnswer,
   historyPageURL,
+  isBusyStatus,
+  retryAfterMs,
   type ClassifiedAnswer,
   type HistoryPageRead,
   type HistoryStopCode,
@@ -454,8 +456,10 @@ export class Ao3HistoryImport {
       try {
         return await told;
       } finally {
-        this.#ports.turn?.give(result.kind === "retry" && result.code !== "network" ? { code: "slow_down", until: next.timing.dueAt }
-          : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + REFUSAL_SHARED_MS }
+        const busy = answer.kind === "response" ? isBusyStatus(answer.status) : answer.code === "timeout";
+        const asked = answer.kind === "response" ? retryAfterMs(answer.retryAfter, now) ?? 0 : 0;
+        this.#ports.turn?.give(result.kind === "retry" && busy ? { code: "slow_down", until: next.timing.dueAt }
+          : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + Math.max(REFUSAL_SHARED_MS, asked) }
           : null);
       }
     });

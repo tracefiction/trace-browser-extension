@@ -506,6 +506,38 @@ test("a History refusal is passed on as a 15-minute stop", async () => {
   assert.deepEqual(given, [{ code: "challenge", until: h.requests[0].at + 15 * 60_000 }]);
 });
 
+test("a 418 is a refusal and a 445 is AO3 busy", () => {
+  const url = pageURL(1);
+  assert.deepEqual(classifyHistoryAnswer(answer("<h2>I'm a teapot</h2>", { url, status: 418 }), USER, 1, 0), { kind: "stop", code: "forbidden" });
+  assert.deepEqual(classifyHistoryAnswer(answer('<body class="logged-out"><form action="/users/login"></form></body>', { url, status: 418 }), USER, 1, 0),
+    { kind: "stop", code: "signed_out" });
+  assert.deepEqual(classifyHistoryAnswer(answer("Heavy traffic", { url, status: 445, retryAfter: "90" }), USER, 1, 0),
+    { kind: "retry", code: "rate_limited", retryAfterMs: 90_000 });
+});
+
+test("only AO3's busy answers and refusals are passed on from History", async () => {
+  const cases = [
+    ["a page with no rows", ({ url }) => answer(page([]), { url }), null],
+    ["a 445", ({ url }) => answer("Heavy traffic", { url, status: 445 }), "slow_down"],
+    ["a 503", ({ url }) => answer("Down", { url, status: 503 }), "slow_down"],
+    ["no answer in time", () => ({ kind: "failed", code: "timeout" }), "slow_down"],
+    ["no connection", () => ({ kind: "failed", code: "network" }), null],
+    ["a 418 asking for an hour", ({ url }) => answer("<h2>I'm a teapot</h2>", { url, status: 418, retryAfter: "3600" }), "forbidden"],
+  ];
+  for (const [what, reply, code] of cases) {
+    const clock = fakeClock();
+    const given = [];
+    const h = harness({ clock, turn: { take: async () => null, give: (wait) => given.push(wait) }, answers: [reply] });
+    await h.history.start(USER, TAB);
+    const next = await h.history.tick(TAB);
+    await h.history.answer(next.token, await h.respond(next.fetch));
+    assert.equal(given.length, 1, what);
+    assert.equal(given[0]?.code ?? null, code, what);
+    if (code === "forbidden") assert.equal(given[0].until, clock.now() + 3_600_000, what);
+    if (code === "slow_down") assert.equal(given[0].until, runOf(h.store).timing.dueAt, what);
+  }
+});
+
 test("with no app to ask, a History import reads exactly as before", async () => {
   const run = async (turn) => {
     const slow = ({ url }) => answer(page([]), { url, status: 503, retryAfter: "90" });

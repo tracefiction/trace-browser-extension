@@ -12181,6 +12181,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const totalPages = nextPage === null ? page : Math.max(highest, nextPage);
     return { kind: "page", works, deleted, unreadable, nextPage, totalPages, oldestDay };
   }
+  var isBusyStatus = (status2) => status2 === 429 || status2 === 445 || [502, 503, 504].includes(status2) || status2 >= 520 && status2 <= 526;
   function retryAfterMs(value, now) {
     if (typeof value !== "string" || !value.trim()) return null;
     const trimmed = value.trim();
@@ -12194,7 +12195,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return answer.code === "timeout" || answer.code === "network" ? { kind: "retry", code: answer.code, retryAfterMs: null } : { kind: "stop", code: answer.code };
     }
     if (answer.cfMitigated?.toLowerCase() === "challenge") return { kind: "stop", code: "challenge" };
-    if (answer.status === 429) return { kind: "retry", code: "rate_limited", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
+    if (answer.status === 429 || answer.status === 445) return { kind: "retry", code: "rate_limited", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
     if (answer.status === 503) {
       if (isChallengePage(answer.html)) return { kind: "stop", code: "challenge" };
       return { kind: "retry", code: "unavailable", retryAfterMs: retryAfterMs(answer.retryAfter, now) };
@@ -12212,7 +12213,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     if (landed.protocol !== "https:" || landed.hostname !== "archiveofourown.org") return { kind: "stop", code: "wrong_host" };
     if (/^\/users\/(?:login|sign_in)\b|^\/login\b/i.test(landed.pathname)) return { kind: "stop", code: "signed_out" };
     if (answer.status === 401) return { kind: "stop", code: "signed_out" };
-    if (answer.status === 403) return { kind: "stop", code: LOGIN_MARKERS.test(answer.html) ? "signed_out" : "forbidden" };
+    if (answer.status === 403 || answer.status === 418) return { kind: "stop", code: LOGIN_MARKERS.test(answer.html) ? "signed_out" : "forbidden" };
     if (answer.status !== 200) return { kind: "stop", code: "http_error" };
     if (historyPageNumber(answer.url, user) !== page) {
       if (LOGIN_MARKERS.test(answer.html)) return { kind: "stop", code: "signed_out" };
@@ -12844,7 +12845,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         try {
           return await told;
         } finally {
-          this.#ports.turn?.give(result.kind === "retry" && result.code !== "network" ? { code: "slow_down", until: next.timing.dueAt } : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + REFUSAL_SHARED_MS } : null);
+          const busy = answer.kind === "response" ? isBusyStatus(answer.status) : answer.code === "timeout";
+          const asked = answer.kind === "response" ? retryAfterMs(answer.retryAfter, now) ?? 0 : 0;
+          this.#ports.turn?.give(result.kind === "retry" && busy ? { code: "slow_down", until: next.timing.dueAt } : result.kind === "stop" && (result.code === "challenge" || result.code === "forbidden") ? { code: result.code, until: now + Math.max(REFUSAL_SHARED_MS, asked) } : null);
         }
       });
       if ("stop" in instruction) await this.#alarm(false);
@@ -14116,7 +14119,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     return bytesText(bytes, 60, 68) === "BOOKMOBI";
   }
-  var isBusyStatus = (status2) => status2 === 429 || status2 === 445 || [502, 503, 504].includes(status2) || status2 >= 520 && status2 <= 526;
   function onAO3(url) {
     try {
       const at = new URL(url);

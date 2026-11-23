@@ -6,10 +6,11 @@ import {
   RETRY_BASE_MS,
   RETRY_MAX_MS,
 } from "./ao3-history-import.mjs";
-import { AO3_USERNAME_PATTERN, LOGIN_MARKERS, retryAfterMs } from "./ao3-history-page.mjs";
+import { AO3_USERNAME_PATTERN, LOGIN_MARKERS, isBusyStatus, retryAfterMs } from "./ao3-history-page.mjs";
 import { isChallengePage } from "./ffn-summary-fill.mjs";
 import { ao3HtmlDownloadOf } from "./keep-a-copy-tab.mjs";
 
+export { isBusyStatus };
 export const KEEP_A_COPY_KEY = "keepACopyV1";
 export const REQUEST_GAP_MS = 30_000;
 export const WINDOW_MAX_READS = 30;
@@ -373,8 +374,6 @@ export function looksLikeFormat(format: CopyFormat, bytes: Uint8Array): boolean 
   }
   return bytesText(bytes, 60, 68) === "BOOKMOBI";
 }
-
-export const isBusyStatus = (status: number) => status === 429 || status === 445 || [502, 503, 504].includes(status) || (status >= 520 && status <= 526);
 
 export function onAO3(url: string): boolean {
   try {
