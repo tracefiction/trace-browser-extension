@@ -433,7 +433,7 @@ test("a stop the app hit holds this extension too", async () => {
   assert.deepEqual(site.requests, [workURL("99800031"), fileURL("99800031")]);
 });
 
-test("an old shared hour is cut once, as the store's own was", async () => {
+test("an old shared slow-down is cut to 15 minutes once", async () => {
   const store = new IndexedDbKeepStore(new IDBFactory(), IDBKeyRange);
   const app = fakeApp({ works: [{ workId: "99800091", reason: "refused", pace: "reader" }], stoppedUntil: 0 });
   const site = ao3({});
