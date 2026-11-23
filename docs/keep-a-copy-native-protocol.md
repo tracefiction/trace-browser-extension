@@ -30,7 +30,7 @@ Any message may be refused with `{ok: false, error: "<short code>"}`. The handle
 
 The extension and its handler are built into the same app, so on a device they agree. The handler takes `protocolVersion: 2` only and answers anything else `{ok: false, error: "unsupported"}` without writing. The extension then treats Keep a Copy as off in Safari, says so once and stops asking. It does the same when the app answers LOCK with `unknown_message_type`. While Keep a Copy is off in the app, BEGIN, PART and LOCK are refused with `disabled`, and the extension drops its list.
 
-LOCK takes the shared turn to ask AO3 (`AO3Lease.json`) for at most 330 s, held as `extension:<profile>`. A grant carries `lease`, the time in ms since 1970 when that turn ends. While the app holds the turn, or a shared stop is on, LOCK answers `granted: false` with `until`, and the extension waits.
+LOCK takes the shared turn to ask AO3 (`AO3Lease.json`) for at most 330 s, held as `extension:<profile>`. A grant carries `lease`, the time in ms since 1970 when that turn ends. While the app holds the turn, or a shared stop for AO3 being busy or refusing is on (`slow_down`, `challenge`, `forbidden`, `wrong_host`), LOCK answers `granted: false` with `until`, and the extension waits. A `format_off` stop doesn't close AO3: each queue holds itself for it.
 
 UNLOCK hands the turn back, and the other side may ask AO3 6 s later. With `lease`, it hands back only that turn: if the same profile has since been granted a newer one, the newer one is kept. It also carries what AO3's answer means for the app, once the extension has judged it:
 

@@ -214,6 +214,9 @@ private func epub(_ size: Int = 4_096) -> Data {
         let formats = TraceKeepACopyMailbox(folder: folder.appendingPathComponent("mailbox-\(UUID().uuidString)"))
         formats.shareStop(.init(until: TraceKeepACopyMailbox.ms(now) + 6 * 3_600_000, reason: "format_off"))
         require(formats.sharedStop(now: now)?.reason == "format_off", "a format AO3 does not offer stops both")
+        formats.publish(.init(enabled: true, works: []))
+        require(formats.takeAO3(holder: "extension", seconds: 30, now: now) == .granted(lease: TraceKeepACopyMailbox.ms(now) + 30_000),
+                "but leaves AO3 open to other reads")
         let cut = TraceKeepACopyMailbox(folder: folder.appendingPathComponent("mailbox-\(UUID().uuidString)"))
         let soon = TraceKeepACopyMailbox.ms(now) + 15 * 60_000
         cut.shareStop(.init(until: TraceKeepACopyMailbox.ms(now) + 3_600_000, reason: "slow_down"), now: now)

@@ -15,6 +15,7 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     static let completedLifetime: TimeInterval = 7 * 24 * 60 * 60
     static let maxLeaseSeconds: TimeInterval = 330
     static let ao3StopReasons: Set<String> = ["challenge", "forbidden", "slow_down", "wrong_host", "format_off"]
+    static let leaseStopReasons: Set<String> = ["challenge", "forbidden", "slow_down", "wrong_host"]
     static let ao3GapSeconds: TimeInterval = 6
     static let maxStopSeconds: TimeInterval = 24 * 60 * 60
 
@@ -172,7 +173,7 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
 
     private func takeAO3Unlocked(holder: String, seconds: TimeInterval, now: Date) -> AO3Turn {
         guard read(Queue.self, queueFile)?.enabled == true else { return .refused(until: Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000)) }
-        if let stop = sharedStop(now: now), Self.ao3StopReasons.contains(stop.reason) { return .refused(until: stop.until) }
+        if let stop = sharedStop(now: now), Self.leaseStopReasons.contains(stop.reason) { return .refused(until: stop.until) }
         if let lease = read(Lease.self, leaseFile), lease.holder != holder, lease.until > Self.ms(now),
            lease.until <= Self.ms(now) + Int64(Self.maxLeaseSeconds * 1_000) { return .refused(until: lease.until) }
         let until = Self.ms(now) + Int64(min(Self.maxLeaseSeconds, max(1, seconds)) * 1_000)
