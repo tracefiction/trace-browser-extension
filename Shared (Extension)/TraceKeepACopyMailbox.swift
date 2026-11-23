@@ -153,6 +153,13 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
         try? write(stop, stopFile)
     }
 
+    func shortenStop(to until: Int64, now: Date = Date()) {
+        exclusively {
+            guard let stop = sharedStop(now: now), ["slow_down", "wrong_host"].contains(stop.reason), stop.until > until else { return }
+            try? write(Stop(until: until, reason: stop.reason), stopFile)
+        }
+    }
+
     private struct Lease: Codable { let holder: String; let until: Int64 }
 
     func takeAO3(holder: String, seconds: TimeInterval, now: Date = Date()) -> Int64? {

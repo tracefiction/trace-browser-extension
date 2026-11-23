@@ -2506,6 +2506,30 @@ test("an old store takes the setting from build defaults", async () => {
   assert.equal((await box.engine.view()).settings.locked, false);
 });
 
+test("an old store's hour and counts come onto these rules once", async () => {
+  const box = harness();
+  const old = newState(NOW);
+  delete old.pacer.rules;
+  Object.assign(old.pacer, { retries: 2, misses: 2, failures: 3, failedSaves: 1, stopsInARow: 1, dueAt: NOW + 600_000, stopped: { code: "slow_down", until: NOW + STOP_MS, unavailable: true } });
+  box.stored = old;
+  box.engine = new KeepACopy(box.ports);
+  const view = await box.engine.view();
+  assert.equal(view.stopped.until, NOW + PAUSE_MS);
+  await box.engine.noteUser(USER);
+  const { pacer } = box.stored;
+  assert.deepEqual([pacer.retries, pacer.misses, pacer.failures, pacer.failedSaves, pacer.stopsInARow], [0, 0, undefined, undefined, undefined]);
+  assert.equal(pacer.stopped.until, NOW + PAUSE_MS);
+  for (const code of ["challenge", "forbidden"]) {
+    const kept = harness();
+    const state = newState(NOW);
+    delete state.pacer.rules;
+    state.pacer.stopped = { code, until: NOW + STOP_MS };
+    kept.stored = state;
+    kept.engine = new KeepACopy(kept.ports);
+    assert.equal((await kept.engine.view()).stopped.until, NOW + STOP_MS);
+  }
+});
+
 test("works titled \"Just a Moment\" or \"Please Wait\" are copied", async () => {
   for (const title of ["Just a Moment", "Please Wait", "Attention Required"]) {
     const page = workPage("99800001").replace("<html>", `<html><head><title>${title} - Chapter 1 - Sample_Quill - Invented Lanterns [Archive of Our Own]</title></head>`)

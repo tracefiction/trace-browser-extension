@@ -21,6 +21,7 @@ export const FORMAT_OFF_MS = 21_600_000;
 export const MISSES_MAX = 10;
 const MISSES_AFTER_STOP = 3;
 const SAVE_FAILS_MAX = 3;
+const PACER_RULES = 2;
 export const KEEP_A_COPY_MESSAGE = {
   page: "KEEP_A_COPY_PAGE",
   view: "KEEP_A_COPY_VIEW",
@@ -567,6 +568,7 @@ export interface KeepState {
     failedSaves?: number;
     failures?: number;
     stopsInARow?: number;
+    rules?: number;
     slowedUntil?: number;
     formatOff?: CopyFormat;
     htmlFor?: CopyFormat;
@@ -578,8 +580,24 @@ export interface KeepState {
 export function newState(now: number, defaults: Settings = DEFAULT_SETTINGS): KeepState {
   return {
     v: 1, settings: structuredClone(defaults), user: null, works: {}, queue: [], run: null, pending: null,
-    pacer: { dueAt: 0, window: { startedAt: now, reads: 0 }, retries: 0, misses: 0, stopped: null, lastCheckAt: now },
+    pacer: { dueAt: 0, window: { startedAt: now, reads: 0 }, retries: 0, misses: 0, stopped: null, lastCheckAt: now, rules: PACER_RULES },
   };
+}
+
+function onTodaysRules(pacer: KeepState["pacer"], now: number): void {
+  pacer.retries = 0;
+  pacer.misses = 0;
+  delete pacer.failures;
+  delete pacer.failedSaves;
+  delete pacer.stopsInARow;
+  delete pacer.slowedUntil;
+  const cut = now + PAUSE_MS;
+  const stopped = pacer.stopped;
+  if (stopped && (stopped.code === "slow_down" || stopped.code === "wrong_host" || stopped.code === "unreadable") && stopped.until > cut) {
+    pacer.stopped = { code: stopped.code, until: cut, ...(stopped.fromAO3 ? { fromAO3: true as const } : {}) };
+  }
+  if (!pacer.stopped && pacer.dueAt > now + PAGE_GAP_MS) pacer.dueAt = now + PAGE_GAP_MS;
+  pacer.rules = PACER_RULES;
 }
 
 export interface SaveRequest {
@@ -688,6 +706,7 @@ export class KeepACopy {
       const pacer = (stored as Partial<KeepState> | undefined)?.pacer;
       this.#state ??= isState(stored) ? { ...stored, settings: { ...this.defaults, ...stored.settings }, pending: stored.pending ?? null }
         : { ...newState(this.ports.clock.now(), this.defaults), ...(typeof pacer?.dueAt === "number" ? { pacer } : {}) };
+      if (this.#state.pacer.rules !== PACER_RULES) onTodaysRules(this.#state.pacer, this.ports.clock.now());
     }
     return this.#state;
   }

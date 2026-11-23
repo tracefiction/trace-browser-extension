@@ -13847,6 +13847,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var MISSES_MAX = 10;
   var MISSES_AFTER_STOP = 3;
   var SAVE_FAILS_MAX = 3;
+  var PACER_RULES = 2;
   var KEEP_A_COPY_MESSAGE = {
     page: "KEEP_A_COPY_PAGE",
     view: "KEEP_A_COPY_VIEW",
@@ -14167,8 +14168,23 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       queue: [],
       run: null,
       pending: null,
-      pacer: { dueAt: 0, window: { startedAt: now, reads: 0 }, retries: 0, misses: 0, stopped: null, lastCheckAt: now }
+      pacer: { dueAt: 0, window: { startedAt: now, reads: 0 }, retries: 0, misses: 0, stopped: null, lastCheckAt: now, rules: PACER_RULES }
     };
+  }
+  function onTodaysRules(pacer, now) {
+    pacer.retries = 0;
+    pacer.misses = 0;
+    delete pacer.failures;
+    delete pacer.failedSaves;
+    delete pacer.stopsInARow;
+    delete pacer.slowedUntil;
+    const cut = now + PAUSE_MS;
+    const stopped = pacer.stopped;
+    if (stopped && (stopped.code === "slow_down" || stopped.code === "wrong_host" || stopped.code === "unreadable") && stopped.until > cut) {
+      pacer.stopped = { code: stopped.code, until: cut, ...stopped.fromAO3 ? { fromAO3: true } : {} };
+    }
+    if (!pacer.stopped && pacer.dueAt > now + PAGE_GAP_MS) pacer.dueAt = now + PAGE_GAP_MS;
+    pacer.rules = PACER_RULES;
   }
   function isState(value) {
     const state = value;
@@ -14204,6 +14220,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         const stored = scope2 === null ? void 0 : await this.ports.read(scope2);
         const pacer = stored?.pacer;
         this.#state ??= isState(stored) ? { ...stored, settings: { ...this.defaults, ...stored.settings }, pending: stored.pending ?? null } : { ...newState(this.ports.clock.now(), this.defaults), ...typeof pacer?.dueAt === "number" ? { pacer } : {} };
+        if (this.#state.pacer.rules !== PACER_RULES) onTodaysRules(this.#state.pacer, this.ports.clock.now());
       }
       return this.#state;
     }
