@@ -223,7 +223,7 @@ test("format not offered by AO3 is named with the pause mark", async () => {
 test("AO3 busy or silent shows no time, estimate or \"down\"", async () => {
   const box = await open({ ...VIEW, lastCopyAt: at(21, 40, -1), stopped: { code: "slow_down", until: at(14, 5), unavailable: true } });
   assert.deepEqual(shownOf(box), ["notice", "status", "foldRow"]);
-  assert.equal(box.text("noticeText"), "AO3 is busy. Keep a Copy keeps trying every minute.");
+  assert.equal(box.text("noticeText"), "AO3 is busy. Trying again every minute.");
   assert.equal(box.shown("noticePause"), false);
   assert.equal(box.shown("noticeClock"), true);
   assert.doesNotMatch(box.document.body.textContent, /\bdown\b(?!loads|load)/i);
@@ -245,7 +245,7 @@ test("signed out and unreadable stories don't blame AO3", async () => {
   assert.equal(box.text("noticeText"), "Sign in to AO3 to carry on backing up your lists.");
   box.done();
   box = await open({ ...VIEW, stopped: { code: "unreadable", until: at(14, 5) } });
-  assert.equal(box.text("noticeText"), "Several stories in a row couldn't be copied. It tries again at 14:05.");
+  assert.equal(box.text("noticeText"), "Several stories in a row couldn't be copied. Copying starts again at 14:05.");
   box.done();
 });
 

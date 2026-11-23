@@ -128,10 +128,10 @@ function render(view: PopupView): void {
     show("noticeClock", waiting);
     byId("noticeText").textContent = stopped.code === "save_failed" ? "Several files could not be saved. Check free space and your browser's download settings."
       : stopped.code === "signed_out" ? "Sign in to AO3 to carry on backing up your lists."
-      : stopped.code === "unreadable" ? `Several stories in a row couldn't be copied. It tries again ${stopEnds(stopped.until, Date.now())}.`
+      : stopped.code === "unreadable" ? `Several stories in a row couldn't be copied. Copying starts again ${stopEnds(stopped.until, Date.now())}.`
       : stopped.code === "format_off" ? `AO3 isn't offering ${view.settings.format.toUpperCase()} downloads right now. Copies start again on their own when it does.`
       : refused ? `AO3 isn't letting Keep a Copy in right now. It tries again ${stopEnds(stopped.until, Date.now())}.`
-      : waiting ? "AO3 is busy. Keep a Copy keeps trying every minute."
+      : waiting ? "AO3 is busy. Trying again every minute."
       : stopped.code === "slow_down" ? `AO3 asked Keep a Copy to wait. Copying starts again ${stopEnds(stopped.until, Date.now())}.`
       : `Copying is paused. It starts again ${stopEnds(stopped.until, Date.now())}.`;
   }
