@@ -571,6 +571,9 @@ test("only stops from AO3's own answers are shared with the app", async () => {
   const fetchImpl = site.fetchImpl;
   site.fetchImpl = async () => { throw new TypeError("Load failed"); };
   await box.handoff.askQueue(true);
+  for (let i = 0; i < 12; i += 1) box.now += (await box.handoff.engine.tick()) ?? 0;
+  assert.equal((await box.handoff.engine.view()).stopped, null, "no connection is not AO3's");
+  site.fetchImpl = async () => new Response("<h2>Error 503</h2>", { status: 503, headers: { "content-type": "text/html" } });
   for (let i = 0; i < 12 && !(await box.handoff.engine.view()).stopped; i += 1) box.now += (await box.handoff.engine.tick()) ?? 0;
   const unanswered = (await box.handoff.engine.view()).stopped;
   assert.equal(unanswered.code, "slow_down");

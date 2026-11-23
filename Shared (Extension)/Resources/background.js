@@ -13861,6 +13861,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var WIDE_GAP_MS = 12e3;
   var WIDE_GAP_MAX_MS = 2e4;
   var BUSY_SAID_MS = 5 * 6e4;
+  var PAUSE_SHOWN_MS = 2 * 6e4;
   var WIDEN_FOR = 10;
   var STOP_MAX_MS = 24 * 60 * 6e4;
   var FORMAT_OFF_MS = 216e5;
@@ -14299,7 +14300,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const run = state.run;
       const now = this.ports.clock.now();
       const pacer = state.pacer;
-      const stopped = pacer.stopped && pacer.stopped.until > now ? { ...pacer.stopped } : (pacer.slowedUntil ?? 0) > now ? { code: "slow_down", until: pacer.slowedUntil, fromAO3: true } : pacer.busySince !== void 0 && now - pacer.busySince >= BUSY_SAID_MS && state.queue.length > 0 ? { code: "slow_down", until: pacer.dueAt, unavailable: true } : pacer.formatOff === state.settings.format && state.queue.length > 0 ? { code: "format_off", until: Math.max(now, pacer.dueAt) } : null;
+      const reading = state.queue.length > 0 || run?.status === "running";
+      const readerNext = state.queue.some((queued) => queued.pace === "reader") || backupOf(state)?.status === "running";
+      const windowHeld = !readerNext && pacer.window.reads >= WINDOW_MAX_READS && now - pacer.window.startedAt < WINDOW_MS;
+      const nextAt = Math.max(pacer.dueAt, windowHeld ? pacer.window.startedAt + WINDOW_MS : 0);
+      const stopped = pacer.stopped && pacer.stopped.until > now ? { ...pacer.stopped } : (pacer.slowedUntil ?? 0) - now > PAUSE_SHOWN_MS ? { code: "slow_down", until: pacer.slowedUntil, fromAO3: true } : pacer.busySince !== void 0 && now - pacer.busySince >= BUSY_SAID_MS && reading && nextAt - now <= BUSY_EVERY_MS ? { code: "slow_down", until: pacer.dueAt, unavailable: true } : pacer.formatOff === state.settings.format && state.queue.length > 0 ? { code: "format_off", until: Math.max(now, pacer.dueAt) } : null;
       return {
         settings: structuredClone(state.settings),
         user: state.user,
@@ -14673,6 +14678,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const pace = item ? item.pace : running ? running.purpose === "backup" ? "reader" : "check" : null;
       if (!pace) {
         pacer.failures = 0;
+        pacer.retries = 0;
+        delete pacer.busySince;
+        delete pacer.wideGap;
+        delete pacer.widenLeft;
         return null;
       }
       if (now - pacer.window.startedAt >= WINDOW_MS) pacer.window = { startedAt: now, reads: 0 };
@@ -14721,7 +14730,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         pacer.dueAt = after + (verdict.waitMs ?? NETWORK_RETRY_MS);
       } else if (verdict.kind === "retry") {
         pacer.retries += 1;
-        pacer.busySince ??= after;
+        if (!verdict.offline) pacer.busySince ??= after;
         pacer.dueAt = after + Math.min(STOP_MAX_MS, Math.max(pacer.retries === 1 ? BUSY_FIRST_MS : BUSY_EVERY_MS, timeFromAO3 ? verdict.waitMs ?? 0 : 0));
         if (timeFromAO3) pacer.slowedUntil = pacer.dueAt;
         if (!verdict.network) {

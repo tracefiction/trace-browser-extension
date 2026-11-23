@@ -3030,16 +3030,73 @@ test("AO3 giving a time is a pause, whatever failed", async () => {
 });
 
 test("a 429 with a time pauses until that time", async () => {
-  const box = harness({ [workURL("99800001")]: html(workURL("99800001"), "Retry later", 429, { retryAfter: "90" }) });
+  const box = harness({ [workURL("99800001")]: html(workURL("99800001"), "Retry later", 429, { retryAfter: "300" }) });
   await box.engine.noteWork("99800001", "bookmark");
   await box.engine.tick();
   const { stopped } = await box.engine.view();
   assert.equal(stopped.code, "slow_down");
   assert.equal(stopped.unavailable, undefined);
-  assert.equal(stopped.until, NOW + 90_000);
-  assert.equal(box.stored.pacer.dueAt, NOW + 90_000);
-  box.now = NOW + 90_001;
+  assert.equal(stopped.until, NOW + 300_000);
+  assert.equal(box.stored.pacer.dueAt, NOW + 300_000);
+  box.now = NOW + 180_001;
+  assert.equal((await box.engine.view()).stopped, null, "two minutes or less left is part of copying");
+});
+
+test("a wait of two minutes or less from AO3 isn't shown as a pause", async () => {
+  const box = harness({ [workURL("99800001")]: html(workURL("99800001"), "Retry later", 429, { retryAfter: "90" }) });
+  await box.engine.noteWork("99800001", "bookmark");
+  assert.equal(await box.engine.tick(), 90_000);
   assert.equal((await box.engine.view()).stopped, null);
+  assert.equal(box.stored.pacer.slowedUntil, NOW + 90_000);
+});
+
+test("no connection is not AO3 being busy", async () => {
+  const box = harness({ [workURL("99800001")]: { kind: "failed", code: "network" } });
+  await box.engine.noteWork("99800001", "bookmark");
+  for (let i = 0; i < 20; i += 1) box.now += await box.engine.tick();
+  assert.equal(box.stored.pacer.busySince, undefined);
+  assert.equal((await box.engine.view()).stopped, null);
+});
+
+test("a backup reading its lists shows AO3 busy too", async () => {
+  const box = harness({ [listPageURL(USER, "bookmarks", 1)]: html(listPageURL(USER, "bookmarks", 1), "Service unavailable", 503) });
+  await box.engine.noteUser(USER);
+  await box.engine.startBackup();
+  for (let i = 0; i < 8; i += 1) box.now += await box.engine.tick();
+  assert.equal(box.stored.queue.length, 0);
+  const { stopped } = await box.engine.view();
+  assert.equal(stopped?.unavailable, true);
+});
+
+test("AO3 busy isn't said while the six-hour reads are what holds", async () => {
+  const box = harness({ [workURL("99800001")]: html(workURL("99800001"), "Retry later", 429) });
+  await box.engine.want([{ workId: "99800001", have: null, pace: "check" }]);
+  for (let i = 0; i < 8; i += 1) box.now += await box.engine.tick();
+  assert.equal((await box.engine.view()).stopped?.unavailable, true);
+  box.stored.pacer.window = { startedAt: box.now - 60 * 60_000, reads: 30 };
+  box.engine = new KeepACopy(box.ports);
+  assert.equal((await box.engine.view()).stopped, null);
+});
+
+test("an emptied queue starts again with no busy count or wider gap", async () => {
+  let busy = true;
+  const box = harness({
+    [workURL("99800001")]: () => (busy ? html(workURL("99800001"), "Retry later", 429) : html(workURL("99800001"), "<h2>Error 404</h2>", 404)),
+    [workURL("99800002")]: html(workURL("99800002"), "Retry later", 429),
+  });
+  await box.engine.noteWork("99800001", "bookmark");
+  for (let i = 0; i < 7; i += 1) box.now += await box.engine.tick();
+  assert.ok(box.stored.pacer.busySince !== undefined && box.stored.pacer.retries > 0 && box.stored.pacer.wideGap !== undefined);
+  busy = false;
+  await box.drain();
+  assert.equal(box.stored.queue.length, 0);
+  assert.equal(box.stored.pacer.busySince, undefined);
+  assert.equal(box.stored.pacer.retries, 0);
+  assert.equal(box.stored.pacer.wideGap, undefined);
+  assert.equal(box.stored.pacer.widenLeft, undefined);
+  await box.engine.noteWork("99800002", "bookmark");
+  assert.equal((await box.engine.view()).stopped, null);
+  assert.equal(await box.engine.tick(), BUSY_FIRST_MS);
 });
 
 test("one untimed failure does not show unavailable", async () => {
