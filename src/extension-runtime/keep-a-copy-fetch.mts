@@ -1,4 +1,4 @@
-import { MAX_HTML_BYTES, ao3HtmlDownload, isBusyStatus, type Fetched } from "./keep-a-copy.mjs";
+import { MAX_HTML_BYTES, ao3HtmlDownload, isBusyStatus, onAO3, type Fetched } from "./keep-a-copy.mjs";
 
 export const HEAD_BYTES = 8_192;
 
@@ -35,6 +35,10 @@ export async function requestAO3(url: string, as: "text" | "file", timeoutMs: nu
   try {
     const response = await fetch(url, { credentials, redirect: credentials === "include" ? "manual" : "follow", signal: controller.signal });
     if (response.type === "opaqueredirect") return { kind: "redirect", url };
+    if (response.url && !onAO3(response.url)) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: "redirect", url: response.url };
+    }
     const facts = {
       status: response.status,
       url: response.url || url,

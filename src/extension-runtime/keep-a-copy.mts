@@ -374,14 +374,33 @@ export function looksLikeFormat(format: CopyFormat, bytes: Uint8Array): boolean 
 
 export const isBusyStatus = (status: number) => status === 429 || status === 445 || [502, 503, 504].includes(status) || (status >= 520 && status <= 526);
 
+export function onAO3(url: string): boolean {
+  try {
+    const at = new URL(url);
+    return at.protocol === "https:" && /^(?:download\.)?archiveofourown\.org$/.test(at.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "session", now: number): Verdict {
-  if (answer.kind === "redirect") return expect === "session" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
+  if (answer.kind === "redirect") {
+    if (!onAO3(answer.url)) return { kind: "retry", waitMs: null };
+    return expect === "session" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
+  }
   if (answer.kind === "failed") {
     if (answer.code === "too_large") return { kind: "skip", code: "too_large" };
     if (answer.code === "busy") return { kind: "retry", waitMs: NETWORK_RETRY_MS, busy: true, own: true };
     if (answer.code === "lost") return { kind: "retry", waitMs: NETWORK_RETRY_MS, lost: true, own: true };
     return { kind: "retry", waitMs: NETWORK_RETRY_MS, network: true, own: true, ...(answer.code === "network" ? { offline: true as const } : {}) };
   }
+  let landed: URL;
+  try {
+    landed = new URL(answer.url);
+  } catch {
+    return { kind: "stop", code: "wrong_host", waitMs: null };
+  }
+  if (!onAO3(landed.href)) return { kind: "retry", waitMs: null };
   const waitMs = retryAfterMs(answer.retryAfter, now);
   const text = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8_192)) : "");
   const html = expect === "page" || expect === "session" || /text\/html/i.test(answer.contentType ?? "");
@@ -391,13 +410,6 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
     return expect === "session" && LOGIN_MARKERS.test(text) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
   }
   if (answer.status === 404 || answer.status === 410) return { kind: "skip", code: "gone" };
-  let landed: URL;
-  try {
-    landed = new URL(answer.url);
-  } catch {
-    return { kind: "stop", code: "wrong_host", waitMs: null };
-  }
-  if (landed.protocol !== "https:" || !/^(?:download\.)?archiveofourown\.org$/.test(landed.hostname)) return { kind: "retry", waitMs: null };
   if (/^\/users\/login\b/i.test(landed.pathname)) {
     return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
   }
@@ -1541,7 +1553,7 @@ export class KeepACopy {
     }
     if (run.confirm) return this.#confirmList(state, run);
     const answer = await this.#fetch(listPageURL(run.user, list, run.page), "page", "include");
-    if (answer.kind === "redirect") {
+    if (answer.kind === "redirect" && onAO3(answer.url)) {
       if (state.signedOutSeen) {
         delete run.errors;
         return signedOut;
@@ -1602,7 +1614,7 @@ export class KeepACopy {
 
   async #confirmList(state: KeepState, run: ListRun): Promise<Verdict> {
     const answer = await this.#fetch(listPageURL(run.user, "bookmarks", 1), "page", "include");
-    const verdict: Verdict = answer.kind === "redirect" ? { kind: "skip", code: "no_download" } : classifyAnswer(answer, "session", this.ports.clock.now());
+    const verdict: Verdict = answer.kind === "redirect" && onAO3(answer.url) ? { kind: "skip", code: "no_download" } : classifyAnswer(answer, "session", this.ports.clock.now());
     if (verdict.kind === "retry" || verdict.kind === "stop") return verdict;
     if (verdict.kind === "skip" && verdict.code === "needs_sign_in") {
       delete run.confirm;

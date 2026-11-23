@@ -138,6 +138,10 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
     const signedIn = credentials === "include";
     const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn ? "manual" : "follow", signal: controller.signal });
     if (response.type === "opaqueredirect") return { kind: "redirect", url };
+    if (response.url && !/^https:\/\/(?:download\.)?archiveofourown\.org\//.test(response.url)) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: "redirect", url: response.url };
+    }
     const facts = {
       status: response.status,
       url: response.url || url,

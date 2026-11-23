@@ -13739,6 +13739,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const signedIn = credentials === "include";
       const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn ? "manual" : "follow", signal: controller.signal });
       if (response.type === "opaqueredirect") return { kind: "redirect", url };
+      if (response.url && !/^https:\/\/(?:download\.)?archiveofourown\.org\//.test(response.url)) {
+        await response.body?.cancel().catch(() => void 0);
+        return { kind: "redirect", url: response.url };
+      }
       const facts = {
         status: response.status,
         url: response.url || url,
@@ -14096,14 +14100,32 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     return bytesText(bytes, 60, 68) === "BOOKMOBI";
   }
   var isBusyStatus = (status2) => status2 === 429 || status2 === 445 || [502, 503, 504].includes(status2) || status2 >= 520 && status2 <= 526;
+  function onAO3(url) {
+    try {
+      const at = new URL(url);
+      return at.protocol === "https:" && /^(?:download\.)?archiveofourown\.org$/.test(at.hostname);
+    } catch {
+      return false;
+    }
+  }
   function classifyAnswer(answer, expect, now) {
-    if (answer.kind === "redirect") return expect === "session" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
+    if (answer.kind === "redirect") {
+      if (!onAO3(answer.url)) return { kind: "retry", waitMs: null };
+      return expect === "session" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
+    }
     if (answer.kind === "failed") {
       if (answer.code === "too_large") return { kind: "skip", code: "too_large" };
       if (answer.code === "busy") return { kind: "retry", waitMs: NETWORK_RETRY_MS, busy: true, own: true };
       if (answer.code === "lost") return { kind: "retry", waitMs: NETWORK_RETRY_MS, lost: true, own: true };
       return { kind: "retry", waitMs: NETWORK_RETRY_MS, network: true, own: true, ...answer.code === "network" ? { offline: true } : {} };
     }
+    let landed;
+    try {
+      landed = new URL(answer.url);
+    } catch {
+      return { kind: "stop", code: "wrong_host", waitMs: null };
+    }
+    if (!onAO3(landed.href)) return { kind: "retry", waitMs: null };
     const waitMs = retryAfterMs(answer.retryAfter, now);
     const text2 = answer.text ?? (answer.bytes ? new TextDecoder().decode(answer.bytes.subarray(0, 8192)) : "");
     const html = expect === "page" || expect === "session" || /text\/html/i.test(answer.contentType ?? "");
@@ -14113,13 +14135,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return expect === "session" && LOGIN_MARKERS.test(text2) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
     }
     if (answer.status === 404 || answer.status === 410) return { kind: "skip", code: "gone" };
-    let landed;
-    try {
-      landed = new URL(answer.url);
-    } catch {
-      return { kind: "stop", code: "wrong_host", waitMs: null };
-    }
-    if (landed.protocol !== "https:" || !/^(?:download\.)?archiveofourown\.org$/.test(landed.hostname)) return { kind: "retry", waitMs: null };
     if (/^\/users\/login\b/i.test(landed.pathname)) {
       return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
     }
@@ -15018,7 +15033,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
       if (run.confirm) return this.#confirmList(state, run);
       const answer = await this.#fetch(listPageURL(run.user, list, run.page), "page", "include");
-      if (answer.kind === "redirect") {
+      if (answer.kind === "redirect" && onAO3(answer.url)) {
         if (state.signedOutSeen) {
           delete run.errors;
           return signedOut;
@@ -15078,7 +15093,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     async #confirmList(state, run) {
       const answer = await this.#fetch(listPageURL(run.user, "bookmarks", 1), "page", "include");
-      const verdict = answer.kind === "redirect" ? { kind: "skip", code: "no_download" } : classifyAnswer(answer, "session", this.ports.clock.now());
+      const verdict = answer.kind === "redirect" && onAO3(answer.url) ? { kind: "skip", code: "no_download" } : classifyAnswer(answer, "session", this.ports.clock.now());
       if (verdict.kind === "retry" || verdict.kind === "stop") return verdict;
       if (verdict.kind === "skip" && verdict.code === "needs_sign_in") {
         delete run.confirm;
@@ -15158,6 +15173,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     try {
       const response = await fetch(url, { credentials, redirect: credentials === "include" ? "manual" : "follow", signal: controller.signal });
       if (response.type === "opaqueredirect") return { kind: "redirect", url };
+      if (response.url && !onAO3(response.url)) {
+        await response.body?.cancel().catch(() => void 0);
+        return { kind: "redirect", url: response.url };
+      }
       const facts = {
         status: response.status,
         url: response.url || url,

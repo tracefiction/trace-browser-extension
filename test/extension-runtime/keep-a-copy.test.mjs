@@ -1634,6 +1634,40 @@ test("a busy answer keeps its Retry-After whatever its body", async (t) => {
   assert.deepEqual(await requestAO3(workURL("99800005"), "text", 5_000, 1_000), { kind: "failed", code: "network" });
 });
 
+test("a signed-out request sent off AO3 is a busy answer, its page unread", async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = async () => {
+    const outside = new Response("down", { status: 200, headers: { "content-type": "text/html" } });
+    Object.defineProperty(outside, "url", { value: "https://status.example.invalid/maintenance" });
+    return outside;
+  };
+  for (const as of ["text", "file"]) {
+    const answer = await requestAO3(workURL("99800005"), as, 5_000, 1_000_000);
+    assert.deepEqual(answer, { kind: "redirect", url: "https://status.example.invalid/maintenance" }, as);
+    assert.deepEqual(classifyAnswer(answer, as === "text" ? "page" : "epub", NOW), { kind: "retry", waitMs: null }, as);
+  }
+  const elsewhere = { ...html("https://status.example.invalid/x", "<h2>Error 404</h2>", 404) };
+  assert.deepEqual(classifyAnswer(elsewhere, "page", NOW), { kind: "retry", waitMs: null }, "whatever the outside site answers");
+  assert.deepEqual(classifyAnswer({ kind: "redirect", url: navigateURL("99800005") }, "session", NOW), { kind: "skip", code: "needs_sign_in" });
+});
+
+test("a work sent off AO3 waits 20 seconds, then every minute", async () => {
+  const outside = { kind: "redirect", url: "https://status.example.invalid/maintenance" };
+  const box = harness({ [workURL("99800001")]: outside, [workURL("99800002")]: html(workURL("99800002"), workPage("99800002")) });
+  await box.engine.noteWork("99800001", "bookmark");
+  await box.engine.noteWork("99800002", "bookmark");
+  const waits = [];
+  for (let i = 0; i < 3; i += 1) {
+    const wait = await box.engine.tick();
+    waits.push(wait);
+    box.now += wait;
+  }
+  assert.deepEqual(waits, [BUSY_FIRST_MS, BUSY_EVERY_MS, BUSY_EVERY_MS]);
+  assert.deepEqual(box.requests, Array(3).fill(workURL("99800001")));
+  assert.equal(box.stored.works["99800001"].skipped, null);
+});
+
 test("background reads works signed out and lists signed in", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const realFetch = globalThis.fetch;

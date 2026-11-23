@@ -818,6 +818,19 @@ test("the tab keeps a busy answer's Retry-After whatever its body", async (t) =>
   assert.deepEqual(await keepCopyFetchInTab(workURL("99800072"), "text", 5_000, 1_000, "", "omit"), { kind: "failed", code: "too_large" });
 });
 
+test("the tab reads nothing from a site AO3 sends it to", async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = async () => {
+    const outside = new Response("down", { status: 200, headers: { "content-type": "text/html" } });
+    Object.defineProperty(outside, "url", { value: "https://status.example.invalid/maintenance" });
+    return outside;
+  };
+  for (const as of ["text", "file"]) {
+    assert.deepEqual(await keepCopyFetchInTab(workURL("99800073"), as, 5_000, 1_000, "keep-copy:7:out", "omit"), { kind: "redirect", url: "https://status.example.invalid/maintenance" }, as);
+  }
+});
+
 test("a slow but moving transfer is waited on past 15 minutes", async () => {
   const file = epub(PART_BYTES * 4);
   const site = ao3({ [workURL("99800081")]: workPage("99800081"), [fileURL("99800081")]: file });
