@@ -13897,6 +13897,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     locked: false
   };
   var ID_PATTERN2 = /^[1-9][0-9]{0,19}$/;
+  var LOGIN_FORM = /<form\b[^>]*\baction\s*=\s*["'][^"']*\/users\/login\b/i;
   var RESTRICTED_LOCK = /<img\b[^>]*(?:\bsrc\s*=\s*"[^"]*\/lockblue\.png"|\balt\s*=\s*"\(Restricted\)")/i;
   var codePoint = (value) => String.fromCodePoint(value <= 1114111 ? value : 65533);
   function decode(text2) {
@@ -14132,13 +14133,15 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     if (answer.cfMitigated?.toLowerCase() === "challenge" || html && isChallengePage(text2)) return { kind: "stop", code: "challenge", waitMs };
     if (isBusyStatus(answer.status)) return { kind: "retry", waitMs, ...answer.status === 429 || answer.status === 445 ? {} : { server: true } };
     if (answer.status === 403 || answer.status === 418) {
-      return expect === "session" && LOGIN_MARKERS.test(text2) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
+      const login = expect === "session" ? LOGIN_MARKERS.test(text2) : expect === "page" && LOGIN_FORM.test(text2);
+      return login ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
     }
     if (answer.status === 404 || answer.status === 410) return { kind: "skip", code: "gone" };
     if (/^\/users\/login\b/i.test(landed.pathname)) {
       return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
     }
     if (answer.status === 200 && expect === "session" && LOGIN_MARKERS.test(text2)) return { kind: "skip", code: "needs_sign_in" };
+    if (answer.status === 200 && expect === "page" && LOGIN_FORM.test(text2) && !text2.includes("/downloads/")) return { kind: "skip", code: "needs_sign_in" };
     if (answer.status !== 200) return { kind: "skip", code: "http_error" };
     if (expect === "page" || expect === "session") return { kind: "ok" };
     if (/^\/(?:collections\/[^/]+\/)?works\/[0-9]+/.test(landed.pathname)) return { kind: "skip", code: "no_download" };

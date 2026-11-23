@@ -90,6 +90,7 @@ export interface WorkPageRead {
 }
 
 const ID_PATTERN = /^[1-9][0-9]{0,19}$/;
+const LOGIN_FORM = /<form\b[^>]*\baction\s*=\s*["'][^"']*\/users\/login\b/i;
 const RESTRICTED_LOCK = /<img\b[^>]*(?:\bsrc\s*=\s*"[^"]*\/lockblue\.png"|\balt\s*=\s*"\(Restricted\)")/i;
 
 const codePoint = (value: number) => String.fromCodePoint(value <= 0x10ffff ? value : 0xfffd);
@@ -407,13 +408,15 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
   if (answer.cfMitigated?.toLowerCase() === "challenge" || (html && isChallengePage(text))) return { kind: "stop", code: "challenge", waitMs };
   if (isBusyStatus(answer.status)) return { kind: "retry", waitMs, ...(answer.status === 429 || answer.status === 445 ? {} : { server: true as const }) };
   if (answer.status === 403 || answer.status === 418) {
-    return expect === "session" && LOGIN_MARKERS.test(text) ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
+    const login = expect === "session" ? LOGIN_MARKERS.test(text) : expect === "page" && LOGIN_FORM.test(text);
+    return login ? { kind: "skip", code: "needs_sign_in" } : { kind: "stop", code: "forbidden", waitMs };
   }
   if (answer.status === 404 || answer.status === 410) return { kind: "skip", code: "gone" };
   if (/^\/users\/login\b/i.test(landed.pathname)) {
     return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
   }
   if (answer.status === 200 && expect === "session" && LOGIN_MARKERS.test(text)) return { kind: "skip", code: "needs_sign_in" };
+  if (answer.status === 200 && expect === "page" && LOGIN_FORM.test(text) && !text.includes("/downloads/")) return { kind: "skip", code: "needs_sign_in" };
   if (answer.status !== 200) return { kind: "skip", code: "http_error" };
   if (expect === "page" || expect === "session") return { kind: "ok" };
   if (/^\/(?:collections\/[^/]+\/)?works\/[0-9]+/.test(landed.pathname)) return { kind: "skip", code: "no_download" };

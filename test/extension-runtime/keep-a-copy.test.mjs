@@ -286,8 +286,9 @@ test("retries 429, 445 and 5xx and skips gone or sign-in pages", () => {
   assert.deepEqual(classifyAnswer(loginPage(), "epub", NOW), { kind: "skip", code: "needs_sign_in" });
   assert.deepEqual(classifyAnswer(html(`${AO3_ORIGIN}/users/login?return_to=%2Fworks%2F99800001`, "<form action=\"/users/login\"></form>"), "page", NOW), { kind: "skip", code: "no_download" });
   const loggedOut = '<body class="logged-out"><form action="/users/login" method="post"></form><h2 class="title heading">A work</h2></body>';
-  assert.deepEqual(classifyAnswer(html(url, loggedOut), "page", NOW), { kind: "ok" });
-  assert.equal(classifyAnswer(html(url, loggedOut, 403), "page", NOW).code, "forbidden");
+  assert.deepEqual(classifyAnswer(html(url, loggedOut), "page", NOW), { kind: "skip", code: "needs_sign_in" });
+  assert.deepEqual(classifyAnswer(html(url, loggedOut, 403), "page", NOW), { kind: "skip", code: "needs_sign_in" });
+  assert.equal(classifyAnswer(html(url, loggedOut, 403), "epub", NOW).code, "forbidden");
   const list = listPageURL(USER, "later", 1);
   assert.deepEqual(classifyAnswer(html(list, loggedOut), "session", NOW), { kind: "skip", code: "needs_sign_in" });
   assert.deepEqual(classifyAnswer(html(list, loggedOut, 403), "session", NOW), { kind: "skip", code: "needs_sign_in" });
@@ -1562,6 +1563,23 @@ test("a locked copy is redone after a format change", async () => {
   await box.drain();
   assert.deepEqual(box.fileModes.map(([url]) => url), [epubFile, pdfFile]);
   assert.equal(box.stored.works["99800008"].copy.format, "pdf");
+});
+
+test("a signed-out 403 or login page for a work is locked, not a stop", async () => {
+  const login = '<html><body class="logged-out"><form id="new_user" action="/users/login" method="post"></form></body></html>';
+  assert.deepEqual(classifyAnswer(html(workURL("99800001"), login, 403), "page", NOW), { kind: "skip", code: "needs_sign_in" });
+  assert.deepEqual(classifyAnswer(html(workURL("99800001"), login, 418), "page", NOW), { kind: "skip", code: "needs_sign_in" });
+  assert.deepEqual(classifyAnswer(html(workURL("99800001"), login), "page", NOW), { kind: "skip", code: "needs_sign_in" });
+  assert.deepEqual(classifyAnswer(html(workURL("99800001"), "<h2>Error 403</h2>", 403), "page", NOW), { kind: "stop", code: "forbidden", waitMs: null });
+  assert.deepEqual(classifyAnswer(html(workURL("99800001"), workPage("99800001", { signedIn: false })), "page", NOW), { kind: "ok" });
+  for (const status of [403, 200]) {
+    const box = harness({ [workURL("99800001")]: html(workURL("99800001"), login, status) });
+    await box.engine.noteWork("99800001", "bookmark");
+    await box.drain();
+    assert.equal(box.stored.pacer.stopped, null, String(status));
+    assert.equal(box.stored.works["99800001"].restricted, true, String(status));
+    assert.equal(box.stored.works["99800001"].skipped, "locked", String(status));
+  }
 });
 
 test("a busy file fetcher is not a stop", async () => {
