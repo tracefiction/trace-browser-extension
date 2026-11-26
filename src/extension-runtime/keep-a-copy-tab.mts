@@ -241,6 +241,11 @@ export async function keepCopyPartInTab(handle: string, index: number, partBytes
   return btoa(binary);
 }
 
+export function signedInInTab(): boolean | null {
+  const classes = document.body?.classList;
+  return classes?.contains("logged-in") ? true : classes?.contains("logged-out") ? false : null;
+}
+
 export function keepCopyReleaseInTab(handle: string): boolean {
   const scope = globalThis as unknown as { __traceKeepCopyFilesV1?: Map<string, { blob: Blob; timer: ReturnType<typeof setTimeout> }> };
   const kept = scope.__traceKeepCopyFilesV1?.get(handle);

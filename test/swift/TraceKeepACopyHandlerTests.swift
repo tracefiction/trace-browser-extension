@@ -26,6 +26,7 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String, li
             "KEEP_COPY_END": ["transferId": id],
             "KEEP_COPY_ABORT": ["transferId": id, "reason": "tab_lost"],
             "KEEP_COPY_SKIPPED": ["workId": "99800005", "code": "gone"],
+            "KEEP_COPY_SIGNED_IN": ["signedIn": true, "at": TraceKeepACopyMailbox.ms(Date())],
         ]
         require(Set(fields.keys) == TraceKeepACopyMailbox.messageTypes, "every Keep a Copy type is covered here")
         for type in TraceKeepACopyMailbox.messageTypes {

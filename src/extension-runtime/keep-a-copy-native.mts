@@ -21,7 +21,7 @@ import {
   type WantedWork,
 } from "./keep-a-copy.mjs";
 import { IndexedDbKeepStore } from "./keep-a-copy-store.mjs";
-import { keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, type TabAnswer } from "./keep-a-copy-tab.mjs";
+import { keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, signedInInTab, type TabAnswer } from "./keep-a-copy-tab.mjs";
 
 export const KEEP_COPY_PROTOCOL_VERSION = 2;
 
@@ -34,6 +34,7 @@ export const KEEP_COPY_NATIVE = {
   skipped: "KEEP_COPY_SKIPPED",
   lock: "KEEP_COPY_AO3_LOCK",
   unlock: "KEEP_COPY_AO3_UNLOCK",
+  signedIn: "KEEP_COPY_SIGNED_IN",
 } as const;
 export const PART_BYTES = 256 * 1_024;
 export const MAX_QUEUE_WORKS = 100;
@@ -41,6 +42,8 @@ export const NATIVE_TIMEOUT_MS = 5_000;
 export const MAX_TRANSFER_FAILURES = 3;
 export const QUEUE_EVERY_MS = 5 * 60_000;
 export const TRANSFER_KEY = "nativeTransferV1";
+export const SIGNED_IN_KEY = "nativeSignedInV1";
+export const SIGNED_IN_EVERY_MS = 60 * 60_000;
 const FILE_TIMEOUT_MS = 120_000;
 const SETTLE_WAIT_MS = 20_000;
 
@@ -294,6 +297,7 @@ export class NativeCopyHandoff {
   #stepTab: ReaderTab | null = null;
   readonly #turns: Ao3Turns;
   #turn: number | null = null;
+  #signedInLook: Promise<void> | null = null;
 
   constructor(private readonly deps: NativeHandoffDeps) {
     this.#turns = deps.turns ?? new Ao3Turns(deps.native, deps.clock);
@@ -361,6 +365,25 @@ export class NativeCopyHandoff {
   #hand(wait: AO3Wait | null): void {
     this.#turns.release(this.#turn, wait);
     this.#turn = null;
+  }
+
+  noteSignedIn(): Promise<void> {
+    this.#signedInLook ??= this.#lookSignedIn().finally(() => { this.#signedInLook = null; });
+    return this.#signedInLook;
+  }
+
+  async #lookSignedIn(): Promise<void> {
+    const tab = await this.deps.tabs.find().catch(() => null);
+    if (!tab || tab.incognito) return;
+    const signedIn = await this.deps.tabs.run<boolean | null>(tab.id, signedInInTab, [], NATIVE_TIMEOUT_MS).catch(() => null);
+    if (typeof signedIn !== "boolean") return;
+    const told = await this.deps.store.getMeta(SIGNED_IN_KEY).catch(() => null);
+    const at = this.deps.clock.now();
+    if (isRecord(told) && told.signedIn === signedIn && typeof told.at === "number" && at - told.at <= SIGNED_IN_EVERY_MS && at >= told.at) return;
+    const answer = await this.deps.native
+      .send({ type: KEEP_COPY_NATIVE.signedIn, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, signedIn, at })
+      .catch(() => null);
+    if (isRecord(answer) && answer.ok === true) await this.deps.store.setMeta(SIGNED_IN_KEY, { signedIn, at }).catch(() => undefined);
   }
 
   async askQueue(force = false): Promise<boolean> {
@@ -637,9 +660,15 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
     if (fired.name === NATIVE_ALARM) void run();
   });
   env.tabs.onUpdated?.addListener((_tabId, change, tab) => {
-    if (change.status === "complete" && isAo3(tab.url ?? change.url)) void run();
+    if (change.status !== "complete" || !isAo3(tab.url ?? change.url)) return;
+    void handoff.noteSignedIn();
+    void run();
   });
-  env.tabs.onActivated?.addListener(() => void run());
+  env.tabs.onActivated?.addListener(() => {
+    void handoff.noteSignedIn();
+    void run();
+  });
+  void handoff.noteSignedIn();
   void run(true);
   return handoff;
 }

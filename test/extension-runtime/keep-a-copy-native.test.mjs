@@ -12,6 +12,7 @@ import {
   NATIVE_DEFAULTS,
   NativeCopyHandoff,
   PART_BYTES,
+  SIGNED_IN_EVERY_MS,
   TRANSFER_KEY,
   ackedIndex,
   partCount,
@@ -21,7 +22,7 @@ import {
   readerTab,
   tabRunner,
 } from "../../.trace-build/extension-runtime/keep-a-copy-native.mjs";
-import { ao3HtmlDownloadOf, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab } from "../../.trace-build/extension-runtime/keep-a-copy-tab.mjs";
+import { ao3HtmlDownloadOf, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, signedInInTab } from "../../.trace-build/extension-runtime/keep-a-copy-tab.mjs";
 import { IndexedDbKeepStore } from "../../.trace-build/extension-runtime/keep-a-copy-store.mjs";
 import { SETTLE_MAX_MS, WANT_MEMORY_MS } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -143,6 +144,8 @@ function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin =
       case KEEP_COPY_NATIVE.skipped:
         app.skipped.push(message);
         return { ok: true };
+      case KEEP_COPY_NATIVE.signedIn:
+        return app.ignoresSignedIn ? null : { ok: true };
       default:
         return null;
     }
@@ -809,6 +812,101 @@ test("a refusal is passed to the app as Safari's stop, with its reason", async (
     assert.equal(stopped.code, reason, what);
     assert.deepEqual(app.unlocks.map(({ stoppedUntil, stopReason, slowedUntil }) => ({ stoppedUntil, stopReason, slowedUntil })),
       [{ stoppedUntil: box.now + 15 * 60_000, stopReason: reason, slowedUntil: undefined }], what);
+  }
+});
+
+function ao3Body(classes) {
+  const document = { body: { classList: { contains: (name) => classes.includes(name) } } };
+  globalThis.document = document;
+  return () => delete globalThis.document;
+}
+
+test("the tab says whether AO3 is signed in", () => {
+  for (const [classes, expected] of [[["logged-in"], true], [["logged-out"], false], [[], null]]) {
+    const restore = ao3Body(classes);
+    try {
+      assert.equal(signedInInTab(), expected);
+    } finally {
+      restore();
+    }
+  }
+});
+
+test("the app hears of an AO3 sign-in on a change, or an hour on", async () => {
+  const app = fakeApp();
+  const store = new IndexedDbKeepStore(new IDBFactory(), IDBKeyRange);
+  const box = harness({ app, site: ao3({}), store });
+  const told = () => app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.signedIn);
+  let restore = ao3Body(["logged-in"]);
+  try {
+    await box.handoff.noteSignedIn();
+    await box.handoff.noteSignedIn();
+    assert.deepEqual(told(), [{ type: KEEP_COPY_NATIVE.signedIn, protocolVersion: 2, signedIn: true, at: NOW }]);
+    const again = harness({ app, site: ao3({}), store });
+    again.now = NOW + SIGNED_IN_EVERY_MS;
+    await again.handoff.noteSignedIn();
+    assert.equal(told().length, 1);
+    again.now += 1;
+    await again.handoff.noteSignedIn();
+    assert.deepEqual(told().at(-1), { type: KEEP_COPY_NATIVE.signedIn, protocolVersion: 2, signedIn: true, at: NOW + SIGNED_IN_EVERY_MS + 1 });
+    assert.equal(told().length, 2);
+  } finally {
+    restore();
+  }
+  restore = ao3Body([]);
+  try {
+    await box.handoff.noteSignedIn();
+    assert.equal(told().length, 2);
+  } finally {
+    restore();
+  }
+  box.now += 60_000;
+  restore = ao3Body(["logged-out"]);
+  try {
+    await box.handoff.noteSignedIn();
+    assert.deepEqual(told().at(-1), { type: KEEP_COPY_NATIVE.signedIn, protocolVersion: 2, signedIn: false, at: NOW + 60_000 });
+    assert.equal(told().length, 3);
+  } finally {
+    restore();
+  }
+});
+
+test("an unanswered sign-in is told again, and no tab tells nothing", async () => {
+  const app = fakeApp();
+  app.ignoresSignedIn = true;
+  const box = harness({ app, site: ao3({}) });
+  const told = () => app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.signedIn);
+  const restore = ao3Body(["logged-in"]);
+  try {
+    await box.handoff.noteSignedIn();
+    app.ignoresSignedIn = false;
+    await box.handoff.noteSignedIn();
+    await box.handoff.noteSignedIn();
+    assert.equal(told().length, 2);
+    const none = harness({ app: fakeApp(), site: ao3({}), tab: null });
+    await none.handoff.noteSignedIn();
+    assert.deepEqual(none.app.messages, []);
+  } finally {
+    restore();
+  }
+});
+
+test("a private tab tells nothing, a clock set back tells again, and two looks send once", async () => {
+  const restore = ao3Body(["logged-in"]);
+  try {
+    const hidden = harness({ app: fakeApp(), site: ao3({}), tab: { ...TAB, incognito: true } });
+    await hidden.handoff.noteSignedIn();
+    assert.deepEqual(hidden.app.messages, []);
+    const app = fakeApp();
+    const box = harness({ app, site: ao3({}) });
+    const told = () => app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.signedIn);
+    await Promise.all([box.handoff.noteSignedIn(), box.handoff.noteSignedIn()]);
+    assert.equal(told().length, 1);
+    box.now -= 60_000;
+    await box.handoff.noteSignedIn();
+    assert.deepEqual(told().map(({ at }) => at), [NOW, NOW - 60_000]);
+  } finally {
+    restore();
   }
 });
 

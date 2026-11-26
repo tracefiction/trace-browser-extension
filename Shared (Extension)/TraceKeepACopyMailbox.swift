@@ -54,6 +54,12 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
         let code: String
     }
 
+    struct SignedIn: Codable, Equatable, Sendable {
+        let signedIn: Bool
+        let at: Int64
+        let firstSignedInAt: Int64?
+    }
+
     let folder: URL
 
     init(folder: URL) { self.folder = folder }
@@ -70,6 +76,7 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     private var completedFile: URL { folder.appendingPathComponent("Completed.json") }
     private var skippedFolder: URL { folder.appendingPathComponent("Skipped", isDirectory: true) }
     private var leaseFile: URL { folder.appendingPathComponent("AO3Lease.json") }
+    private var signedInFile: URL { folder.appendingPathComponent("SignedIn.json") }
 
     private func exclusively<T>(_ body: () -> T) -> T {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -126,6 +133,10 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
             return .init(file: file, workID: parts[0], updatedAt: parts[1], format: format)
         }
     }
+
+    func signedIn() -> SignedIn? { exclusively { read(SignedIn.self, signedInFile) } }
+
+    func forgetSignedIn() { exclusively { try? FileManager.default.removeItem(at: signedInFile) } }
 
     func takeSkipped() -> [Skip] {
         exclusively {
@@ -197,7 +208,8 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
     static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
 
     static let messageTypes: Set<String> = ["KEEP_COPY_QUEUE_GET", "KEEP_COPY_AO3_LOCK", "KEEP_COPY_AO3_UNLOCK", "KEEP_COPY_BEGIN",
-                                            "KEEP_COPY_PART", "KEEP_COPY_END", "KEEP_COPY_ABORT", "KEEP_COPY_SKIPPED"]
+                                            "KEEP_COPY_PART", "KEEP_COPY_END", "KEEP_COPY_ABORT", "KEEP_COPY_SKIPPED",
+                                            "KEEP_COPY_SIGNED_IN"]
     private static let pendingEnd = "__keepCopyPendingEnd"
 
     func handle(_ message: [String: Any], now: Date = Date(), holder: String = "extension") -> [String: Any] {
@@ -335,6 +347,13 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
             else { return refuse("invalid_request") }
             if enabled { noteSkipped(workID: workID, code: code, now: now) }
             return ["ok": true]
+        case "KEEP_COPY_SIGNED_IN":
+            guard keys(["signedIn", "at"]), let flag = message["signedIn"] as? Bool,
+                  let stamp = message["at"] as? NSNumber, CFGetTypeID(stamp) != CFBooleanGetTypeID(), NSNumber(value: stamp.int64Value) == stamp,
+                  stamp.int64Value > 0, stamp.int64Value <= Self.ms(now) + 300_000
+            else { return refuse("invalid_request") }
+            noteSignedIn(flag, at: stamp.int64Value, now: now)
+            return ["ok": true]
         default:
             return refuse("unsupported")
         }
@@ -354,6 +373,12 @@ nonisolated struct TraceKeepACopyMailbox: Sendable {
             answer["stopReason"] = stop.reason
         }
         return answer
+    }
+
+    private func noteSignedIn(_ signedIn: Bool, at: Int64, now: Date) {
+        let current = read(SignedIn.self, signedInFile)
+        if let current, current.at > at, current.at <= Self.ms(now) + 300_000 { return }
+        try? write(SignedIn(signedIn: signedIn, at: at, firstSignedInAt: current?.firstSignedInAt ?? (signedIn ? at : nil)), signedInFile)
     }
 
     private func noteSkipped(workID: String, code: String, now: Date) {

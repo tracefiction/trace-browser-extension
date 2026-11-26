@@ -13866,6 +13866,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode(...bytes.subarray(at, at + 32768));
     return btoa(binary);
   }
+  function signedInInTab() {
+    const classes = document.body?.classList;
+    return classes?.contains("logged-in") ? true : classes?.contains("logged-out") ? false : null;
+  }
   function keepCopyReleaseInTab(handle) {
     const scope2 = globalThis;
     const kept = scope2.__traceKeepCopyFilesV1?.get(handle);
@@ -15722,7 +15726,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     abort: "KEEP_COPY_ABORT",
     skipped: "KEEP_COPY_SKIPPED",
     lock: "KEEP_COPY_AO3_LOCK",
-    unlock: "KEEP_COPY_AO3_UNLOCK"
+    unlock: "KEEP_COPY_AO3_UNLOCK",
+    signedIn: "KEEP_COPY_SIGNED_IN"
   };
   var PART_BYTES = 256 * 1024;
   var MAX_QUEUE_WORKS = 100;
@@ -15730,6 +15735,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var MAX_TRANSFER_FAILURES = 3;
   var QUEUE_EVERY_MS = 5 * 6e4;
   var TRANSFER_KEY = "nativeTransferV1";
+  var SIGNED_IN_KEY = "nativeSignedInV1";
+  var SIGNED_IN_EVERY_MS = 60 * 6e4;
   var FILE_TIMEOUT_MS2 = 12e4;
   var SETTLE_WAIT_MS2 = 2e4;
   var NATIVE_DEFAULTS = {
@@ -15959,9 +15966,27 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #stepTab = null;
     #turns;
     #turn = null;
+    #signedInLook = null;
     #hand(wait) {
       this.#turns.release(this.#turn, wait);
       this.#turn = null;
+    }
+    noteSignedIn() {
+      this.#signedInLook ??= this.#lookSignedIn().finally(() => {
+        this.#signedInLook = null;
+      });
+      return this.#signedInLook;
+    }
+    async #lookSignedIn() {
+      const tab = await this.deps.tabs.find().catch(() => null);
+      if (!tab || tab.incognito) return;
+      const signedIn = await this.deps.tabs.run(tab.id, signedInInTab, [], NATIVE_TIMEOUT_MS2).catch(() => null);
+      if (typeof signedIn !== "boolean") return;
+      const told = await this.deps.store.getMeta(SIGNED_IN_KEY).catch(() => null);
+      const at = this.deps.clock.now();
+      if (isRecord28(told) && told.signedIn === signedIn && typeof told.at === "number" && at - told.at <= SIGNED_IN_EVERY_MS && at >= told.at) return;
+      const answer = await this.deps.native.send({ type: KEEP_COPY_NATIVE.signedIn, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, signedIn, at }).catch(() => null);
+      if (isRecord28(answer) && answer.ok === true) await this.deps.store.setMeta(SIGNED_IN_KEY, { signedIn, at }).catch(() => void 0);
     }
     async askQueue(force = false) {
       const now = this.deps.clock.now();
@@ -16205,9 +16230,15 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (fired.name === NATIVE_ALARM) void run();
     });
     env.tabs.onUpdated?.addListener((_tabId, change, tab) => {
-      if (change.status === "complete" && isAo3(tab.url ?? change.url)) void run();
+      if (change.status !== "complete" || !isAo3(tab.url ?? change.url)) return;
+      void handoff.noteSignedIn();
+      void run();
     });
-    env.tabs.onActivated?.addListener(() => void run());
+    env.tabs.onActivated?.addListener(() => {
+      void handoff.noteSignedIn();
+      void run();
+    });
+    void handoff.noteSignedIn();
     void run(true);
     return handoff;
   }

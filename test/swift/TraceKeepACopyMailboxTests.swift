@@ -17,7 +17,56 @@ private func epub(_ size: Int = 4_096) -> Data {
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         mailbox(folder)
+        signedIn(folder)
         print("Keep a Copy mailbox tests passed")
+    }
+
+    static func signedIn(_ folder: URL) {
+        let box = TraceKeepACopyMailbox(folder: folder.appendingPathComponent("mailbox-\(UUID().uuidString)"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let ms = TraceKeepACopyMailbox.ms(now)
+        func send(_ fields: [String: Any], at date: Date = now) -> [String: Any] {
+            box.handle(fields.merging(["type": "KEEP_COPY_SIGNED_IN", "protocolVersion": 2]) { $1 }, now: date)
+        }
+        require(box.signedIn() == nil, "nothing seen yet")
+        for bad: [String: Any] in [["signedIn": true], ["at": ms], ["signedIn": true, "at": ms, "user": "x"], ["signedIn": 2, "at": ms],
+                                   ["signedIn": "true", "at": ms], ["signedIn": true, "at": true], ["signedIn": true, "at": 1.5],
+                                   ["signedIn": true, "at": 0], ["signedIn": true, "at": ms + 300_001]] {
+            require(send(bad)["error"] as? String == "invalid_request", "refused: \(bad)")
+        }
+        require(box.signedIn() == nil, "nothing refused is kept")
+        require(send(["signedIn": false, "at": ms - 9_000])["ok"] as? Bool == true, "signed out, with Keep a Copy off")
+        require(box.signedIn() == .init(signedIn: false, at: ms - 9_000, firstSignedInAt: nil), "kept, never signed in")
+        require(send(["signedIn": true, "at": ms - 5_000])["ok"] as? Bool == true, "signed in")
+        require(box.signedIn() == .init(signedIn: true, at: ms - 5_000, firstSignedInAt: ms - 5_000), "first seen signed in")
+        _ = send(["signedIn": false, "at": ms - 6_000])
+        require(box.signedIn()?.at == ms - 5_000, "an older sighting is ignored")
+        _ = send(["signedIn": false, "at": ms])
+        require(box.signedIn() == .init(signedIn: false, at: ms, firstSignedInAt: ms - 5_000), "signing out keeps the first sighting")
+        _ = send(["signedIn": true, "at": ms + 300_000])
+        require(box.signedIn() == .init(signedIn: true, at: ms + 300_000, firstSignedInAt: ms - 5_000), "five minutes ahead is allowed")
+        box.switchOff()
+        require(box.signedIn()?.firstSignedInAt == ms - 5_000, "turning Keep a Copy off keeps it")
+        box.forgetSignedIn()
+        require(box.signedIn() == nil, "forgotten")
+        _ = send(["signedIn": true, "at": ms + 1_000], at: now.addingTimeInterval(1))
+        require(box.signedIn()?.firstSignedInAt == ms + 1_000, "seen again after forgetting")
+        let ahead = now.addingTimeInterval(86_400)
+        _ = send(["signedIn": true, "at": ms + 86_400_000], at: ahead)
+        _ = send(["signedIn": false, "at": ms + 2_000], at: now.addingTimeInterval(2))
+        require(box.signedIn() == .init(signedIn: false, at: ms + 2_000, firstSignedInAt: ms + 1_000), "a clock set back is believed")
+        box.forgetSignedIn()
+        _ = send(["signedIn": false, "at": ms + 5_000])
+        _ = send(["signedIn": true, "at": ms + 4_000])
+        require(box.signedIn() == .init(signedIn: false, at: ms + 5_000, firstSignedInAt: nil), "an older sign-in after a sign-out is dropped")
+        box.forgetSignedIn()
+        for json in [#"{"signedIn":true,"at":\#(ms)}"#, #"{"signedIn":true,"at":\#(ms).0}"#] {
+            let fields = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+            require(send(fields)["ok"] as? Bool == true, "from JSON: \(json)")
+        }
+        let numeric = try! JSONSerialization.jsonObject(with: Data(#"{"signedIn":1,"at":\#(ms)}"#.utf8)) as! [String: Any]
+        require(send(numeric)["ok"] as? Bool == true, "a 1 from JSON reads as true")
+        require(box.signedIn() == .init(signedIn: true, at: ms, firstSignedInAt: ms), "kept from JSON")
     }
 
     static func mailbox(_ folder: URL) {
