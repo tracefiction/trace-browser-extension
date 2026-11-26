@@ -13926,6 +13926,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var ID_PATTERN2 = /^[1-9][0-9]{0,19}$/;
   var LOGIN_FORM = /<form\b[^>]*\baction\s*=\s*["'][^"']*\/users\/login\b/i;
   var RESTRICTED_LOCK = /<img\b[^>]*(?:\bsrc\s*=\s*"[^"]*\/lockblue\.png"|\balt\s*=\s*"\(Restricted\)")/i;
+  var ADULT_NOTICE = /<p\b[^>]*\bclass\s*=\s*"[^"]*\bcaution\b[^"]*"/i;
   var codePoint = (value) => String.fromCodePoint(value <= 1114111 ? value : 65533);
   function decode(text2) {
     return text2.replace(/<[^>]*>/g, "").replace(/&#x([0-9a-f]{1,6});/gi, (_, hex2) => codePoint(parseInt(hex2, 16))).replace(/&#([0-9]{1,7});/g, (_, dec) => codePoint(Number(dec))).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
@@ -13946,6 +13947,17 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   }
   function isRestrictedPage(html) {
     return RESTRICTED_LOCK.test(/<h2\b[^>]*\bclass\s*=\s*"[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/i.exec(html.slice(0, MAX_PAGE_CHARS))?.[1] ?? "");
+  }
+  function adultNoticeChapter(answer, workId) {
+    if (answer.kind !== "response" || answer.status !== 200 || !ADULT_NOTICE.test(answer.text ?? "")) return null;
+    let landed;
+    try {
+      landed = new URL(answer.url);
+    } catch {
+      return null;
+    }
+    const path = /^\/works\/([1-9][0-9]{0,19})\/chapters\/([1-9][0-9]{0,19})$/.exec(landed.pathname);
+    return landed.origin === AO3_ORIGIN && path?.[1] === workId && !landed.searchParams.has("view_adult") ? path[2] ?? null : null;
   }
   function pageSignedIn(html) {
     const bodyClass = /<body\b[^>]*\bclass\s*=\s*"([^"]*)"/i.exec(html.slice(0, MAX_PAGE_CHARS))?.[1] ?? "";
@@ -14167,7 +14179,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
     }
     if (answer.status === 200 && expect === "session" && LOGIN_MARKERS.test(text2)) return { kind: "skip", code: "needs_sign_in" };
-    if (answer.status === 200 && expect === "page" && LOGIN_FORM.test(text2) && !text2.includes("/downloads/")) return { kind: "skip", code: "needs_sign_in" };
+    if (answer.status === 200 && expect === "page" && LOGIN_FORM.test(text2) && !text2.includes("/downloads/") && !ADULT_NOTICE.test(text2)) return { kind: "skip", code: "needs_sign_in" };
     if (answer.status !== 200) return { kind: "skip", code: "http_error" };
     if (expect === "page" || expect === "session") return { kind: "ok" };
     if (/^\/(?:collections\/[^/]+\/)?works\/[0-9]+/.test(landed.pathname)) return { kind: "skip", code: "no_download" };
@@ -14867,8 +14879,17 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
       if (item.link && (item.linkLocked || !this.#fresh(item, item.linkFor ?? readDownloadLink(item.link.url)?.format, format))) this.#forget(item);
       if (!item.link) {
-        const answer = await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}?view_adult=true`, "page", "omit");
+        const chapter = item.chapter;
+        const answer = chapter ? await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}/chapters/${chapter}?view_adult=true`, "page", "omit") : await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}?view_adult=true`, "page", "omit");
         const verdict = classifyAnswer(answer, "page", this.ports.clock.now());
+        if (verdict.kind === "ok") delete item.chapter;
+        const notice = verdict.kind === "ok" && !chapter ? adultNoticeChapter(answer, item.workId) : null;
+        if (notice) {
+          item.chapter = notice;
+          item.attempts = 0;
+          return verdict;
+        }
+        if (chapter && verdict.kind === "skip" && verdict.code === "gone") return skip("no_download");
         const page = answer.kind === "response" && verdict.kind === "ok" ? readWorkPage(answer.text ?? "") : null;
         if (verdict.kind === "skip" && verdict.code === "needs_sign_in" || verdict.kind === "ok" && (page ? page.restricted : isRestrictedPage(answer.kind === "response" ? answer.text ?? "" : ""))) {
           return this.#nowLocked(item, work, verdict);
@@ -14935,6 +14956,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     #nowLocked(item, work, verdict) {
       work.restricted = true;
+      delete item.chapter;
       this.#forget(item);
       item.attempts = 0;
       return verdict;

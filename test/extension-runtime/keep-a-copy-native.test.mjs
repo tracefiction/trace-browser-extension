@@ -287,6 +287,31 @@ test("app setting off costs a refused locked work one page", async () => {
   assert.deepEqual(app.skipped.map(({ code }) => code), ["locked"]);
 });
 
+test("a refused work behind an adult notice is copied", async () => {
+  const chapter = `${AO3_ORIGIN}/works/99800043/chapters/998000201`;
+  const notice = '<html><body class="logged-out"><form id="new_user_session_small" action="/users/login?return_to=%2Fworks%2F99800043" method="post"></form>' +
+    '<h2 class="landmark heading">Adult Content Warning</h2><p class="caution notice">This work could have adult content.</p>' +
+    '<a href="/works/99800043/chapters/998000201?view_adult=true">Yes, Continue</a></body></html>';
+  const site = ao3({ [`${chapter}?view_adult=true`]: workPage("99800043"), [fileURL("99800043")]: epub(2_000) });
+  const fetchImpl = site.fetchImpl;
+  site.fetchImpl = async (url, init) => {
+    if (String(url) !== workURL("99800043")) return fetchImpl(url, init);
+    site.requests.push(String(url));
+    site.modes.push(init.credentials);
+    const answer = new Response(notice, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    Object.defineProperty(answer, "url", { value: chapter });
+    return answer;
+  };
+  const app = fakeApp({ works: [{ workId: "99800043", reason: "refused", pace: "reader" }], locked: false });
+  const box = harness({ app, site });
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(site.requests, [workURL("99800043"), `${chapter}?view_adult=true`, fileURL("99800043")]);
+  assert.deepEqual(site.modes, ["omit", "omit", "omit"]);
+  assert.deepEqual(app.skipped, []);
+  assert.equal(app.saved.length, 1);
+});
+
 test("turning locked on uses the app's pace", async () => {
   const version = lockedVersion({ latestAt: Date.parse("2026-10-20T00:00:00Z") / 1_000, chapters: 1 });
   const routes = {};

@@ -94,6 +94,7 @@ export interface WorkPageRead {
 const ID_PATTERN = /^[1-9][0-9]{0,19}$/;
 const LOGIN_FORM = /<form\b[^>]*\baction\s*=\s*["'][^"']*\/users\/login\b/i;
 const RESTRICTED_LOCK = /<img\b[^>]*(?:\bsrc\s*=\s*"[^"]*\/lockblue\.png"|\balt\s*=\s*"\(Restricted\)")/i;
+const ADULT_NOTICE = /<p\b[^>]*\bclass\s*=\s*"[^"]*\bcaution\b[^"]*"/i;
 
 const codePoint = (value: number) => String.fromCodePoint(value <= 0x10ffff ? value : 0xfffd);
 
@@ -124,6 +125,18 @@ export function readDownloadLink(href: string): { workId: string; format: CopyFo
 
 export function isRestrictedPage(html: string): boolean {
   return RESTRICTED_LOCK.test(/<h2\b[^>]*\bclass\s*=\s*"[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/i.exec(html.slice(0, MAX_PAGE_CHARS))?.[1] ?? "");
+}
+
+export function adultNoticeChapter(answer: Fetched, workId: string): string | null {
+  if (answer.kind !== "response" || answer.status !== 200 || !ADULT_NOTICE.test(answer.text ?? "")) return null;
+  let landed: URL;
+  try {
+    landed = new URL(answer.url);
+  } catch {
+    return null;
+  }
+  const path = /^\/works\/([1-9][0-9]{0,19})\/chapters\/([1-9][0-9]{0,19})$/.exec(landed.pathname);
+  return landed.origin === AO3_ORIGIN && path?.[1] === workId && !landed.searchParams.has("view_adult") ? path[2] ?? null : null;
 }
 
 export function pageSignedIn(html: string): boolean | null {
@@ -416,7 +429,7 @@ export function classifyAnswer(answer: Fetched, expect: CopyFormat | "page" | "s
     return expect === "session" || landed.searchParams.get("restricted") === "true" ? { kind: "skip", code: "needs_sign_in" } : { kind: "skip", code: "no_download" };
   }
   if (answer.status === 200 && expect === "session" && LOGIN_MARKERS.test(text)) return { kind: "skip", code: "needs_sign_in" };
-  if (answer.status === 200 && expect === "page" && LOGIN_FORM.test(text) && !text.includes("/downloads/")) return { kind: "skip", code: "needs_sign_in" };
+  if (answer.status === 200 && expect === "page" && LOGIN_FORM.test(text) && !text.includes("/downloads/") && !ADULT_NOTICE.test(text)) return { kind: "skip", code: "needs_sign_in" };
   if (answer.status !== 200) return { kind: "skip", code: "http_error" };
   if (expect === "page" || expect === "session") return { kind: "ok" };
   if (/^\/(?:collections\/[^/]+\/)?works\/[0-9]+/.test(landed.pathname)) return { kind: "skip", code: "no_download" };
@@ -529,6 +542,7 @@ export interface QueueItem {
   linkAt?: number;
   linkFor?: CopyFormat;
   linkLocked?: true;
+  chapter?: string;
   batch?: true;
   attempts?: number;
   lastFailure?: "save" | "request";
@@ -1367,8 +1381,19 @@ export class KeepACopy {
     }
     if (item.link && (item.linkLocked || !this.#fresh(item, item.linkFor ?? readDownloadLink(item.link.url)?.format, format))) this.#forget(item);
     if (!item.link) {
-      const answer = await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}?view_adult=true`, "page", "omit");
+      const chapter = item.chapter;
+      const answer = chapter
+        ? await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}/chapters/${chapter}?view_adult=true`, "page", "omit")
+        : await this.#fetch(`${AO3_ORIGIN}/works/${item.workId}?view_adult=true`, "page", "omit");
       const verdict = classifyAnswer(answer, "page", this.ports.clock.now());
+      if (verdict.kind === "ok") delete item.chapter;
+      const notice = verdict.kind === "ok" && !chapter ? adultNoticeChapter(answer, item.workId) : null;
+      if (notice) {
+        item.chapter = notice;
+        item.attempts = 0;
+        return verdict;
+      }
+      if (chapter && verdict.kind === "skip" && verdict.code === "gone") return skip("no_download");
       const page = answer.kind === "response" && verdict.kind === "ok" ? readWorkPage(answer.text ?? "") : null;
       if ((verdict.kind === "skip" && verdict.code === "needs_sign_in") || (verdict.kind === "ok" && (page ? page.restricted : isRestrictedPage(answer.kind === "response" ? answer.text ?? "" : "")))) {
         return this.#nowLocked(item, work, verdict);
@@ -1441,6 +1466,7 @@ export class KeepACopy {
 
   #nowLocked(item: QueueItem, work: KeptWork, verdict: Verdict): Verdict {
     work.restricted = true;
+    delete item.chapter;
     this.#forget(item);
     item.attempts = 0;
     return verdict;

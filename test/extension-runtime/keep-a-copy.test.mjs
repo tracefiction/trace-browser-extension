@@ -19,6 +19,7 @@ import {
   KeepACopy,
   MAX_HTML_BYTES,
   ao3HtmlDownload,
+  adultNoticeChapter,
   classifyAnswer,
   copyFilename,
   formTriggerFor,
@@ -1809,6 +1810,115 @@ test("a page with no download links skips only that work", async () => {
   assert.equal(box.stored.works["99800001"].skipped, "no_download");
   assert.equal(box.stored.pacer.stopped, null);
   assert.equal(box.saved.length, 1);
+});
+
+const chapterURL = (id, chapter) => `${AO3_ORIGIN}/works/${id}/chapters/${chapter}`;
+const adultURL = (id, chapter) => `${chapterURL(id, chapter)}?view_adult=true`;
+const adultNotice = (id, chapter) => html(chapterURL(id, chapter), `<html><body class="logged-out"><ul class="user navigation actions"><li>` +
+  `<form id="new_user_session_small" action="/users/login?return_to=%2Fworks%2F${id}" method="post"></form></li></ul><div id="main" class="chapters-show region">` +
+  `<h2 class="landmark heading">Adult Content Warning</h2><p class="caution notice">This work could have adult content. If you continue, you have agreed that you are willing to see such content.</p>` +
+  `<ul class="actions"><li><a href="/works/${id}/chapters/${chapter}?view_adult=true">Yes, Continue</a></li><li><a href="/">No, Go Back</a></li></ul>` +
+  `<li id="work_${id}" class="work blurb group"><h4 class="heading"><a href="/works/${id}">Invented ${id}</a></h4></li></div></body></html>`);
+
+test("an adult notice is not a sign-in page", () => {
+  assert.deepEqual(classifyAnswer(adultNotice("99800001", "998000201"), "page", NOW), { kind: "ok" });
+  assert.equal(adultNoticeChapter(adultNotice("99800001", "998000201"), "99800001"), "998000201");
+  assert.equal(adultNoticeChapter(adultNotice("99800001", "998000201"), "99800002"), null);
+  assert.equal(adultNoticeChapter({ ...adultNotice("99800001", "998000201"), url: workURL("99800001") }, "99800001"), null);
+  assert.equal(adultNoticeChapter({ ...adultNotice("99800001", "998000201"), url: adultURL("99800001", "998000201") }, "99800001"), null);
+  assert.equal(adultNoticeChapter(html(chapterURL("99800001", "998000201"), workPage("99800001")), "99800001"), null);
+});
+
+test("an adult notice reads its chapter", async () => {
+  const box = harness({
+    [workURL("99800001")]: adultNotice("99800001", "998000201"),
+    [adultURL("99800001", "998000201")]: html(adultURL("99800001", "998000201"), workPage("99800001")),
+    [epubLink("99800001")]: file(epubLink("99800001"), epub()),
+  });
+  const at = [];
+  const fetchPage = box.ports.fetchPage;
+  box.ports.fetchPage = async (url, credentials) => (at.push(box.now), fetchPage(url, credentials));
+  await box.engine.noteWork("99800001", "bookmark");
+  await box.drain();
+  assert.deepEqual(box.requests, [workURL("99800001"), adultURL("99800001", "998000201"), epubLink("99800001")]);
+  assert.deepEqual(box.modes.map(([, credentials]) => credentials), ["omit", "omit"]);
+  assert.ok(at[1] - at[0] >= PAGE_GAP_MS);
+  assert.equal(box.saved.length, 1);
+  assert.equal(box.stored.works["99800001"].restricted, false);
+  assert.equal(box.stored.works["99800001"].skipped, null);
+  assert.equal(box.stored.pacer.stopped, null);
+});
+
+test("a busy chapter read is tried again at the chapter", async () => {
+  let busy = true;
+  const box = harness({
+    [workURL("99800001")]: adultNotice("99800001", "998000201"),
+    [adultURL("99800001", "998000201")]: () => (busy ? (busy = false, html(adultURL("99800001", "998000201"), "", 503)) : html(adultURL("99800001", "998000201"), workPage("99800001"))),
+    [epubLink("99800001")]: file(epubLink("99800001"), epub()),
+  });
+  await box.engine.noteWork("99800001", "bookmark");
+  await box.drain();
+  assert.deepEqual(box.requests, [workURL("99800001"), adultURL("99800001", "998000201"), adultURL("99800001", "998000201"), epubLink("99800001")]);
+  assert.equal(box.saved.length, 1);
+});
+
+test("a stored chapter is read after a restart", async () => {
+  const box = harness({
+    [workURL("99800001")]: adultNotice("99800001", "998000201"),
+    [adultURL("99800001", "998000201")]: html(adultURL("99800001", "998000201"), workPage("99800001")),
+    [epubLink("99800001")]: file(epubLink("99800001"), epub()),
+  });
+  await box.engine.noteWork("99800001", "bookmark");
+  for (let i = 0; i < 5 && box.requests.length === 0; i += 1) box.now += (await box.engine.tick()) ?? 0;
+  assert.equal(box.stored.queue[0].chapter, "998000201");
+  box.engine = new KeepACopy(box.ports);
+  await box.drain();
+  assert.deepEqual(box.requests, [workURL("99800001"), adultURL("99800001", "998000201"), epubLink("99800001")]);
+  assert.equal(box.saved.length, 1);
+});
+
+test("a locked work behind an adult notice is locked", async () => {
+  const box = harness({ [workURL("99800001")]: adultNotice("99800001", "998000201"), [adultURL("99800001", "998000201")]: loginPage() });
+  await box.engine.noteWork("99800001", "bookmark");
+  await box.drain();
+  assert.deepEqual(box.requests, [workURL("99800001"), adultURL("99800001", "998000201")]);
+  assert.equal(box.stored.works["99800001"].restricted, true);
+  assert.equal(box.stored.pacer.stopped, null);
+});
+
+test("a chapter gone since its notice is no download", async () => {
+  const box = harness({ [workURL("99800001")]: adultNotice("99800001", "998000201") });
+  await box.engine.noteWork("99800001", "bookmark");
+  await box.drain();
+  assert.deepEqual(box.requests, [workURL("99800001"), adultURL("99800001", "998000201")]);
+  assert.equal(box.stored.works["99800001"].skipped, "no_download");
+});
+
+test("a second adult notice is no download", async () => {
+  const box = harness({
+    [workURL("99800001")]: adultNotice("99800001", "998000201"),
+    [adultURL("99800001", "998000201")]: { ...adultNotice("99800001", "998000201"), url: adultURL("99800001", "998000201") },
+  });
+  await box.engine.noteWork("99800001", "bookmark");
+  await box.drain();
+  assert.deepEqual(box.requests, [workURL("99800001"), adultURL("99800001", "998000201")]);
+  assert.equal(box.stored.works["99800001"].skipped, "no_download");
+  assert.equal(box.stored.works["99800001"].restricted, false);
+  assert.deepEqual(box.stored.queue, []);
+});
+
+test("adult notices don't stop the queue", async () => {
+  const ids = Array.from({ length: MISSES_MAX + 1 }, (_, i) => String(99800001 + i));
+  const box = harness(Object.fromEntries(ids.flatMap((id) => [
+    [workURL(id), adultNotice(id, `9980${id}`)],
+    [adultURL(id, `9980${id}`), html(adultURL(id, `9980${id}`), workPage(id))],
+    [epubLink(id), file(epubLink(id), epub())],
+  ])));
+  for (const id of ids) await box.engine.noteWork(id, "bookmark");
+  await box.drain(200);
+  assert.equal(box.saved.length, ids.length);
+  assert.equal(box.stored.pacer.stopped, null);
+  assert.equal(box.requests.length, ids.length * 3);
 });
 
 test("an unreadable EPUB link skips only that work", async () => {
