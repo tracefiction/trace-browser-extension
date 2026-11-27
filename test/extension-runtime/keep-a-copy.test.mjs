@@ -867,7 +867,7 @@ test("a locked work is copied via a signed-in Chapter Index", async () => {
   await box.engine.noteWork("99800008", "bookmark");
   await box.drain();
   assert.deepEqual(box.modes, [[workURL("99800008"), "omit"], [navigateURL("99800008"), "include"]]);
-  assert.deepEqual(box.fileModes, [[lockedFile, "include"]]);
+  assert.deepEqual(box.fileModes, [[lockedFile, "omit"]]);
   assert.equal(box.saved.length, 1);
   assert.equal(box.stored.works["99800008"].copy.updatedAt, version);
   assert.equal(box.stored.works["99800008"].restricted, true);
@@ -892,6 +892,49 @@ test("a locked work is copied via a signed-in Chapter Index", async () => {
   assert.equal(box.modes.filter(([url]) => url === workURL("99800008")).length, 1);
 });
 
+const DOWNLOAD_ORIGIN = "https://download.archiveofourown.org";
+const signInBounce = (url) => html(`${AO3_ORIGIN}/users/login?restricted=true&return_to=${encodeURIComponent(new URL(url).pathname)}`,
+  '<html><body class="logged-out"><form id="new_user" action="/users/login" method="post"></form></body></html>');
+
+function lockedAO3(box, ready) {
+  box.ports.fetchFile = async (url, credentials) => {
+    box.fileModes.push([url, credentials]);
+    box.requests.push(url);
+    const at = new URL(url);
+    if (!/^\/downloads\//.test(at.pathname)) return html(url, "<h2>Error 404</h2>", 404);
+    if (credentials === "include") return { kind: "redirect", url };
+    return ready(at.pathname) ? file(`${DOWNLOAD_ORIGIN}${at.pathname}${at.search}`, epub()) : signInBounce(url);
+  };
+}
+
+async function lockedBox(ready, ids = ["99800008"]) {
+  const box = harness(Object.fromEntries(ids.map((id) => [navigateURL(id), html(navigateURL(id), chapterIndex(id))])));
+  lockedAO3(box, ready);
+  await box.engine.updateSettings({ locked: true });
+  for (const id of ids) await box.engine.notePage(readWorkPage(workPage(id, { restricted: true })), "bookmark");
+  await box.drain(200);
+  return box;
+}
+
+const lockedFileOf = (id) => lockedFileURL(id, `Invented work ${id}`, "epub", lockedVersion({ chapters: 1, latestAt: dayOf("2026-10-01") }));
+
+test("a locked file AO3 has made is copied signed out", async () => {
+  const box = await lockedBox(() => true);
+  assert.deepEqual(box.fileModes, [[lockedFileOf("99800008"), "omit"]]);
+  assert.equal(box.saved.length, 1);
+  assert.equal(box.stored.works["99800008"].restricted, true);
+});
+
+test("a locked file AO3 sends to sign-in is skipped for now", async () => {
+  const box = await lockedBox(() => false);
+  assert.deepEqual(box.fileModes, [[lockedFileOf("99800008"), "omit"]]);
+  assert.equal(box.saved.length, 0);
+  assert.equal(box.stored.works["99800008"].skipped, "no_download");
+  assert.equal(box.stored.works["99800008"].restricted, true);
+  assert.equal(box.stored.pacer.misses, 1);
+  assert.deepEqual(box.stored.queue, []);
+});
+
 test("locked Chapter Index on the sign-in page is needs_sign_in", async () => {
   const answers = {
     [navigateURL("99800008")]: loginPage(),
@@ -914,7 +957,7 @@ test("locked Chapter Index on the sign-in page is needs_sign_in", async () => {
   await box.engine.noteUser(USER);
   answers[navigateURL("99800009")] = loginPage();
   await box.drain();
-  assert.deepEqual(box.fileModes, [[lockedFile, "include"]]);
+  assert.deepEqual(box.fileModes, [[lockedFile, "omit"]]);
   assert.deepEqual((await box.engine.view()).skipped, { needs_sign_in: 1 });
 });
 
@@ -1617,7 +1660,7 @@ test("a locked work's file has its own turn", async () => {
   box.now += wait;
   await box.engine.tick();
   assert.deepEqual(box.requests, [navigateURL("99800008"), lockedFile]);
-  assert.deepEqual(box.fileModes, [[lockedFile, "include"]]);
+  assert.deepEqual(box.fileModes, [[lockedFile, "omit"]]);
   assert.equal(box.stored.pacer.window.reads, 2);
 });
 
@@ -2579,7 +2622,7 @@ test("locked works also fall back to HTML", async () => {
   await box.engine.notePage(readWorkPage(htmlOnly("99800008", { restricted: true })), "bookmark");
   await box.drain();
   assert.deepEqual(box.requests.slice(2), [navigateURL("99800008"), lockedHtml]);
-  assert.deepEqual(box.fileModes.at(-1), [lockedHtml, "include"]);
+  assert.deepEqual(box.fileModes.at(-1), [lockedHtml, "omit"]);
   assert.equal(box.stored.works["99800008"].copy.format, "html");
   assert.equal(box.stored.works["99800008"].copy.inPlaceOf, "epub");
   assert.equal(box.saved[1].filename.endsWith("(99800008).html"), true);
@@ -3546,10 +3589,9 @@ test("the background wakes on browser startup", () => {
   assert.equal(startups.length, 1);
 });
 
-test("the session goes only to Chapter Index, downloads and lists", () => {
+test("the session goes only to Chapter Index and lists", () => {
   for (const url of [
     `${AO3_ORIGIN}/works/99800051/navigate`,
-    lockedFileURL("99800051", "Invented work 99800051", "html", "100001761000002"),
     listPageURL("LucasLodge", "bookmarks", 2),
     listPageURL("LucasLodge", "later", 1),
     listPageURL("LucasLodge", "subscriptions", 3),
@@ -3563,6 +3605,7 @@ test("the session goes only to Chapter Index, downloads and lists", () => {
     `${AO3_ORIGIN}/collections/c/works/99800051/navigate`,
     `${AO3_ORIGIN}/users/LucasLodge/works`,
     `${AO3_ORIGIN}/users/LucasLodge/readings`.replace("readings", "pseuds"),
+    lockedFileURL("99800051", "Invented work 99800051", "html", "100001761000002"),
     "https://download.archiveofourown.org/downloads/99800051/Invented.epub",
     "https://archiveofourown.org.example/works/99800051/navigate",
     "http://archiveofourown.org/works/99800051/navigate",

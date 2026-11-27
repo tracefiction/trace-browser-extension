@@ -14090,7 +14090,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return false;
     }
     if (at.origin !== AO3_ORIGIN) return false;
-    return /^\/works\/[1-9][0-9]*\/navigate$/.test(at.pathname) || /^\/downloads\/[1-9][0-9]*\/[^/]+$/.test(at.pathname) || /^\/users\/[^/]+\/(?:bookmarks|readings|subscriptions)$/.test(at.pathname);
+    return /^\/works\/[1-9][0-9]*\/navigate$/.test(at.pathname) || /^\/users\/[^/]+\/(?:bookmarks|readings|subscriptions)$/.test(at.pathname);
   }
   function listPageURL(user, list, page) {
     const name = encodeURIComponent(user);
@@ -14874,7 +14874,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (work.restricted) {
         if (!state.settings.locked) return this.#leftLocked(state, item, work);
         if (item.link && item.linkLocked && this.#fresh(item, readDownloadLink(item.link.url)?.format, this.#lockedFormat(state))) {
-          const verdict = await this.#fileStep(state, item, work, item.link, "include", item.listed);
+          const verdict = await this.#fileStep(state, item, work, item.link, "omit", item.listed);
           if (verdict.kind === "retry" && verdict.lost) this.#forget(item);
           return verdict;
         }
@@ -15002,6 +15002,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
       const handle = answer.kind === "response" ? answer.handle : void 0;
       if (verdict.kind !== "ok" && handle) this.ports.release?.(handle);
+      if (item.linkLocked && verdict.kind === "skip" && answer.kind === "response" && /^\/users\/login\b/i.test(new URL(answer.url).pathname)) return skip("no_download");
       if (verdict.kind === "skip" && verdict.code === "needs_sign_in" && credentials === "omit") return this.#nowLocked(item, work, verdict);
       if (verdict.kind === "skip") return skip(verdict.code);
       if (verdict.kind !== "ok" || answer.kind !== "response") return verdict;

@@ -255,12 +255,12 @@ test("works read signed out, locked ones from the Chapter Index", async () => {
   await box.engine.updateSettings({ enabled: true });
   await box.engine.syncLibrary({ keep: [{ workId: "99800061", chapters: 1 }, { workId: "99800062", chapters: 3 }], drop: [], whole: true });
   await box.drain();
-  assert.deepEqual(box.modes, [[workURL("99800061"), "omit"], [navigateURL("99800061"), "include"], [first, "include"], [workURL("99800062"), "omit"], [fileURL("99800062"), "omit"]]);
+  assert.deepEqual(box.modes, [[workURL("99800061"), "omit"], [navigateURL("99800061"), "include"], [first, "omit"], [workURL("99800062"), "omit"], [fileURL("99800062"), "omit"]]);
   assert.equal((await box.engine.view()).withCopy, 2);
   answers[navigateURL("99800061")] = html(navigateURL("99800061"), chapterIndex("99800061", [["998000611", "2026-10-20"], ["998000612", "2026-10-28"]]));
   await box.engine.syncLibrary({ keep: [{ workId: "99800061", chapters: 2 }, { workId: "99800062", chapters: 3 }], drop: [], whole: true });
   await box.drain();
-  assert.deepEqual(box.modes.slice(5), [[navigateURL("99800061"), "include"], [second, "include"]]);
+  assert.deepEqual(box.modes.slice(5), [[navigateURL("99800061"), "include"], [second, "omit"]]);
   assert.equal(JSON.stringify(box.stored).includes("/downloads/99800061/"), false);
 });
 

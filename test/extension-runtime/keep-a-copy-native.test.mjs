@@ -315,6 +315,18 @@ test("a refused work behind an adult notice is copied", async () => {
   assert.equal(app.saved.length, 1);
 });
 
+test("a locked work's file that lands on sign-in is no download", async () => {
+  const lockedFile = lockedFileURL("99800044", "Invented work 99800044", "epub", lockedVersion({ chapters: 1, latestAt: Date.parse("2026-10-01T00:00:00Z") / 1_000 }));
+  const site = ao3({ [navigateURL("99800044")]: chapterIndex("99800044"), [lockedFile]: LOGIN });
+  const app = fakeApp({ works: [{ workId: "99800044", reason: "locked", pace: "reader" }] });
+  const box = harness({ app, site });
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(site.requests, [navigateURL("99800044"), lockedFile]);
+  assert.deepEqual(site.modes, ["include", "omit"]);
+  assert.deepEqual(app.skipped.map(({ workId, code }) => ({ workId, code })), [{ workId: "99800044", code: "no_download" }]);
+});
+
 test("turning locked on uses the app's pace", async () => {
   const version = lockedVersion({ latestAt: Date.parse("2026-10-20T00:00:00Z") / 1_000, chapters: 1 });
   const routes = {};
@@ -425,7 +437,7 @@ test("locked HTML-only work reads its Chapter Index, then HTML", async () => {
   await box.drain();
   await until(async () => app.saved.length === 1, "the locked HTML file handed over");
   assert.deepEqual(site.requests, [navigateURL("99800045"), lockedHtml]);
-  assert.deepEqual(site.modes, ["include", "include"]);
+  assert.deepEqual(site.modes, ["include", "omit"]);
   assert.equal(app.saved[0].format, "html");
   assert.equal(app.saved[0].updatedAt, version);
   const later = fakeApp({ works: [{ workId: "99800046", reason: "locked", pace: "reader" }], offered: ["epub", "html"] });
@@ -1000,7 +1012,7 @@ test("a locked work is copied via the tab's Chapter Index", async () => {
   await box.handoff.askQueue(true);
   await box.drain();
   assert.deepEqual(site.requests, [navigateURL("99800051"), lockedFile]);
-  assert.deepEqual(site.modes, ["include", "include"]);
+  assert.deepEqual(site.modes, ["include", "omit"]);
   assert.equal(app.saved.length, 1);
   assert.equal(app.saved[0].updatedAt, version);
   assert.equal(app.saved[0].bytes.equals(Buffer.from(file)), true);
@@ -1232,7 +1244,7 @@ test("a busy file is asked for again without its page", async () => {
   assert.deepEqual(site.requests, [workURL("99800089"), fileURL("99800089"), fileURL("99800089"), fileURL("99800089")]);
 });
 
-test("a locked work's file is asked for in its Chapter Index's tab", async () => {
+test("a locked work's file is asked for signed out, in whatever tab is open", async () => {
   const version = lockedVersion({ latestAt: Date.parse("2026-10-01T00:00:00Z") / 1_000, chapters: 1 });
   const lockedFile = lockedFileURL("99800090", "Invented work 99800090", "epub", version);
   const site = ao3({ [navigateURL("99800090")]: chapterIndex("99800090"), [lockedFile]: epub(2_000) });
@@ -1243,8 +1255,9 @@ test("a locked work's file is asked for in its Chapter Index's tab", async () =>
   box.tab = { ...TAB, id: 8 };
   await box.drain();
   await until(async () => app.saved.length === 1, "the locked file handed over");
-  assert.deepEqual(site.requests, [navigateURL("99800090"), navigateURL("99800090"), lockedFile]);
-  assert.deepEqual(box.ran.filter((id) => id !== undefined).slice(0, 2), [7, 8]);
+  assert.deepEqual(site.requests, [navigateURL("99800090"), lockedFile]);
+  assert.deepEqual(site.modes, ["include", "omit"]);
+  assert.deepEqual([...new Set(box.ran)], [7, 8]);
 });
 
 test("the tab's running hash matches SHA-256 at each block", async (t) => {
