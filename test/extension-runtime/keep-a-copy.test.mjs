@@ -57,7 +57,7 @@ import {
 import { CLAIM_MS, fromOffscreenAnswer, offscreenFetcher, requestAO3, toOffscreenAnswer } from "../../.trace-build/extension-runtime/keep-a-copy-fetch.mjs";
 import { JUST_LOADED_MS, cameFromLogin, justLoaded, reliableSender, signedInUser, tellsUser, watchForms } from "../../.trace-build/extension-runtime/keep-a-copy-page.mjs";
 import { downloadPorts, installKeepACopy, isOurFile, offscreenKeeper, ownDownload, repeatedMessage } from "../../.trace-build/extension-runtime/keep-a-copy-runtime.mjs";
-import { DESCRIPTION, FIREFOX_ID, HOMEPAGE_URL, ICON_SIZES, NAME, VERSION, keepACopyManifest, writeIcons } from "../../scripts/build-keep-a-copy.mjs";
+import { DESCRIPTION, FIREFOX_ID, HOMEPAGE_URL, ICON_SIZES, NAME, STORE_NAME, VERSION, keepACopyManifest, writeIcons } from "../../scripts/build-keep-a-copy.mjs";
 
 const USER = "Sample_Reader";
 const NOW = Date.parse("2026-10-29T10:00:00Z");
@@ -2879,6 +2879,10 @@ test("the standalone is unofficial with its own version and id", () => {
   assert.equal(FIREFOX_ID, "keep-a-copy@tracefiction.com");
   assert.equal(firefox.browser_specific_settings.gecko.id, FIREFOX_ID);
   assert.equal(keepACopyManifest("chrome").browser_specific_settings, undefined);
+  assert.equal(STORE_NAME, "Keep a Copy for AO3 (unofficial)");
+  assert.equal(firefox.name, STORE_NAME);
+  assert.equal(keepACopyManifest("chrome").name, STORE_NAME);
+  assert.equal(firefox.action.default_title, NAME);
   assert.match(DESCRIPTION, /^Unofficial\./);
   assert.ok(DESCRIPTION.length <= 132, String(DESCRIPTION.length));
   assert.doesNotMatch(DESCRIPTION, /\bworks?\b|\bsaves?\b/i);

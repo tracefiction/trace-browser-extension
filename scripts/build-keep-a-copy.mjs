@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RUNTIME = path.join(ROOT, "src", "extension-runtime");
 export const NAME = "Keep a Copy";
+export const STORE_NAME = "Keep a Copy for AO3 (unofficial)";
 export const VERSION = "1.0.0";
 export const DESCRIPTION = "Unofficial. Downloads a copy of a story from AO3 when you bookmark it, mark it for later, subscribe or leave kudos.";
 export const FIREFOX_ID = "keep-a-copy@tracefiction.com";
@@ -30,7 +31,7 @@ const icons = (sizes) => Object.fromEntries(sizes.map((size) => [String(size), i
 export function keepACopyManifest(browser) {
   const manifest = {
     manifest_version: 3,
-    name: NAME,
+    name: STORE_NAME,
     version: VERSION,
     description: DESCRIPTION,
     homepage_url: HOMEPAGE_URL,
