@@ -2,11 +2,6 @@
 
 This file lists the changes that matter to people using the Chrome, Edge and Firefox extension. The Safari extension ships inside the Trace iPhone app, and its notes go with each app release.
 
-## Unreleased
-
-- Clearer wording in the toolbar tooltip and two page notices.
-- Improve story details no longer stops on FanFiction.net when a story's page includes Cloudflare's script. It took that page for FanFiction.net's check page.
-
 ## 1.0.8
 
 - When you import your AO3 History, Trace now also keeps each story's tag kinds, rating, categories, complete or in-progress status, language, kudos, hits, last-updated date and AO3's update note. It reads them from the same History pages at the same pace, still without opening a story.
@@ -15,6 +10,8 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - If your AO3 History is turned off, Trace says so. It used to say it couldn't read AO3's History right now.
 - On a computer, when Trace can't open your History for review, the message no longer talks about passing it to the app.
 - **Site settings** in the toolbar popup show every switch. The list was capped at a fixed height, so **Improve story details** was cut off and you had to scroll inside the box to reach it.
+- Clearer wording in the toolbar tooltip and two page notices.
+- Improve story details no longer stops on FanFiction.net when a story's page includes Cloudflare's script. It took that page for FanFiction.net's check page.
 
 ## 1.0.7
 
