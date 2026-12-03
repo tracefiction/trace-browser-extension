@@ -2,6 +2,10 @@
 
 This file lists the changes that matter to people using the Chrome, Edge and Firefox extension. The Safari extension ships inside the Trace iPhone app, and its notes go with each app release.
 
+## 1.0.9
+
+- No changes in Chrome, Edge or Firefox. The version moves to 1.0.9 to match the Trace iPhone app, which carries the Safari extension.
+
 ## 1.0.8
 
 - When you import your AO3 History, Trace now also keeps each story's tag kinds, rating, categories, complete or in-progress status, language, kudos, hits, last-updated date and AO3's update note. It reads them from the same History pages at the same pace, still without opening a story.
