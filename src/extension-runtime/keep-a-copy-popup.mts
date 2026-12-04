@@ -80,7 +80,6 @@ function renderBackup(view: PopupView): void {
     : `${roughDuration(backup.estimateMs)} at AO3's pace. ${carries}`;
   byId("backupLine").textContent = line;
   show("backupLine", line !== "");
-  show("downloadsLine", running && !stopped && !view.canHideDownloads);
   const toggle = byId("backupToggle");
   toggle.textContent = running ? "Pause" : "Resume";
   toggle.classList.toggle("fill", !running);
@@ -156,6 +155,7 @@ function render(view: PopupView): void {
   }
   byId<HTMLSelectElement>("format").value = view.settings.format;
   show("backupStart", on && home && !folded);
+  show("panelTip", on && home && !view.canHideDownloads);
   byId("backupCaption").textContent = needsSignIn ? "Open any AO3 page while signed in first, then try again." : "Bookmarks, Marked for Later and Subscriptions.";
   show("skippedRow", on && home && !folded && skipped > 0);
   byId("skippedRowText").textContent = `${number.format(skipped)} skipped`;

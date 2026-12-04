@@ -876,7 +876,7 @@ export class KeepACopy {
       }
       if ((state.pacer.formatOff ?? state.pacer.htmlFor ?? format) !== format) this.#formatOffered(state);
       if (JSON.stringify(state.settings) !== before) this.#settingsChanged = true;
-      this.#setQuiet(this.#batchRunning(state));
+      this.#setQuiet(this.#quietFor(state));
     });
   }
 
@@ -997,7 +997,7 @@ export class KeepACopy {
     return this.#serial((state) => {
       const run = backupOf(state);
       if (run && backupBusy(state)) run.held = true;
-      this.#setQuiet(this.#batchRunning(state));
+      this.#setQuiet(this.#quietFor(state));
     });
   }
 
@@ -1005,7 +1005,7 @@ export class KeepACopy {
     return this.#serial((state) => {
       const run = backupOf(state);
       if (run) delete run.held;
-      this.#setQuiet(this.#batchRunning(state));
+      this.#setQuiet(this.#quietFor(state));
     });
   }
 
@@ -1043,7 +1043,7 @@ export class KeepACopy {
         if (work && !keep.has(workId)) release(work);
       }
       if (list.whole) for (const work of Object.values(state.works)) if (work.library && !keep.has(work.workId)) release(work);
-      this.#setQuiet(this.#batchRunning(state));
+      this.#setQuiet(this.#quietFor(state));
       return { added, released };
     });
   }
@@ -1103,7 +1103,7 @@ export class KeepACopy {
         const told = this.#told;
         this.#told = null;
         this.ports.answered?.(told);
-        this.#setQuiet(this.#batchRunning(state));
+        this.#setQuiet(this.#quietFor(state));
       }
     });
   }
@@ -1165,6 +1165,10 @@ export class KeepACopy {
     if (!state.settings.enabled || (state.pacer.stopped && state.pacer.stopped.until > now)) return false;
     if (backupOf(state)?.held) return false;
     return (state.run?.purpose === "backup" && state.run.status === "running") || state.queue.some((queued) => queued.batch);
+  }
+
+  #quietFor(state: KeepState): boolean {
+    return state.settings.enabled && (state.pending !== null || this.#batchRunning(state));
   }
 
   #setQuiet(on: boolean): void {
@@ -1292,7 +1296,8 @@ export class KeepACopy {
       } else pacer.widenLeft -= 1;
     }
     const stopped = state.pacer.stopped as KeepState["pacer"]["stopped"];
-    return Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
+    const wait = Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
+    return state.pending ? Math.min(wait, SETTLE_RECHECK_MS) : wait;
   }
 
   async #fetch(url: string, as: "page" | "file", credentials: "omit" | "include"): Promise<Fetched> {
@@ -1532,6 +1537,7 @@ export class KeepACopy {
     }
     const conflict = dated || (scoped && !own) ? "uniquify" : "overwrite";
     try {
+      this.#setQuiet(true);
       const downloadId = await this.ports.save({ workId: item.workId, updatedAt: link.updatedAt, filename, format, handle, conflict });
       state.pending = {
         workId: item.workId, downloadId, filename, bytes: size, format, updatedAt: link.updatedAt, setAside: shrank, handle, startedAt: this.ports.clock.now(),

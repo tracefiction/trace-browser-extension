@@ -14407,7 +14407,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         }
         if ((state.pacer.formatOff ?? state.pacer.htmlFor ?? format) !== format) this.#formatOffered(state);
         if (JSON.stringify(state.settings) !== before) this.#settingsChanged = true;
-        this.#setQuiet(this.#batchRunning(state));
+        this.#setQuiet(this.#quietFor(state));
       });
     }
     #switchedOff(state) {
@@ -14518,14 +14518,14 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return this.#serial((state) => {
         const run = backupOf(state);
         if (run && backupBusy(state)) run.held = true;
-        this.#setQuiet(this.#batchRunning(state));
+        this.#setQuiet(this.#quietFor(state));
       });
     }
     resumeBackup() {
       return this.#serial((state) => {
         const run = backupOf(state);
         if (run) delete run.held;
-        this.#setQuiet(this.#batchRunning(state));
+        this.#setQuiet(this.#quietFor(state));
       });
     }
     syncLibrary(list) {
@@ -14564,7 +14564,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         if (list.whole) {
           for (const work of Object.values(state.works)) if (work.library && !keep.has(work.workId)) release(work);
         }
-        this.#setQuiet(this.#batchRunning(state));
+        this.#setQuiet(this.#quietFor(state));
         return { added, released };
       });
     }
@@ -14620,7 +14620,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           const told = this.#told;
           this.#told = null;
           this.ports.answered?.(told);
-          this.#setQuiet(this.#batchRunning(state));
+          this.#setQuiet(this.#quietFor(state));
         }
       });
     }
@@ -14684,6 +14684,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (!state.settings.enabled || state.pacer.stopped && state.pacer.stopped.until > now) return false;
       if (backupOf(state)?.held) return false;
       return state.run?.purpose === "backup" && state.run.status === "running" || state.queue.some((queued) => queued.batch);
+    }
+    #quietFor(state) {
+      return state.settings.enabled && (state.pending !== null || this.#batchRunning(state));
     }
     #setQuiet(on) {
       if (this.#quiet === on) return;
@@ -14806,7 +14809,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         } else pacer.widenLeft -= 1;
       }
       const stopped = state.pacer.stopped;
-      return Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
+      const wait = Math.max(0, (stopped?.until ?? pacer.dueAt) - after);
+      return state.pending ? Math.min(wait, SETTLE_RECHECK_MS) : wait;
     }
     async #fetch(url, as, credentials) {
       if (credentials === "include" && !mayUseSession(url)) credentials = "omit";
@@ -15025,6 +15029,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
       const conflict = dated || scoped && !own ? "uniquify" : "overwrite";
       try {
+        this.#setQuiet(true);
         const downloadId = await this.ports.save({ workId: item.workId, updatedAt: link.updatedAt, filename, format, handle, conflict });
         state.pending = {
           workId: item.workId,

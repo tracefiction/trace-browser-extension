@@ -58,6 +58,9 @@ test("off shows one line and the footer", async () => {
   assert.equal(box.text("name"), "Keep a Copy");
   assert.equal(box.document.querySelector(".unofficial").textContent, "Unofficial. Not affiliated with AO3 or the OTW.");
   assert.match(box.document.querySelector(".foot").textContent, /Source on GitHub.*From the maker of Trace/);
+  const trace = [...box.document.querySelectorAll(".foot a")].find((link) => link.textContent === "From the maker of Trace");
+  assert.equal(trace?.getAttribute("href"), "https://www.tracefiction.com/");
+  assert.equal(trace?.getAttribute("rel"), "noopener");
   assert.equal(box.document.querySelector(".foot a").href, "https://github.com/tracefiction/trace-browser-extension");
   box.done();
 });
@@ -101,8 +104,7 @@ test("Firefox backup shows count, estimate, Pause and the fold", async () => {
   assert.equal(box.text("backupCount"), "412 of 1,880 stories");
   assert.equal(box.document.getElementById("backupBar").style.width, "22%");
   assert.equal(box.text("backupLine"), "About 2 hours at AO3's pace. It carries on while Firefox is open.");
-  assert.equal(box.text("downloadsLine"), "Firefox's downloads panel fills up during a backup. That's expected.");
-  assert.equal(box.shown("downloadsLine"), true);
+  assert.equal(box.shown("panelTip"), true);
   assert.equal(box.text("backupToggle"), "Pause");
   box.done();
 });
@@ -110,8 +112,22 @@ test("Firefox backup shows count, estimate, Pause and the fold", async () => {
 test("Chrome backup names Chrome without the Firefox line", async () => {
   const box = await open({ ...VIEW, backup: running });
   assert.equal(box.text("backupLine"), "About 2 hours at AO3's pace. It carries on while Chrome is open.");
-  assert.equal(box.shown("downloadsLine"), false);
+  assert.equal(box.shown("panelTip"), false);
   box.done();
+});
+
+test("Firefox says how to stop its downloads panel opening, only while copying is on", async () => {
+  const box = await open({ ...VIEW, canHideDownloads: false });
+  assert.equal(box.shown("panelTip"), true);
+  assert.equal(box.text("panelTip"), "Firefox opens its downloads panel for every file. To stop that, type about:config in the address bar, search for browser.download.alwaysOpenPanel and set it to false.");
+  assert.deepEqual([...box.document.querySelectorAll("#panelTip code")].map((code) => code.textContent), ["about:config", "browser.download.alwaysOpenPanel"]);
+  box.done();
+  const off = await open({ ...VIEW, canHideDownloads: false, settings: { ...SETTINGS, enabled: false } });
+  assert.equal(off.shown("panelTip"), false);
+  off.done();
+  const chrome = await open(VIEW);
+  assert.equal(chrome.shown("panelTip"), false);
+  chrome.done();
 });
 
 test("estimates are rounded and hidden while lists are read", async () => {
@@ -136,7 +152,6 @@ test("stopped shows where it stopped and Resume", async () => {
   assert.equal(box.text("backupEyebrow"), "Back up my lists");
   assert.equal(box.text("backupCount"), "Stopped at 412 of 1,880");
   assert.equal(box.text("backupLine"), "Resume picks up where it stopped. Stories already copied stay as they are.");
-  assert.equal(box.shown("downloadsLine"), false);
   assert.equal(box.text("backupToggle"), "Resume");
   await box.click("backupToggle");
   assert.equal(box.sent.some((message) => message.type === "KEEP_A_COPY_RESUME_BACKUP"), true);
@@ -185,7 +200,7 @@ test("locked stories box starts off and sends changes", async () => {
   const input = box.document.getElementById("locked");
   assert.equal(input.checked, false);
   assert.equal(box.document.querySelector("#lockedRow label").textContent.trim(), "Copy locked stories");
-  assert.equal(box.text("lockedCaption"), "Off: locked stories are left alone. On: they're copied with your AO3 sign-in.");
+  assert.equal(box.text("lockedCaption"), "Off: locked stories are left alone. On: they're copied too, while you're signed in to AO3.");
   input.checked = true;
   input.dispatchEvent(new box.document.defaultView.Event("change"));
   await new Promise((resolve) => setImmediate(resolve));
@@ -235,7 +250,6 @@ test("AO3 pausing a backup swaps the estimate for resume time", async () => {
   assert.deepEqual(shownOf(box), ["notice", "backupBlock", "foldRow"]);
   assert.equal(box.text("noticeText"), "AO3 asked Keep a Copy to wait. Copying starts again at 14:05.");
   assert.equal(box.shown("backupLine"), false);
-  assert.equal(box.shown("downloadsLine"), false);
   box.done();
 });
 

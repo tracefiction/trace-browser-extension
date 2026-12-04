@@ -50,6 +50,8 @@ If a story is later hidden or deleted on AO3, it's listed as skipped. The file y
 
 Turning the extension off or removing it leaves every file where it is.
 
+Firefox opens its downloads panel for every file, and an extension can't stop that. To turn it off, type `about:config` in the address bar, search for `browser.download.alwaysOpenPanel` and set it to false. The popup says the same while copying is on. In Chrome and Edge the extension hides the download bubble while a file is saving, so it doesn't pop up.
+
 ## How fast it goes
 
 One request to AO3 at a time, each 6 to 7 seconds after the last one finished. A story that isn't open in a tab takes two requests (its page, then the file), or three the first time for a locked story, so a backup copies about four or five stories a minute.
@@ -96,7 +98,7 @@ Removing the extension removes all of this. Your files stay.
 | Permission | Why |
 |---|---|
 | `downloads` | Saving each file into the Downloads folder, replacing its own older copy of the same story, and checking that a save finished. |
-| `downloads.ui` (Chrome, Edge) | Hiding the browser's download bubble during a backup, so it doesn't pop up for every file. While it's hidden it's hidden for your other downloads too. It's shown again when the backup ends, pauses or is stopped by AO3. |
+| `downloads.ui` (Chrome, Edge) | Hiding the browser's download bubble while a copy is saving and during a backup, so it doesn't pop up for every file. While it's hidden it's hidden for your other downloads too. After a single copy it's shown again within a couple of seconds of the file being saved, and after a backup when the backup ends, pauses or is stopped by AO3. |
 | `offscreen` (Chrome, Edge) | Chrome's background script can't hold a file to hand to the downloads API, so a hidden page holds it until it's saved. |
 | `alarms` | Waking once a minute, so a queue carries on when no AO3 page is open. |
 | `storage` | Only used if the browser's IndexedDB isn't available. |

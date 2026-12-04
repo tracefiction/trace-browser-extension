@@ -58,9 +58,13 @@
     .locked input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
     .format { padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; }
     .format label { font-size: 14px; }
-    .format select { font-size: 14px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--control); background: var(--surface); color: var(--ink); }
+    .format select { appearance: none; -webkit-appearance: none; -moz-appearance: none; margin: 0; font-size: 14px; padding: 4px 28px 4px 10px; border-radius: 6px; border: 1px solid var(--control); background: var(--surface); color: var(--ink); }
+    .pick { position: relative; display: inline-flex; }
+    .pick::after { content: ""; position: absolute; right: 11px; top: 50%; width: 5px; height: 5px; border-right: 1.5px solid var(--ink2); border-bottom: 1.5px solid var(--ink2); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
     .start { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
     .caption { font-size: 12px; line-height: 1.4; color: var(--ink2); }
+    .tip { padding: 10px 14px; }
+    .tip code { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--ink); overflow-wrap: anywhere; user-select: all; }
     .row { width: 100%; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; text-align: left; border: 0; border-bottom: 1px solid var(--rule); background: none; }
     .row:focus-visible, .switch:focus-visible { outline-offset: -2px; }
     .reason { padding: 12px 14px; display: flex; align-items: center; gap: 10px; }
@@ -103,7 +107,6 @@
     <div class="big" id="backupCount"></div>
     <div class="bar"><div id="backupBar"></div></div>
     <div class="line" id="backupLine"></div>
-    <div class="line" id="downloadsLine">Firefox's downloads panel fills up during a backup. That's expected.</div>
     <button type="button" class="action" id="backupToggle"></button>
   </div>
 
@@ -117,17 +120,17 @@
   </div>
   <div class="locked block" id="lockedRow" hidden>
     <label><input type="checkbox" id="locked">Copy locked stories</label>
-    <div class="caption" id="lockedCaption">Off: locked stories are left alone. On: they're copied with your AO3 sign-in.</div>
+    <div class="caption" id="lockedCaption">Off: locked stories are left alone. On: they're copied too, while you're signed in to AO3.</div>
   </div>
   <div class="format block" id="formatRow" hidden>
     <label for="format">Format</label>
-    <select id="format">
+    <span class="pick"><select id="format">
       <option value="epub">EPUB</option>
       <option value="azw3">AZW3</option>
       <option value="mobi">MOBI</option>
       <option value="pdf">PDF</option>
       <option value="html">HTML</option>
-    </select>
+    </select></span>
   </div>
 
   <div class="start block" id="backupStart" hidden>
@@ -137,6 +140,7 @@
 
   <button type="button" class="row" id="skippedRow" hidden><span id="skippedRowText"></span><svg width="7" height="12" viewBox="0 0 8 13" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5 6.5 6.5l-5 5"/></svg></button>
   <button type="button" class="row" id="foldRow" hidden><span>What starts a copy</span><svg width="7" height="12" viewBox="0 0 8 13" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5 6.5 6.5l-5 5"/></svg></button>
+  <div class="tip block" id="panelTip" hidden><div class="caption">Firefox opens its downloads panel for every file. To stop that, type <code>about:config</code> in the address bar, search for <code>browser.download.alwaysOpenPanel</code> and set it to false.</div></div>
 
   <div class="reason block" id="skippedLocked" hidden>
     <div><strong>Sign in to AO3 to copy locked stories</strong><span class="small" id="skippedLockedText"></span></div>
@@ -156,7 +160,7 @@
   </div>
 
   <div class="unofficial">Unofficial. Not affiliated with AO3 or the OTW.</div>
-  <div class="foot"><a href="https://github.com/tracefiction/trace-browser-extension" target="_blank" rel="noopener">Source on GitHub</a><span>From the maker of Trace</span></div>
+  <div class="foot"><a href="https://github.com/tracefiction/trace-browser-extension" target="_blank" rel="noopener">Source on GitHub</a><a href="https://www.tracefiction.com/" target="_blank" rel="noopener">From the maker of Trace</a></div>
   <script src="popup.js"></script>
 </body>
 </html>

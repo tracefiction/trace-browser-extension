@@ -37,6 +37,7 @@ import {
   RETRYABLE_SKIPS,
   WORK_PACE_MS,
   SETTLE_MAX_MS,
+  SETTLE_RECHECK_MS,
   STOP_MAX_MS,
   LINK_MAX_AGE_MS,
   LOCKED_VERSION_BASE,
@@ -616,12 +617,17 @@ test("two shorter versions in a day get different names", async () => {
   assert.deepEqual(box.removed, []);
 });
 
-test("download bubble is hidden only while a backup runs", async () => {
+test("download bubble is hidden while a file saves and while a backup runs", async () => {
   const box = harness({ [epubLink("99800001")]: file(epubLink("99800001"), epub()), [epubLink("99800002")]: file(epubLink("99800002"), epub()) });
+  const hiddenWhenSaved = [];
+  const save = box.ports.save;
+  box.ports.save = async (request) => { hiddenWhenSaved.push(box.quiet.at(-1)); return save(request); };
   await box.engine.notePage(readWorkPage(workPage("99800001")), "bookmark");
   await box.engine.notePage(readWorkPage(workPage("99800002")), "bookmark");
   await box.drain();
-  assert.deepEqual(box.quiet, []);
+  assert.deepEqual(hiddenWhenSaved, [true, true]);
+  assert.deepEqual(box.quiet, [true, false, true, false]);
+  box.quiet.length = 0;
   await box.engine.noteUser(USER);
   box.ports.fetchPage = async (url) => html(url, listPage(["99800007"], { next: true }));
   await box.engine.startBackup();
@@ -634,6 +640,41 @@ test("download bubble is hidden only while a backup runs", async () => {
   box.ports.fetchPage = async (url) => html(url, "Forbidden", 403);
   await box.engine.tick();
   assert.deepEqual(box.quiet, [true, false, true, false]);
+});
+
+test("download bubble comes back seconds after a file is saved, not when the next story is due", async () => {
+  const box = harness({ [epubLink("99800001")]: file(epubLink("99800001"), epub()) });
+  await box.engine.notePage(readWorkPage(workPage("99800001")), "bookmark");
+  let wait = await box.engine.tick();
+  while (box.saved.length === 0) {
+    box.now += wait;
+    wait = await box.engine.tick();
+  }
+  assert.equal(box.quiet.at(-1), true);
+  assert.ok(wait <= SETTLE_RECHECK_MS, `next look at the saved file in ${wait} ms`);
+  box.now += wait;
+  await box.engine.tick();
+  assert.equal(box.stored.pending, null);
+  assert.equal(box.quiet.at(-1), false);
+});
+
+test("download bubble comes back when a file can't be saved or the extension is turned off mid-save", async () => {
+  const box = harness({ [epubLink("99800001")]: file(epubLink("99800001"), epub()), [epubLink("99800002")]: file(epubLink("99800002"), epub()) });
+  const save = box.ports.save;
+  box.ports.save = async () => { throw new Error("disk"); };
+  await box.engine.notePage(readWorkPage(workPage("99800001")), "bookmark");
+  await box.engine.tick();
+  assert.deepEqual(box.quiet, [true, false]);
+  box.ports.save = save;
+  box.now += 60_000;
+  await box.engine.notePage(readWorkPage(workPage("99800002")), "bookmark");
+  while (box.stored.pending == null) {
+    box.now += 60_000;
+    await box.engine.tick();
+  }
+  assert.equal(box.quiet.at(-1), true);
+  await box.engine.updateSettings({ enabled: false });
+  assert.equal(box.quiet.at(-1), false);
 });
 
 test("the popup view answers mid-request and writes nothing", async () => {
