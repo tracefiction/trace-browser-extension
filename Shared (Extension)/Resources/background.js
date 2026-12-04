@@ -13763,7 +13763,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     let busy = null;
     try {
       const signedIn = credentials === "include";
-      const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn ? "manual" : "follow", signal: controller.signal });
+      const chapterIndex = /^https:\/\/archiveofourown\.org\/works\/[1-9][0-9]*\/navigate$/.test(url);
+      const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn && !chapterIndex ? "manual" : "follow", signal: controller.signal });
       if (response.type === "opaqueredirect") return { kind: "redirect", url };
       if (response.url && !/^https:\/\/(?:download\.)?archiveofourown\.org\//.test(response.url)) {
         await response.body?.cancel().catch(() => void 0);
@@ -14091,6 +14092,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     if (at.origin !== AO3_ORIGIN) return false;
     return /^\/works\/[1-9][0-9]*\/navigate$/.test(at.pathname) || /^\/users\/[^/]+\/(?:bookmarks|readings|subscriptions)$/.test(at.pathname);
+  }
+  function isChapterIndex(url) {
+    return /^https:\/\/archiveofourown\.org\/works\/[1-9][0-9]*\/navigate$/.test(url);
   }
   function listPageURL(user, list, page) {
     const name = encodeURIComponent(user);
@@ -14972,9 +14976,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     async #lockedStep(state, item, work) {
       const format = this.#lockedFormat(state);
       const skip = this.#skipper(state, item, work);
-      const answer = await this.#fetch(`${AO3_ORIGIN}/works/${work.workId}/navigate`, "page", "include");
+      const indexURL = `${AO3_ORIGIN}/works/${work.workId}/navigate`;
+      const answer = await this.#fetch(indexURL, "page", "include");
       const verdict = classifyAnswer(answer, "session", this.ports.clock.now());
       if (verdict.kind === "skip") return skip(verdict.code);
+      if (verdict.kind === "ok" && answer.kind === "response" && answer.url.split(/[?#]/)[0] !== indexURL) return skip("needs_sign_in");
       if (verdict.kind !== "ok" || answer.kind !== "response") return verdict;
       const index = readChapterIndex(answer.text ?? "");
       if (index?.workId === work.workId && index.signedIn === false) return skip("needs_sign_in");
@@ -15251,7 +15257,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let busy = null;
     try {
-      const response = await fetch(url, { credentials, redirect: credentials === "include" ? "manual" : "follow", signal: controller.signal });
+      const redirect = credentials === "include" && !isChapterIndex(url) ? "manual" : "follow";
+      const response = await fetch(url, { credentials, redirect, signal: controller.signal });
       if (response.type === "opaqueredirect") return { kind: "redirect", url };
       if (response.url && !onAO3(response.url)) {
         await response.body?.cancel().catch(() => void 0);

@@ -86,7 +86,7 @@ Removing the extension removes all of this. Your files stay.
 
 ## Sites, sign-in and your files
 
-- It only talks to `archiveofourown.org` and AO3's download host. There's no Trace server, analytics or error reporting in it. If AO3 itself sends a signed-out request on to another site, the browser follows it and the extension then stops. A request sent with your sign-in follows no redirect.
+- It only talks to `archiveofourown.org` and AO3's download host. There's no Trace server, analytics or error reporting in it. If AO3 itself sends a signed-out request on to another site, the browser follows it and the extension then stops. A request sent with your sign-in follows no redirect, except a story's Chapter Index: when AO3 refuses that one (a story it hides from you), it is followed to AO3's refusal, so AO3 doesn't show you that message on the next page you open.
 - Your AO3 sign-in goes only with requests for your own lists, and for a locked story's Chapter Index if you've ticked the box for those. The browser sends it, the same as if you'd opened those pages. The extension doesn't ask for your AO3 password and has no cookies permission.
 - Story pages are requested signed out. AO3 adds a story to your History when its page is opened signed in, so copying a story leaves your History as it was.
 - Its page script doesn't run on AO3's log-in, log-out, sign-up or password-reset pages, or on the pages where you change your password, email or username. Every other signed-out AO3 page has AO3's small log-in form in its header. From a form, the script only reads the address it posts to, not what's typed into it.

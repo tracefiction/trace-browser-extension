@@ -1,4 +1,4 @@
-import { MAX_HTML_BYTES, ao3HtmlDownload, isBusyStatus, onAO3, type Fetched } from "./keep-a-copy.mjs";
+import { MAX_HTML_BYTES, ao3HtmlDownload, isBusyStatus, isChapterIndex, onAO3, type Fetched } from "./keep-a-copy.mjs";
 
 export const HEAD_BYTES = 8_192;
 
@@ -33,7 +33,10 @@ export async function requestAO3(url: string, as: "text" | "file", timeoutMs: nu
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let busy: Fetched | null = null;
   try {
-    const response = await fetch(url, { credentials, redirect: credentials === "include" ? "manual" : "follow", signal: controller.signal });
+    // A Chapter Index read signed in is followed wherever AO3 sends it, so AO3's refusal of a story it hides is shown
+    // to this request, not left in the session for the reader's next page (`keepCopyFetchInTab`).
+    const redirect = credentials === "include" && !isChapterIndex(url) ? "manual" : "follow";
+    const response = await fetch(url, { credentials, redirect, signal: controller.signal });
     if (response.type === "opaqueredirect") return { kind: "redirect", url };
     if (response.url && !onAO3(response.url)) {
       await response.body?.cancel().catch(() => undefined);

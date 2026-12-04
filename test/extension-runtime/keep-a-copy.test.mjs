@@ -24,6 +24,7 @@ import {
   copyFilename,
   formTriggerFor,
   greetedUser,
+  isChapterIndex,
   isEpub,
   listPageURL,
   mayUseSession,
@@ -1023,7 +1024,25 @@ test("a mismatched Chapter Index fetches no file", async () => {
   assert.deepEqual(box.modes.filter(([url]) => url.includes("/works/")), [[navigateURL("99800008"), "include"], [navigateURL("99800007"), "include"]]);
 });
 
-test("session requests follow no redirects", async (t) => {
+test("a refused Chapter Index on a computer is followed to AO3's refusal and waits for sign-in", async (t) => {
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, init) => {
+    asked.push([String(url), init?.credentials, init?.redirect]);
+    // AO3 refusing a story it hides: its home page, where its refusal is shown.
+    const home = new Response('<body class="logged-in"><div class="flash error">Sorry, you don&#39;t have permission</div></body>', { headers: { "content-type": "text/html" } });
+    Object.defineProperty(home, "url", { value: `${AO3_ORIGIN}/` });
+    return home;
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const answer = await requestAO3(navigateURL("99800006"), "text", 5_000, 1_000_000, "include");
+  assert.equal(answer.kind, "response");
+  assert.equal(answer.url, `${AO3_ORIGIN}/`);
+  assert.deepEqual(asked, [[navigateURL("99800006"), "include", "follow"]]);
+  assert.deepEqual(classifyAnswer(answer, "session", NOW), { kind: "ok" }, "AO3's home page answers; the locked step reads where it landed");
+});
+
+test("session requests follow no redirects but a Chapter Index's", async (t) => {
   const realFetch = globalThis.fetch;
   const asked = [];
   globalThis.fetch = async (url, init) => {
@@ -1032,10 +1051,15 @@ test("session requests follow no redirects", async (t) => {
     return new Response(workPage("99800005"), { headers: { "content-type": "text/html" } });
   };
   t.after(() => { globalThis.fetch = realFetch; });
-  assert.deepEqual(await requestAO3(navigateURL("99800005"), "text", 5_000, 1_000_000, "include"), { kind: "redirect", url: navigateURL("99800005") });
+  // A Chapter Index is followed, so AO3's refusal of a story it hides is shown to it, never to the reader's next page.
+  assert.equal((await requestAO3(navigateURL("99800005"), "text", 5_000, 1_000_000, "include")).kind, "response");
   assert.deepEqual(await requestAO3(epubLink("99800005"), "file", 5_000, 1_000_000, "include"), { kind: "redirect", url: epubLink("99800005") });
   assert.equal((await requestAO3(workURL("99800005"), "text", 5_000, 1_000_000)).kind, "response");
-  assert.deepEqual(asked, [[navigateURL("99800005"), "include", "manual"], [epubLink("99800005"), "include", "manual"], [workURL("99800005"), "omit", "follow"]]);
+  assert.deepEqual(asked, [[navigateURL("99800005"), "include", "follow"], [epubLink("99800005"), "include", "manual"], [workURL("99800005"), "omit", "follow"]]);
+  assert.equal(isChapterIndex(navigateURL("99800005")), true);
+  for (const other of [workURL("99800005"), `${navigateURL("99800005")}?x=1`, "https://archiveofourown.org/users/x/bookmarks", "https://download.archiveofourown.org/works/1/navigate"]) {
+    assert.equal(isChapterIndex(other), false, other);
+  }
   assert.deepEqual(classifyAnswer({ kind: "redirect", url: navigateURL("99800005") }, "session", NOW), { kind: "skip", code: "needs_sign_in" });
   assert.deepEqual(classifyAnswer({ kind: "redirect", url: epubLink("99800005") }, "epub", NOW), { kind: "skip", code: "no_download" });
 });

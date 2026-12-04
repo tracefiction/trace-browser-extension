@@ -136,7 +136,10 @@ export async function keepCopyFetchInTab(url: string, as: "text" | "file", timeo
   let busy: TabAnswer | null = null;
   try {
     const signedIn = credentials === "include";
-    const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn ? "manual" : "follow", signal: controller.signal });
+    // A Chapter Index read signed in is followed wherever AO3 sends it: AO3 keeps its refusal of a story it hides
+    // ("Sorry, you don't have permission…") in the session for the next page it shows, the reader's otherwise.
+    const chapterIndex = /^https:\/\/archiveofourown\.org\/works\/[1-9][0-9]*\/navigate$/.test(url);
+    const response = await fetch(url, { credentials: signedIn ? "include" : "omit", redirect: signedIn && !chapterIndex ? "manual" : "follow", signal: controller.signal });
     if (response.type === "opaqueredirect") return { kind: "redirect", url };
     if (response.url && !/^https:\/\/(?:download\.)?archiveofourown\.org\//.test(response.url)) {
       await response.body?.cancel().catch(() => undefined);

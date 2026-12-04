@@ -55,6 +55,7 @@ const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const navigateURL = (id) => `${AO3_ORIGIN}/works/${id}/navigate`;
 const LOGIN = Symbol("login");
 const REDIRECT = Symbol("redirect");
+const REFUSAL = "Sorry, you don't have permission to access the page you were trying to reach.";
 
 function chapterIndex(id, { chapters = [["998000101", "2026-10-01"]], signedIn = true } = {}) {
   return `<html><body class="${signedIn ? "logged-in" : "logged-out"}"><h2 class="heading">Chapter Index for <a href="/works/${id}">Invented work ${id}</a>` +
@@ -65,14 +66,24 @@ function chapterIndex(id, { chapters = [["998000101", "2026-10-01"]], signedIn =
 function ao3(routes) {
   const requests = [];
   const modes = [];
+  const redirects = [];
   const fetchImpl = async (url, init = {}) => {
     requests.push(String(url));
     modes.push(init.credentials);
+    redirects.push(init.redirect);
     assert.ok(init.credentials !== "include" || !/\/works\/[0-9]+(?:[?#]|$|\/chapters\/)/.test(String(url)), `${url} read signed in`);
     const body = routes[String(url)];
     if (body === undefined) return new Response("<h2>Error 404</h2>", { status: 404, headers: { "content-type": "text/html" } });
     if (body === REDIRECT) {
       if (init.redirect === "manual") return { type: "opaqueredirect", status: 0, url: String(url), headers: new Headers(), body: null };
+      // AO3 refusing a story it hides to a signed-in reader: its home page, with the refusal shown there.
+      if (/\/navigate$/.test(String(url))) {
+        requests.push(`${AO3_ORIGIN}/`);
+        const home = new Response(`<body class="logged-in"><div class="flash error">${REFUSAL}</div><div id="main" class="splash"></div></body>`,
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+        Object.defineProperty(home, "url", { value: `${AO3_ORIGIN}/` });
+        return home;
+      }
       return fetchImpl(String(url).replace(/\/(?:navigate|chapters\/.*)$|\/downloads\/([0-9]+)\/.*$/, "").replace(/\/downloads\/([0-9]+)$/, "/works/$1"), init);
     }
     if (body === LOGIN || (typeof body === "string" && init.credentials !== "include" && body.includes('alt="(Restricted)"'))) {
@@ -84,7 +95,7 @@ function ao3(routes) {
       ? new Response(body, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })
       : new Response(body, { status: 200, headers: { "content-type": "application/epub+zip" } });
   };
-  return { requests, modes, fetchImpl };
+  return { requests, modes, redirects, fetchImpl };
 }
 
 function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin = false, stoppedUntil = null, locked = true, offered = undefined } = {}) {
@@ -1034,6 +1045,21 @@ test("a bad locked Chapter Index fetches no file", async () => {
   assert.equal(site.requests.some((url) => url.includes("/downloads/")), false);
   assert.deepEqual(app.skipped.map(({ workId, code }) => [workId, code]).sort(), [["99800052", "needs_sign_in"], ["99800053", "no_download"], ["99800055", "needs_sign_in"]]);
   assert.deepEqual(site.requests.filter((url) => url.startsWith(`${AO3_ORIGIN}/works/99800055`)), [navigateURL("99800055")]);
+  assert.equal(app.messages.some((message) => message.type === KEEP_COPY_NATIVE.begin), false);
+  assert.equal((await box.handoff.engine.view()).stopped, null);
+});
+
+test("a story AO3 hides, read signed in, is followed to AO3's refusal so the reader's next page never shows it", async () => {
+  const site = ao3({ [workURL("99800056")]: workPage("99800056", { restricted: true }), [navigateURL("99800056")]: REDIRECT });
+  const app = fakeApp({ works: [{ workId: "99800056", reason: "locked" }] });
+  const box = harness({ app, site });
+  await box.handoff.askQueue(true);
+  await box.drain();
+  const asked = site.requests.map((url, i) => [url, site.modes[i], site.redirects[i]]);
+  assert.deepEqual(asked.filter(([url]) => url === navigateURL("99800056")), [[navigateURL("99800056"), "include", "follow"]]);
+  assert.equal(site.requests.includes(`${AO3_ORIGIN}/`), true, "AO3's refusal is shown to this request");
+  assert.equal(site.requests.some((url) => url.includes("/downloads/")), false);
+  assert.deepEqual(app.skipped.map(({ workId, code }) => [workId, code]), [["99800056", "needs_sign_in"]]);
   assert.equal(app.messages.some((message) => message.type === KEEP_COPY_NATIVE.begin), false);
   assert.equal((await box.handoff.engine.view()).stopped, null);
 });

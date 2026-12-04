@@ -293,6 +293,11 @@ export function mayUseSession(url: string): boolean {
     || /^\/users\/[^/]+\/(?:bookmarks|readings|subscriptions)$/.test(at.pathname);
 }
 
+/** A story's Chapter Index, the one page Keep a Copy reads with the reader's sign-in. */
+export function isChapterIndex(url: string): boolean {
+  return /^https:\/\/archiveofourown\.org\/works\/[1-9][0-9]*\/navigate$/.test(url);
+}
+
 export function listPageURL(user: string, list: ListName, page: number): string {
   const name = encodeURIComponent(user);
   const path = list === "bookmarks" ? `/users/${name}/bookmarks?page=${page}`
@@ -1479,9 +1484,12 @@ export class KeepACopy {
   async #lockedStep(state: KeepState, item: QueueItem, work: KeptWork): Promise<Verdict> {
     const format = this.#lockedFormat(state);
     const skip = this.#skipper(state, item, work);
-    const answer = await this.#fetch(`${AO3_ORIGIN}/works/${work.workId}/navigate`, "page", "include");
+    const indexURL = `${AO3_ORIGIN}/works/${work.workId}/navigate`;
+    const answer = await this.#fetch(indexURL, "page", "include");
     const verdict = classifyAnswer(answer, "session", this.ports.clock.now());
     if (verdict.kind === "skip") return skip(verdict.code);
+    // Sent on elsewhere on AO3 (a story it hides, or signed out): as a redirect was, the story waits for sign-in.
+    if (verdict.kind === "ok" && answer.kind === "response" && answer.url.split(/[?#]/)[0] !== indexURL) return skip("needs_sign_in");
     if (verdict.kind !== "ok" || answer.kind !== "response") return verdict;
     const index = readChapterIndex(answer.text ?? "");
     if (index?.workId === work.workId && index.signedIn === false) return skip("needs_sign_in");
