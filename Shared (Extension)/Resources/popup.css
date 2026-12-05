@@ -156,6 +156,17 @@ body[data-trace-earned-permission="true"] {
     overflow-y: auto;
 }
 
+/* Desktop browsers cap a popup at 600px tall and do not scroll it themselves. */
+body:not([data-trace-platform="ios"]):not([data-trace-earned-permission="true"]) .popup {
+    max-height: 600px;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+body:not([data-trace-platform="ios"]):not([data-trace-earned-permission="true"]) .popup > * {
+    flex-shrink: 0;
+}
+
 body[data-trace-earned-permission="true"] .popup-sheet,
 body[data-trace-earned-permission="true"] .popup-local-settings,
 body[data-trace-earned-permission="true"] .popup-pro-settings,
