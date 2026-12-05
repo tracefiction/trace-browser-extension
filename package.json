@@ -1,6 +1,6 @@
 {
   "name": "trace-browser-extension",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "private": true,
   "description": "Source for the Trace extension on Chrome, Edge, Firefox and Safari",
   "scripts": {
