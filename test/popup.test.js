@@ -177,6 +177,9 @@ function createPopupHarness({
   storageWritesFail = false,
   firstTapConnect = null,
   keepACopy = null,
+  keepACopyPreview = null,
+  keepACopyOptional = ["downloads", "downloads.ui", "offscreen"],
+  grantedPermissions = [],
 } = {}) {
   const html = fs.readFileSync(POPUP_HTML_PATH, "utf8");
   const js = fs.readFileSync(POPUP_JS_PATH, "utf8");
@@ -249,7 +252,10 @@ function createPopupHarness({
         }
         return { onDisconnect: { addListener(fn) { popupDisconnects.push(fn); } } };
       },
-      getManifest: () => ({ host_permissions: (archiveAccess || []).flatMap(item => item.origins) }),
+      getManifest: () => ({
+        host_permissions: (archiveAccess || []).flatMap(item => item.origins),
+        ...(keepACopy ? { optional_permissions: keepACopyOptional } : {}),
+      }),
       ...(platformOs ? {
         getPlatformInfo(callback) {
           if (promiseRuntime) return Promise.resolve({ os: platformOs });
@@ -276,6 +282,13 @@ function createPopupHarness({
         }
         if (message.type === "KEEP_A_COPY_VIEW") {
           response = keepACopy;
+        }
+        if (message.type === "KEEP_A_COPY_PREVIEW") {
+          response = keepACopyPreview;
+        }
+        if (message.type === "KEEP_A_COPY_PAUSE" || message.type === "KEEP_A_COPY_RESUME") {
+          keepACopy.held = message.type === "KEEP_A_COPY_PAUSE";
+          response = { ok: true };
         }
         if (message.type === "TRACE_IMPORT_TRIGGER" || message.type === "TRACE_IMPORT_OPEN_TABS") {
           response = importResponse;
@@ -398,7 +411,7 @@ function createPopupHarness({
             ? permissionContainsResult
             : (request?.origins || []).every((origin) =>
                 grantedOrigins.includes(origin),
-              );
+              ) && (request?.permissions || []).every((permission) => grantedPermissions.includes(permission));
         if (promiseRuntime) return Promise.resolve(response);
         callback?.(response);
       },
@@ -417,6 +430,7 @@ function createPopupHarness({
         }
         if (permissionRequestResult) {
           grantedOrigins.splice(0, grantedOrigins.length, ...new Set([...(archiveAccess ? grantedOrigins : []), ...(request.origins || [])]));
+          grantedPermissions.push(...(request.permissions || []));
         }
         if (promiseRuntime) return Promise.resolve(permissionRequestResult);
         callback?.(permissionRequestResult);
@@ -476,7 +490,7 @@ function createPopupHarness({
   }
   if (keepACopy) {
     context.TRACE_KEEP_A_COPY = true;
-    ext.downloads = {};
+    context.TRACE_KEEP_A_COPY_DOWNLOADS = true;
   }
   if (earnedPermissionOnboarding) {
     context.TRACE_IOS_EARNED_PERMISSION_ONBOARDING = {
@@ -1659,30 +1673,40 @@ for (const promiseRuntime of [false, true]) {
   }
 }
 
+const KEEP_A_COPY_CONNECTED = {
+  sessionMode: "kernel",
+  sessionSnapshot: { state: "connected", accountId: "must-not-render", canExecuteAuthenticated: true, reason: "none" },
+  popupState: {
+    ok: true,
+    authState: { state: "connected", reason: "none", canExecuteAuthenticated: true },
+    firstSaveSeen: true,
+    libraryCount: 8,
+    activeTab: { kind: "unsupported" },
+    pro: true,
+    autoTrackEnabled: true,
+    libraryInlayEnabled: true,
+    ao3SavedFiltersEnabled: true,
+    metadataImproveEnabled: true,
+    keepACopy: true,
+  },
+};
+
+async function turnOnKeepACopy(h) {
+  const input = h.document.getElementById("pref-keep-a-copy");
+  input.checked = true;
+  input.dispatchEvent(new h.window.Event("change"));
+  await flush();
+  return input;
+}
+
 test("Keep a Copy switch needs its build flag and starts off", async () => {
-  const connected = {
-    sessionMode: "kernel",
-    sessionSnapshot: { state: "connected", accountId: "must-not-render", canExecuteAuthenticated: true, reason: "none" },
-    popupState: {
-      ok: true,
-      authState: { state: "connected", reason: "none", canExecuteAuthenticated: true },
-      firstSaveSeen: true,
-      libraryCount: 8,
-      activeTab: { kind: "unsupported" },
-      pro: true,
-      autoTrackEnabled: true,
-      libraryInlayEnabled: true,
-      ao3SavedFiltersEnabled: true,
-      metadataImproveEnabled: true,
-    },
-  };
-  const without = createPopupHarness(connected);
+  const without = createPopupHarness(KEEP_A_COPY_CONNECTED);
   await flush();
   assert.equal(without.document.getElementById("popup-keep-a-copy-row").hidden, true);
   assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 4 on");
 
   const h = createPopupHarness({
-    ...connected,
+    ...KEEP_A_COPY_CONNECTED,
     keepACopy: { kept: 4, updatesOff: 1, withCopy: 3, waiting: 1, stopped: null, lastCopyAt: new Date().setHours(14, 2, 0, 0) },
   });
   await flush();
@@ -1694,32 +1718,176 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace");
   assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
   assert.equal(h.messages.some((message) => message.type === "KEEP_A_COPY_VIEW"), false);
+  assert.equal(h.permissionRequests.length, 0, "opening the popup asks for nothing");
 
-  input.checked = true;
-  input.dispatchEvent(new h.window.Event("change"));
-  await flush();
+  await turnOnKeepACopy(h);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.permissionRequests)), [{ permissions: ["downloads", "downloads.ui", "offscreen"] }]);
   assert.equal(h.store.prefKeepACopyEnabled, true);
+  assert.equal(h.store.keepACopyWantedAt, null);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "3 of 4 stories · last copy 14:02");
   assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 5 on");
 });
 
+test("Keep a Copy asks Firefox only for downloads", async () => {
+  const h = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    promiseRuntime: true,
+    popupUrl: "moz-extension://trace-test/popup.html",
+    keepACopyOptional: ["downloads"],
+    keepACopy: { kept: 0, withCopy: 0, lastCopyAt: null, stopped: null },
+  });
+  await flush();
+  await turnOnKeepACopy(h);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.permissionRequests)), [{ permissions: ["downloads"] }]);
+  assert.equal(h.store.prefKeepACopyEnabled, true);
+});
+
+test("Keep a Copy stays off when the browser's question is declined", async () => {
+  for (const options of [{ permissionRequestResult: false }, { permissionRequestError: "user gesture required" }]) {
+    const h = createPopupHarness({
+      ...KEEP_A_COPY_CONNECTED,
+      ...options,
+      keepACopy: { kept: 4, withCopy: 0, lastCopyAt: null, stopped: null },
+    });
+    await flush();
+    const input = await turnOnKeepACopy(h);
+    assert.equal(h.permissionRequests.length, 1);
+    assert.equal(input.checked, false);
+    assert.notEqual(h.store.prefKeepACopyEnabled, true);
+    assert.equal(h.store.keepACopyWantedAt, null);
+    assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent,
+      "Keep a Copy needs your browser’s permission to save downloads. Turn it on again to allow it.");
+    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+  }
+});
+
+test("Keep a Copy remembers the wish while the browser asks", async () => {
+  const h = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    deferredHostRequest: true,
+    keepACopy: { kept: 4, withCopy: 0, lastCopyAt: null, stopped: null },
+  });
+  await flush();
+  await turnOnKeepACopy(h);
+  assert.equal(h.permissionRequests.length, 1);
+  assert.equal(typeof h.store.keepACopyWantedAt, "number", "the background can finish if the popup closes");
+  assert.notEqual(h.store.prefKeepACopyEnabled, true);
+});
+
+test("Keep a Copy says why it stayed off when the browser closed the popup to ask", async () => {
+  const declined = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    storageState: { keepACopyWantedAt: 5 },
+    keepACopy: { kept: 4, withCopy: 0, lastCopyAt: null, stopped: null },
+  });
+  await flush();
+  await flush();
+  assert.equal(declined.document.getElementById("popup-keep-a-copy-detail").textContent,
+    "Keep a Copy needs your browser’s permission to save downloads. Turn it on again to allow it.");
+  assert.equal(declined.store.keepACopyWantedAt, 5, "an Allow that still comes counts");
+
+  const allowed = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    storageState: { keepACopyWantedAt: 5 },
+    grantedPermissions: ["downloads", "downloads.ui", "offscreen"],
+    keepACopy: { kept: 4, withCopy: 0, lastCopyAt: null, stopped: null },
+  });
+  await flush();
+  await flush();
+  assert.equal(allowed.document.getElementById("popup-keep-a-copy-detail").textContent, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace");
+  assert.equal(allowed.store.keepACopyWantedAt, 5, "the background turns it on");
+
+  const stillAsking = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    storageState: { keepACopyWantedAt: Date.now() - 10_000 },
+    keepACopy: { kept: 4, withCopy: 0, lastCopyAt: null, stopped: null },
+  });
+  await flush();
+  await flush();
+  assert.equal(stillAsking.document.getElementById("popup-keep-a-copy-detail").textContent, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace");
+  assert.equal(typeof stillAsking.store.keepACopyWantedAt, "number", "the browser may still be asking");
+});
+
+test("Keep a Copy turned off clears the switch and the wish", async () => {
+  const h = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    storageState: { prefKeepACopyEnabled: true, keepACopyWantedAt: 5 },
+    keepACopy: { kept: 4, withCopy: 4, lastCopyAt: null, stopped: null },
+  });
+  await flush();
+  const input = h.document.getElementById("pref-keep-a-copy");
+  assert.equal(input.checked, true);
+  input.checked = false;
+  input.dispatchEvent(new h.window.Event("change"));
+  await flush();
+  assert.equal(h.store.prefKeepACopyEnabled, false);
+  assert.equal(h.store.keepACopyWantedAt, null);
+  assert.equal(h.permissionRequests.length, 0);
+});
+
+test("Keep a Copy says how many stories and how long before it is turned on", async () => {
+  for (const [preview, line] of [
+    [{ stories: 1, estimateMs: 45_000 }, "Keep AO3’s EPUB of your 1 AO3 story, in Downloads › Trace. Copying it the first time takes a few minutes."],
+    [{ stories: 240, estimateMs: 240 * 45_000 }, "Keep AO3’s EPUB of your 240 AO3 stories, in Downloads › Trace. Copying them the first time takes about 3 hours."],
+    [{ stories: 40, estimateMs: 40 * 45_000 }, "Keep AO3’s EPUB of your 40 AO3 stories, in Downloads › Trace. Copying them the first time takes about 30 minutes."],
+    [{ stories: 0, estimateMs: 0 }, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace"],
+  ]) {
+    const h = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, keepACopy: { kept: 0, withCopy: 0, stopped: null }, keepACopyPreview: preview });
+    await flush();
+    assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, line);
+  }
+});
+
+test("Keep a Copy first copy shows time left and can be paused", async () => {
+  const view = { kept: 240, withCopy: 40, lastCopyAt: null, stopped: null, held: false, first: { left: 200, estimateMs: 200 * 45_000 } };
+  const h = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, storageState: { prefKeepACopyEnabled: true }, keepACopy: view });
+  await flush();
+  const detail = h.document.getElementById("popup-keep-a-copy-detail");
+  const actions = h.document.getElementById("popup-keep-a-copy-actions");
+  const pause = h.document.getElementById("popup-keep-a-copy-pause");
+  assert.equal(detail.textContent, "40 of 240 stories · about 3 hours left");
+  assert.equal(actions.hidden, false);
+  assert.equal(pause.textContent, "Pause");
+
+  pause.click();
+  await flush();
+  assert.equal(h.messages.at(-2).type, "KEEP_A_COPY_PAUSE");
+  assert.equal(detail.textContent, "Paused · 40 of 240 stories");
+  assert.equal(pause.textContent, "Resume");
+
+  pause.click();
+  await flush();
+  assert.equal(h.messages.some((message) => message.type === "KEEP_A_COPY_RESUME"), true);
+  assert.equal(pause.textContent, "Pause");
+
+  view.first = null;
+  view.withCopy = 240;
+  const done = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, storageState: { prefKeepACopyEnabled: true }, keepACopy: view });
+  await flush();
+  assert.equal(done.document.getElementById("popup-keep-a-copy-actions").hidden, true, "nothing to pause once the first copy is done");
+});
+
+test("Keep a Copy is hidden until the server turns it on, and on Firefox for Android", async () => {
+  const view = { kept: 4, withCopy: 0, lastCopyAt: null, stopped: null };
+  const serverOff = createPopupHarness({
+    ...KEEP_A_COPY_CONNECTED,
+    popupState: { ...KEEP_A_COPY_CONNECTED.popupState, keepACopy: false },
+    keepACopy: view,
+  });
+  await flush();
+  assert.equal(serverOff.document.getElementById("popup-keep-a-copy-row").hidden, true);
+  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 4 on");
+
+  const android = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, platformOs: "android", keepACopy: view });
+  await flush();
+  assert.equal(android.document.getElementById("popup-keep-a-copy-row").hidden, true);
+
+  const mac = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, platformOs: "mac", keepACopy: view });
+  await flush();
+  assert.equal(mac.document.getElementById("popup-keep-a-copy-row").hidden, false);
+});
+
 test("Keep a Copy line shows the count or AO3 status", async () => {
-  const connected = {
-    sessionMode: "kernel",
-    sessionSnapshot: { state: "connected", accountId: "must-not-render", canExecuteAuthenticated: true, reason: "none" },
-    popupState: {
-      ok: true,
-      authState: { state: "connected", reason: "none", canExecuteAuthenticated: true },
-      firstSaveSeen: true,
-      libraryCount: 8,
-      activeTab: { kind: "unsupported" },
-      pro: true,
-      autoTrackEnabled: true,
-      libraryInlayEnabled: true,
-      ao3SavedFiltersEnabled: true,
-      metadataImproveEnabled: true,
-    },
-  };
   const until = new Date().setHours(14, 5, 0, 0);
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -1734,12 +1902,9 @@ test("Keep a Copy line shows the count or AO3 status", async () => {
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "format_off", until, fromAO3: true } }, "AO3 isn’t offering EPUB downloads right now"],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: null, htmlInstead: true }, "Saving HTML copies while AO3 isn’t offering EPUB · 312 of 340"],
   ]) {
-    const h = createPopupHarness({ ...connected, keepACopy: view });
+    const h = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, keepACopy: view });
     await flush();
-    const input = h.document.getElementById("pref-keep-a-copy");
-    input.checked = true;
-    input.dispatchEvent(new h.window.Event("change"));
-    await flush();
+    await turnOnKeepACopy(h);
     assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, line);
   }
 });

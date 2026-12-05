@@ -18,7 +18,7 @@ import { sessionKeep, WebHistoryHandoff } from "./web-history-handoff.mjs";
 import { installAo3HistoryImport, worksSince } from "./ao3-history-import-runtime.mjs";
 import { historyParts, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
 import { storySaveActivity } from "./story-save-activity.mjs";
-import { installTraceKeepACopy } from "./keep-a-copy-library.mjs";
+import { installTraceKeepACopy, type TraceKeepACopyOptions } from "./keep-a-copy-library.mjs";
 import { Ao3Turns, NATIVE_TIMEOUT_MS, historyTurn, installAo3TurnMessages, installNativeKeepACopy, type NativeKeepEnvironment } from "./keep-a-copy-native.mjs";
 export * from "./account-summary.mjs";
 export * from "./billing-conversion.mjs";
@@ -56,6 +56,8 @@ declare const __TRACE_IOS_FIRST_TAP_SAVE__: boolean;
 declare const __TRACE_IOS_FIRST_TAP_SHEET__: boolean;
 declare const __TRACE_AO3_HISTORY_IMPORT__: boolean;
 declare const __TRACE_KEEP_A_COPY__: boolean;
+/** Chrome, Edge and Firefox save copies to Downloads; Safari hands them to the app. Null in Safari. */
+declare const __TRACE_KEEP_A_COPY_DOWNLOADS__: TraceKeepACopyOptions | null;
 
 type EarnedPermissionRegistrationConfig = Readonly<{
   version: number;
@@ -263,8 +265,8 @@ try {
   });
   const keep = extension as unknown as Parameters<typeof installTraceKeepACopy>[0];
   const ao3Turns = __TRACE_KEEP_A_COPY__ &&
+    __TRACE_KEEP_A_COPY_DOWNLOADS__ === null &&
     __TRACE_SESSION_MODE__ === "kernel" &&
-    !(keep.downloads !== undefined && keep.storage.onChanged !== undefined) &&
     typeof extension.runtime.sendNativeMessage === "function" &&
     extension.scripting?.executeScript !== undefined
     ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS) }, Date)
@@ -304,8 +306,8 @@ try {
     __TRACE_KEEP_A_COPY__ &&
     __TRACE_SESSION_MODE__ === "kernel"
   ) {
-    if (keep.downloads !== undefined && keep.storage.onChanged !== undefined) {
-      installTraceKeepACopy(keep, session);
+    if (__TRACE_KEEP_A_COPY_DOWNLOADS__ !== null) {
+      if (keep.storage.onChanged !== undefined) installTraceKeepACopy(keep, session, __TRACE_KEEP_A_COPY_DOWNLOADS__);
     } else if (ao3Turns) {
       installNativeKeepACopy({
         tabs: extension.tabs as unknown as NativeKeepEnvironment["tabs"],

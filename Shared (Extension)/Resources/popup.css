@@ -387,6 +387,26 @@ body[data-trace-popup-state="connected_saved"] .popup-sheet {
     cursor: pointer;
 }
 
+.popup-keep-a-copy-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 14px 8px;
+}
+
+.popup-keep-a-copy-actions[hidden] {
+    display: none;
+}
+
+.popup-keep-a-copy-pause {
+    min-height: 32px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--action);
+    cursor: pointer;
+    font: 500 0.765em/1.2 var(--trace-font);
+}
+
 .popup-switch-row input:checked {
     background-color: var(--action);
     background-image: radial-gradient(circle at calc(100% - 13px) 50%, var(--switch-thumb) 0 10.5px, transparent 11px);

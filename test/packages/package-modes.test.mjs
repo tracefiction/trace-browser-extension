@@ -593,50 +593,55 @@ test("History import ships in store builds and not when switched off", () => {
 });
 
 test("Keep a Copy packaging and which browsers save files", () => {
-  const KEEP_WIRING = ["prefKeepACopyEnabled", "trace-keep-a-copy-library", "keepACopyV1"];
-  const build = (extra) => {
-    const env = { ...RELEASE_ENV, ...extra };
-    if (extra.TRACE_KEEP_A_COPY === undefined) delete env.TRACE_KEEP_A_COPY;
-    return spawnSync("npm", ["run", "build:release"], { cwd: ROOT, env, encoding: "utf8" });
-  };
+  const KEEP_WIRING = ["prefKeepACopyEnabled", "trace-keep-a-copy-library", "keepACopyV1", "trace-keep-a-copy-page", "keepACopyWantedAt"];
+  const KEEP_PERMISSIONS = ["downloads", "downloads.ui", "offscreen"];
+  const build = (extra) => spawnSync("npm", ["run", "build:release"], { cwd: ROOT, env: { ...RELEASE_ENV, ...extra }, encoding: "utf8" });
   const dist = (browser) => path.join(ROOT, "dist", browser);
   const pageScripts = (root) => manifest(root).content_scripts.flatMap((entry) => entry.js);
   try {
-    const off = build({});
+    const off = build({ TRACE_KEEP_A_COPY: "0" });
     assert.equal(off.status, 0, off.stderr || off.stdout);
     for (const browser of ["chrome", "firefox"]) {
       const bundle = fs.readFileSync(path.join(dist(browser), "background.js"), "utf8");
       for (const wiring of KEEP_WIRING) assert.equal(bundle.includes(wiring), false, `${browser} carries ${wiring} switched off`);
       assert.equal(manifest(dist(browser)).permissions.includes("downloads"), false);
+      assert.equal(manifest(dist(browser)).optional_permissions, undefined);
       assert.equal(pageScripts(dist(browser)).includes("keep-a-copy-page.js"), false);
       assert.equal(fs.existsSync(path.join(dist(browser), "keep-a-copy-page.js")), false);
       assert.equal(fs.readFileSync(path.join(dist(browser), "popup-config.js"), "utf8").includes("TRACE_KEEP_A_COPY"), false);
     }
     assert.equal(fs.readFileSync(path.join(RESOURCES, "background.js"), "utf8").includes("KEEP_COPY_QUEUE_GET"), false);
 
-    const on = build({ TRACE_KEEP_A_COPY: "1" });
+    // The store build: Keep a Copy is in it unless switched off, and asks for
+    // nothing new until the reader turns it on.
+    const on = build({});
     assert.equal(on.status, 0, on.stderr || on.stdout);
     const chrome = manifest(dist("chrome"));
     const firefox = manifest(dist("firefox"));
-    for (const permission of ["downloads", "downloads.ui", "offscreen"]) assert.equal(chrome.permissions.includes(permission), true, `Chrome lacks ${permission}`);
-    assert.equal(firefox.permissions.includes("downloads"), true);
-    assert.equal(firefox.permissions.includes("offscreen"), false);
+    for (const permission of KEEP_PERMISSIONS) {
+      assert.equal(chrome.permissions.includes(permission), false, `Chrome requires ${permission}`);
+      assert.equal(firefox.permissions.includes(permission), false, `Firefox requires ${permission}`);
+    }
+    assert.deepEqual(chrome.optional_permissions, KEEP_PERMISSIONS);
+    assert.deepEqual(firefox.optional_permissions, ["downloads"]);
+    assert.deepEqual(chrome.permissions, ["alarms", "tabs", "storage", "scripting"]);
+    assert.deepEqual(firefox.permissions, ["alarms", "tabs", "storage", "scripting"]);
     for (const browser of ["chrome", "firefox"]) {
       const bundle = fs.readFileSync(path.join(dist(browser), "background.js"), "utf8");
       for (const wiring of KEEP_WIRING) assert.equal(bundle.includes(wiring), true, `${browser} lacks ${wiring}`);
       assert.match(bundle, /COPY_FOLDER\w* = (?:true \? )?"Trace"/, `${browser}: copies are not in Downloads/Trace`);
-      const scripts = manifest(dist(browser)).content_scripts;
-      const page = scripts.find((entry) => entry.js.includes("keep-a-copy-page.js"));
-      assert.deepEqual(page.matches, ["https://archiveofourown.org/*"]);
-      assert.equal(scripts.at(-1).js.includes("trace-open-veil.js"), true, `${browser}: the story veil is no longer last`);
+      assert.equal(pageScripts(dist(browser)).includes("keep-a-copy-page.js"), false, `${browser}: the page script runs for readers who never turn it on`);
       assert.equal(fs.existsSync(path.join(dist(browser), "keep-a-copy-page.js")), true);
-      assert.match(fs.readFileSync(path.join(dist(browser), "popup-config.js"), "utf8"), /TRACE_KEEP_A_COPY = true/);
+      const config = fs.readFileSync(path.join(dist(browser), "popup-config.js"), "utf8");
+      assert.match(config, /TRACE_KEEP_A_COPY = true/);
+      assert.match(config, /TRACE_KEEP_A_COPY_DOWNLOADS = true/);
     }
     assert.equal(fs.existsSync(path.join(dist("chrome"), "keep-a-copy-offscreen.html")), true);
     assert.equal(fs.existsSync(path.join(dist("firefox"), "keep-a-copy-offscreen.html")), false);
     const safari = () => {
       assert.equal(fs.readFileSync(path.join(RESOURCES, "background.js"), "utf8").includes("KEEP_COPY_QUEUE_GET"), true);
       assert.equal(manifest(RESOURCES).permissions.includes("downloads"), false);
+      assert.equal((manifest(RESOURCES).optional_permissions ?? []).includes("downloads"), false);
       assert.equal(fs.existsSync(path.join(RESOURCES, "keep-a-copy-page.js")), false);
       assert.equal(fs.existsSync(path.join(RESOURCES, "keep-a-copy-offscreen.html")), false);
     };
@@ -649,10 +654,15 @@ test("Keep a Copy packaging and which browsers save files", () => {
     });
     assert.equal(ios.status, 0, ios.stderr || ios.stdout);
     safari();
-    assert.match(fs.readFileSync(path.join(RESOURCES, "popup-config.js"), "utf8"), /TRACE_KEEP_A_COPY = true/);
+    const config = fs.readFileSync(path.join(RESOURCES, "popup-config.js"), "utf8");
+    assert.match(config, /TRACE_KEEP_A_COPY = true/);
+    assert.equal(config.includes("TRACE_KEEP_A_COPY_DOWNLOADS"), false, "Safari offers the Downloads switch");
+    const safariBundle = fs.readFileSync(path.join(RESOURCES, "background.js"), "utf8");
+    assert.equal(safariBundle.includes("trace-keep-a-copy-page"), false, "Safari carries the Downloads page script");
     assert.equal(fs.existsSync(path.join(ROOT, "dist", "safari-resources-keep-a-copy")), false);
 
   } finally {
     runBuild("build:safari");
   }
 });
+

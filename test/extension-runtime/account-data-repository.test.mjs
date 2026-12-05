@@ -378,3 +378,20 @@ test("queued Disconnect clear finishes before reconnect", async () => {
   assert.deepEqual((await repository.read()).scope, accountA2);
   assert.equal((await repository.read()).summary.libraryCount, 9);
 });
+
+test("the Keep a Copy switch reads back from a stored summary", async () => {
+  for (const [stored, read] of [
+    [{ ...summary, keepACopy: true }, { ...summary, keepACopy: true }],
+    [{ ...summary, keepACopy: false }, summary],
+    [summary, summary],
+  ]) {
+    const { database, repository, state } = createHarness();
+    state.display = accountA1;
+    await database.put(PRIVATE_RECORD_KEYS.accountData, { version: 1, scope: accountA1, summary: stored, overlay: null });
+    assert.deepEqual((await repository.read()).summary, read);
+  }
+  const { database, repository, state } = createHarness();
+  state.display = accountA1;
+  await database.put(PRIVATE_RECORD_KEYS.accountData, { version: 1, scope: accountA1, summary: { ...summary, keepACopy: "yes" }, overlay: null });
+  assert.equal(await repository.read(), null);
+});
