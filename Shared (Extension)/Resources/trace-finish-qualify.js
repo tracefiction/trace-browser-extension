@@ -178,7 +178,7 @@
     var opt = el('div', 'display:grid;grid-template-columns:repeat(4,auto);gap:6px;margin-top:10px;padding-right:10px;');
     opt.setAttribute('data-trace-work-choices', '1');
     opt.setAttribute('role', 'group');
-    opt.setAttribute('aria-label', 'Work status');
+    opt.setAttribute('aria-label', 'Is this story complete?');
     WORK.forEach(function (w) {
       var b = el('button',
         'display:flex;align-items:center;justify-content:center;cursor:pointer;min-width:0;min-height:44px;'
@@ -304,7 +304,7 @@
     if (workState === 'wip') return { accent: T.caughtup, reader: 'Caught up', title: 'Marked ongoing' };
     if (workState === 'hiatus') return { accent: T.caughtup, reader: 'Caught up', title: 'Marked on hiatus' };
     if (workState === 'abandoned') return { accent: T.finished, reader: 'Finished', title: 'Marked abandoned' };
-    return { accent: T.caughtup, reader: 'Caught up', title: 'Work status saved' };
+    return { accent: T.caughtup, reader: 'Caught up', title: 'Story status saved' };
   }
 
   function openInTraceAction(opts) {

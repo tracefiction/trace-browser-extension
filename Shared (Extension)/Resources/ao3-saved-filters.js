@@ -311,7 +311,7 @@
         ext.storage.local.set(patch, function () {
           var lastError = ext.runtime && ext.runtime.lastError;
           if (lastError) {
-            reject(new Error(lastError.message || "Extension storage failed."));
+            reject(new Error(lastError.message || "Trace couldn’t save your filters on this device. Try again."));
             return;
           }
           resolve();

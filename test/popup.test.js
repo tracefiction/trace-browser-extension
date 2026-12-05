@@ -2635,7 +2635,7 @@ test("signed-out popup links to Trace sign-in", async () => {
   );
   assert.match(
     h.document.getElementById("popup-lead").textContent,
-    /return to an AO3 or FFN story page/i,
+    /go back to a story on AO3 or FanFiction\.net/i,
   );
   assert.equal(h.document.querySelector(".popup-eyebrow").hidden, true);
   assert.doesNotMatch(h.document.body.textContent, /Extension lens/i);
@@ -2737,7 +2737,7 @@ test("connected first run points unsupported tabs to AO3 and FFN", async () => {
 
   assert.equal(
     h.document.getElementById("popup-status").textContent,
-    "Open AO3 or FFN",
+    "Open AO3 or FanFiction.net",
   );
   assert.match(h.document.getElementById("popup-lead").textContent, /Add to Trace/i);
   assert.equal(h.document.getElementById("popup-import").hidden, true);
@@ -2869,10 +2869,10 @@ test("signed-out iPhone popup mentions Safari website permission", async () => {
   const lead = h.document.getElementById("popup-lead").textContent;
   assert.match(lead, /sign in/i);
   assert.match(lead, /tracefiction\.com/i);
-  assert.match(lead, /enable Trace in Extensions/i);
+  assert.match(lead, /turn on Trace in Extensions/i);
   assert.match(lead, /allow it on tracefiction\.com/i);
   assert.match(lead, /AO3/i);
-  assert.match(lead, /FFN/i);
+  assert.match(lead, /FanFiction\.net/i);
   assert.match(lead, /Add to Trace or import/i);
   assert.equal(
     h.document.getElementById("popup-cta").textContent,
@@ -2908,7 +2908,7 @@ test("iPhone reconnect guidance links to Safari setup help", async () => {
   assert.match(lead, /Open Trace to sign in again/i);
   assert.match(lead, /allow it on tracefiction\.com/i);
   assert.match(lead, /AO3/i);
-  assert.match(lead, /FFN/i);
+  assert.match(lead, /FanFiction\.net/i);
   assert.equal(
     h.document.getElementById("popup-cta").textContent,
     "Safari setup help",
@@ -2943,8 +2943,8 @@ test("iPhone first run explains site permission before saving", async () => {
   await flush();
 
   const lead = h.document.getElementById("popup-lead").textContent;
-  assert.match(lead, /allow Trace on AO3 and FFN/i);
-  assert.match(lead, /supported story page/i);
+  assert.match(lead, /allow Trace on AO3 and FanFiction\.net/i);
+  assert.match(lead, /open a story/i);
   assert.match(lead, /Add to Trace or import/i);
 });
 

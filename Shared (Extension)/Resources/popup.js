@@ -30,9 +30,9 @@ const STORY_CONFIRMATION_PATIENCE_MS = 20000;
 const AO3_WORKS_URL = "https://archiveofourown.org/works";
 const FFN_HOME_URL = "https://www.fanfiction.net/";
 const IOS_SIGN_IN_GUIDANCE =
-  "In Safari, enable Trace in Extensions, allow it on tracefiction.com, AO3, and FFN, then sign in on tracefiction.com. Return to a supported story page to use Add to Trace or import.";
+  "In Safari, turn on Trace in Extensions and allow it on tracefiction.com, AO3 and FanFiction.net. Sign in on tracefiction.com, then go back to a story to use Add to Trace or import.";
 const IOS_PERMISSION_GUIDANCE =
-  "If Safari still blocks Trace, enable the extension and allow it on tracefiction.com, AO3, and FFN. Then refresh the supported story page and use Add to Trace or import.";
+  "If Safari still blocks Trace, turn it on in Extensions and allow it on tracefiction.com, AO3 and FanFiction.net. Then reload the story and use Add to Trace or import.";
 
 function configuredTraceWebOrigin() {
   const configured =
@@ -205,7 +205,7 @@ const fallbackStatus = {
   state: "signed_out",
   message: isLikelyIosExtensionUi
     ? IOS_SIGN_IN_GUIDANCE
-    : "Open Trace in this browser and sign in. Then return to an AO3 or FFN story page to save your first story.",
+    : "Open Trace in this browser and sign in. Then go back to a story on AO3 or FanFiction.net to save your first story.",
   helpUrl: isLikelyIosExtensionUi
     ? TRACE_IOS_SETUP_URL
     : TRACE_HOME_URL,
@@ -316,7 +316,7 @@ function recoveryCtaUrl(auth, helpUrl) {
 function activeTabSiteName(activeTab) {
   if (!activeTab || activeTab.site === "ao3") return "AO3";
   if (activeTab.site === "ffn") return "FFN";
-  return "AO3/FFN";
+  return "AO3 and FanFiction.net";
 }
 
 function hasFirstSaveSignal(model) {
@@ -354,8 +354,8 @@ function firstRunArchiveLead(site) {
 
 function firstRunOpenArchiveLead() {
   return isLikelyIosExtensionUi
-    ? "In Safari, allow Trace on AO3 and FFN, then open a supported story page and use Add to Trace or import from this popup."
-    : "Open a supported story page, then use Add to Trace or import from this popup.";
+    ? "In Safari, allow Trace on AO3 and FanFiction.net, then open a story and use Add to Trace or import from here."
+    : "Open a story on AO3 or FanFiction.net, then use Add to Trace or import from here.";
 }
 
 function buildPopupUi(model) {
@@ -405,7 +405,7 @@ function buildPopupUi(model) {
       importHidden: true,
       importDisabled: true,
       importLabel: "Import from this page",
-      importTitle: "Sign in to Trace before importing from AO3 or FFN.",
+      importTitle: "Sign in to Trace before importing from AO3 or FanFiction.net.",
     };
   }
 
@@ -457,7 +457,7 @@ function buildPopupUi(model) {
         statusState: "connected",
         eyebrow: "",
         heading: "Open a story page",
-        lead: "Trace saves from supported AO3/FFN story and listing pages, not sign-in pages.",
+        lead: "Trace saves from AO3 and FanFiction.net story and list pages.",
         leadHidden: false,
         ctaHidden: true,
         ctaLabel: "Open Library",
@@ -467,14 +467,14 @@ function buildPopupUi(model) {
         importHidden: true,
         importDisabled: true,
         importLabel: "Import from this page",
-        importTitle: "Open a supported AO3 or FFN story page before importing.",
+        importTitle: "Open a story on AO3 or FanFiction.net first.",
       };
     }
     return {
       visualState: "connected_first_run",
       statusState: "connected",
       eyebrow: "",
-      heading: "Open AO3 or FFN",
+      heading: "Open AO3 or FanFiction.net",
       lead: firstRunOpenArchiveLead(),
       leadHidden: false,
       ctaHidden: true,
@@ -485,7 +485,7 @@ function buildPopupUi(model) {
       importHidden: true,
       importDisabled: true,
       importLabel: "Import from this page",
-      importTitle: "Open a supported AO3 or FFN story page before importing.",
+      importTitle: "Open a story on AO3 or FanFiction.net first.",
     };
   }
 
@@ -511,7 +511,7 @@ function buildPopupUi(model) {
     importLabel: connectedImportLabel(activeTab),
     importTitle: canImport
       ? "Open Trace import for this page."
-      : "Open a supported AO3 or FFN page before importing.",
+      : "Open a story on AO3 or FanFiction.net first.",
   };
 }
 
@@ -1464,7 +1464,7 @@ function configureEarnedActions(primary, secondary = null) {
 
 function resetEarnedLedger() {
   setEarnedCheck("popup-earned-story", "checking", "Checking", "Story page");
-  setEarnedCheck("popup-earned-access", "waiting", "Waiting", "Website access");
+  setEarnedCheck("popup-earned-access", "waiting", "Waiting", "Site access");
   setEarnedCheck("popup-earned-save", "waiting", "Waiting", "Saved to Trace");
 }
 
@@ -1561,7 +1561,7 @@ function earnedAllow() {
 function setEarnedAskLedger(story, access) {
   const onStory = story?.kind === "story";
   setEarnedCheck("popup-earned-story", onStory ? "pass" : "waiting", onStory ? story.site : "Open a story", "Story page");
-  setEarnedCheck("popup-earned-access", access === "fail" ? "fail" : "waiting", access === "fail" ? "Not allowed" : "Needed", "Website access");
+  setEarnedCheck("popup-earned-access", access === "fail" ? "fail" : "waiting", access === "fail" ? "Not allowed" : "Needed", "Site access");
   setEarnedCheck("popup-earned-save", "waiting", access === "fail" ? "Not added" : "After access", "Saved to Trace");
 }
 
@@ -1599,7 +1599,7 @@ function renderEarnedSiteReady({ allowed = false } = {}) {
     lead: FIRST_TAP_WORDS.listReadyBody,
   });
   setEarnedCheck("popup-earned-story", "waiting", "Open a story", "Story page");
-  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Website access");
+  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Site access");
   setEarnedCheck("popup-earned-save", "waiting", "Not saved", "Saved to Trace");
   setEarnedResult("success", FIRST_TAP_WORDS.listReadyHeading, FIRST_TAP_WORDS.listReadyBody);
   configureEarnedActions({ hidden: true });
@@ -1615,7 +1615,7 @@ function renderEarnedAccessPending(story) {
     lead: "Keep reading. You’ll see a note on the page once it’s saved.",
   });
   setEarnedCheck("popup-earned-story", "pass", story.site, "Story page");
-  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Website access");
+  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Site access");
   setEarnedCheck("popup-earned-save", "checking", "Reloading", "Saved to Trace");
   setEarnedResult("checking", "Saving this story.", "Keep reading. You’ll see a note on the page once it’s saved.");
   configureEarnedActions({ label: "Keep reading", action: "close", emphasis: "secondary" });
@@ -1670,7 +1670,7 @@ function renderEarnedUnsupportedStory() {
     "popup-earned-access",
     "waiting",
     "Not requested",
-    "Website access",
+    "Site access",
   );
   setEarnedCheck(
     "popup-earned-save",
@@ -1680,8 +1680,8 @@ function renderEarnedUnsupportedStory() {
   );
   setEarnedResult(
     "failure",
-    "This isn’t a supported story page.",
-    "AO3 and FanFiction.net stories are supported.",
+    "This page isn’t a story.",
+    "Open a story on AO3 or FanFiction.net.",
   );
   configureEarnedActions({ label: "Close", action: "close", emphasis: "tertiary" });
 }
@@ -1779,7 +1779,7 @@ function renderEarnedUnavailable(story) {
     lead: "It may be deleted or locked. Nothing was saved.",
   });
   setEarnedCheck("popup-earned-story", "fail", "Unavailable", "Story page");
-  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Website access");
+  setEarnedCheck("popup-earned-access", "pass", "Allowed", "Site access");
   setEarnedCheck("popup-earned-save", "waiting", "Not saved", "Saved to Trace");
   setEarnedResult("failure", "This story isn’t available.", "Nothing was saved.");
   configureEarnedActions({ label: "Close", action: "close", emphasis: "tertiary" });
@@ -1825,7 +1825,7 @@ function renderEarnedOtherAccount() {
     stateCode: "other-account",
     glyph: "person",
     heading: "Safari was signed in to another account",
-    lead: "Trace signed it out so nothing mixes. Open Trace to link Safari to the account you use there. Nothing was saved.",
+    lead: "Trace signed Safari out so your two accounts don’t mix. Open Trace to link Safari to the account you use there. Nothing was saved.",
   });
   setEarnedResult("failure", "Safari was signed in to another account.", "Nothing was saved.");
   configureEarnedActions({ label: "Open Trace", action: "open_connect", emphasis: "primary" });
@@ -1863,7 +1863,7 @@ function renderEarnedLibraryFull(onUnsavedStory) {
   setEarnedResult("failure", "Your Library is full.", onUnsavedStory ? "This story wasn’t added." : "");
   configureEarnedActions(
     { label: "See Trace Unlimited", action: "open_upgrade", emphasis: "primary" },
-    { label: "Manage library", action: "open_app", emphasis: "tertiary" },
+    { label: "Open Library", action: "open_app", emphasis: "tertiary" },
   );
 }
 
@@ -3821,9 +3821,9 @@ function renderKernelSnapshot(snapshot) {
     lead = "Trace can’t sign in or save stories in this version of the extension for now.";
   } else if (state === "signed_out" && isLikelyIosExtensionUi) {
     lead =
-      "Open the Trace app and sign in there. Signing in on tracefiction.com in Safari does not connect this extension. Return to Safari and press Connect.";
+      "Sign in in the Trace app, then come back and tap Connect. Signing in on the Trace website doesn’t connect Safari.";
   } else if (otherAccount) {
-    lead = `Trace signed it out so nothing mixes. Sign in to Trace in this browser with the account you use, then press ${connectVerb}. Nothing was saved.`;
+    lead = `Trace signed this browser out so your two accounts don’t mix. Sign in to Trace in this browser with the account you use, then press ${connectVerb}. Nothing was saved.`;
   } else if (state === "reconnect_required" && isLikelyIosExtensionUi && credentialRecovery) {
     lead =
       `Open the Trace app and sign in there. Signing in on tracefiction.com in Safari does not connect this extension. Return to Safari and press ${connectVerb}.`;

@@ -296,7 +296,7 @@
     if (document.querySelector("[" + CAPACITY_NOTICE_ATTR + "]")) return;
     var notice = document.createElement("section");
     notice.setAttribute(CAPACITY_NOTICE_ATTR, "1");
-    notice.setAttribute("aria-label", "Trace library full");
+    notice.setAttribute("aria-label", "Library full");
     notice.style.cssText = [
       "position:fixed",
       "right:max(16px,env(safe-area-inset-right))",
@@ -330,7 +330,7 @@
     var manage = document.createElement("a");
     manage.setAttribute("data-trace-open-trace", "1");
     configureCapacityLink(manage, "manage");
-    manage.textContent = "Manage library";
+    manage.textContent = "Open Library";
     manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
     bindTraceOpenLink(manage);
     var dismiss = document.createElement("button");
@@ -1072,7 +1072,7 @@ function traceRefreshPageTokens() {
       (authState && authState.message) ||
       (connectFlow
         ? "Connect the extension to your Trace account to see your library here and save stories."
-        : "Open Trace and sign in once to connect the extension. Then refresh this AO3 or FFN tab.");
+        : "Open Trace and sign in once to connect. Then reload this AO3 or FanFiction.net tab.");
     if (connectFlow && archiveConnectState === "opened") {
       message = "Sign in to Trace in the tab that opened. This page updates once you’re connected.";
     }
@@ -1744,7 +1744,7 @@ function traceRefreshPageTokens() {
     var displayChapters = chaptersForStatusDisplay(status, chapters);
     if (!displayChapters || typeof displayChapters.current !== "number") return "";
     if (displayChapters.total == null) {
-      return ", chapter " + displayChapters.current + " (total not set in Trace)";
+      return ", chapter " + displayChapters.current + " (total unknown)";
     }
     return ", chapter " + displayChapters.current + " of " + displayChapters.total;
   }
@@ -1875,7 +1875,7 @@ function traceRefreshPageTokens() {
     if (entry.privateContext && (entry.privateContext.hasNotes || entry.privateContext.tagCount > 0)) {
       return entry.privateContext.hasNotes ? "Your notes saved" : "Your tags saved";
     }
-    return "In your library";
+    return "In your Library";
   }
 
   function entryStatusValue(entry) {
@@ -1898,9 +1898,9 @@ function traceRefreshPageTokens() {
   }
 
   function workStatusLabel(workStatus) {
-    if (workStatus === "complete") return "Complete work";
-    if (workStatus === "wip") return "Work in progress";
-    if (workStatus === "abandoned") return "Abandoned work";
+    if (workStatus === "complete") return "Complete";
+    if (workStatus === "wip") return "Ongoing";
+    if (workStatus === "abandoned") return "Abandoned";
     return null;
   }
 
@@ -2100,7 +2100,7 @@ function traceRefreshPageTokens() {
             },
             function (response) {
               if (ext.runtime.lastError || !response || !response.ok) {
-                setListingControlPending(message, false, "Could not save rating. Try again.");
+                setListingControlPending(message, false, "Couldn’t save rating. Try again.");
                 current = previous;
                 entry.rating = previous;
                 message.textContent = "Couldn’t save rating";
@@ -2161,7 +2161,7 @@ function traceRefreshPageTokens() {
         },
         function (response) {
           if (ext.runtime.lastError || !response || !response.ok) {
-            setListingControlPending(button, false, "Could not save reading progress. Try again.");
+            setListingControlPending(button, false, "Couldn’t save reading progress. Try again.");
             button.disabled = false;
             button.textContent = "Try again";
             return;
@@ -2948,7 +2948,7 @@ function traceRefreshPageTokens() {
             delete entry.__traceStatusPending;
             delete entry.__traceStatusTarget;
             entry.__traceStatusError = response && response.error ? response.error : "update_failed";
-            setListingControlPending(choice, false, "Could not save reading status. Try again.");
+            setListingControlPending(choice, false, "Couldn’t save reading status. Try again.");
             rerender();
             if (typeof refreshSurface === "function") refreshSurface();
             return;
@@ -3243,7 +3243,7 @@ function traceRefreshPageTokens() {
       preference.style.cssText = surfaceGhostButtonStyle(entry && entry.hidden === true ? UPDATED_THEME : HIDE_ACTION_THEME);
       if (!(entry && entry.hidden === true)) {
         removeWrapChildren(preference);
-        preference.setAttribute("aria-label", "Hide this work");
+        preference.setAttribute("aria-label", "Hide this story");
         preference.appendChild(traceIconEl("eyeoff"));
         preference.appendChild(document.createTextNode("Hide"));
         preference.style.cssText = surfaceGhostButtonStyle(HIDE_ACTION_THEME);
@@ -3254,7 +3254,7 @@ function traceRefreshPageTokens() {
 
     var description = document.createElement("p");
     description.id = "trace-listing-sheet-description";
-    description.textContent = "Change your reading status or hide this work.";
+    description.textContent = "Change your reading status or hide this story.";
     description.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0";
     surface.insertBefore(description, surface.firstChild);
 
@@ -3403,8 +3403,8 @@ function traceRefreshPageTokens() {
     btn.setAttribute("aria-label", (hidden ? "Unhide " : "Hide ") + (btn.dataset.traceWorkTitle || "this story") + " in Trace");
     var siteLabel = location.hostname.indexOf("fanfiction.net") >= 0 ? "FanFiction.net" : "AO3";
     btn.title = hidden
-      ? "Show this work in lists on " + siteLabel + " again"
-      : "Hide this work in lists on " + siteLabel;
+      ? "Show this story in lists on " + siteLabel + " again"
+      : "Hide this story in lists on " + siteLabel;
     btn.disabled = false;
   }
 
@@ -3447,7 +3447,7 @@ function traceRefreshPageTokens() {
         setListingControlPending(
           btn,
           true,
-          nextHidden ? "Hiding this work." : "Unhiding this work.",
+          nextHidden ? "Hiding…" : "Showing…",
         );
       }
       btn.style.cssText = preferenceButtonStyle(btn, ADDING_THEME) + ";cursor:wait";
@@ -3481,7 +3481,7 @@ function traceRefreshPageTokens() {
               setListingControlPending(
                 btn,
                 false,
-                nextHidden ? "Work hidden from future listings." : "Work restored to listings.",
+                nextHidden ? "Hidden from " + (location.hostname.indexOf("fanfiction.net") >= 0 ? "FanFiction.net" : "AO3") + " lists." : "Shown in " + (location.hostname.indexOf("fanfiction.net") >= 0 ? "FanFiction.net" : "AO3") + " lists again.",
               );
             }
             onSuccess(nextHidden);
@@ -3753,7 +3753,7 @@ function traceRefreshPageTokens() {
     btn.setAttribute("data-trace-quick-add", workKey);
     btn.type = "button";
     btn.textContent = "+ Add to Trace";
-    btn.title = "Add to your Trace library";
+    btn.title = "Add to your Library";
     btn.setAttribute("aria-label", "Add " + ((anchor && anchor.textContent || "").trim() || "this story") + " to Trace");
     btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
 
@@ -3813,7 +3813,7 @@ function traceRefreshPageTokens() {
         setTimeout(function () {
           btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
           btn.textContent = "+ Add to Trace";
-          btn.title = "Add to your Trace library";
+          btn.title = "Add to your Library";
           btn.disabled = false;
         }, 2500);
       });
@@ -3845,7 +3845,7 @@ function traceRefreshPageTokens() {
             if (!confirmedEntry || !entryDisplayStatusValue(confirmedEntry)) {
               btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
               btn.textContent = "Couldn’t add";
-              btn.title = "Trace did not confirm this story in your library. Try again.";
+              btn.title = "Trace didn’t confirm this was saved. Try again.";
               btn.disabled = false;
               scheduleRun(250);
               return;
@@ -3869,13 +3869,13 @@ function traceRefreshPageTokens() {
               "vertical-align:middle",
             ].join(";");
             setInlineStatusContent(btn, entryDisplayStatusValue(confirmedEntry) || "SAVED");
-            btn.title = "In your Trace library";
+            btn.title = "In your Library";
             btn.disabled = true;
             scheduleRun(250);
           } else if (response.error === "free_limit_reached") {
             btn.style.cssText = quickAddStyle("full");
             btn.textContent = "Full";
-            btn.title = "Free library limit reached. Upgrade for unlimited.";
+            btn.title = "Your Library is full. See Trace Unlimited for no limit.";
             btn.setAttribute("data-trace-capacity-blocked", "1");
             btn.disabled = false;
             showCapacityRecoveryNotice(response.capacity, true);
