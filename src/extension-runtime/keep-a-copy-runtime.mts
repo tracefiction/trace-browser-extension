@@ -50,7 +50,7 @@ export interface Extension {
     clear?(name: string): unknown;
     onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
   };
-  downloads: {
+  downloads?: {
     download(options: { url: string; filename: string; conflictAction: "overwrite" | "uniquify"; saveAs: false }): Promise<number>;
     search(query: { id: number } | { url: string }): Promise<DownloadItem[]>;
     removeFile(id: number): Promise<void>;
@@ -113,7 +113,8 @@ export function isOurFile(item: DownloadItem | undefined, extensionId: string, f
   return path === expected || path.endsWith(`/${expected}`);
 }
 
-type DownloadsApi = Pick<Extension["downloads"], "search" | "cancel" | "erase" | "removeFile" | "onChanged">;
+type Downloads = NonNullable<Extension["downloads"]>;
+type DownloadsApi = Pick<Downloads, "search" | "cancel" | "erase" | "removeFile" | "onChanged">;
 
 export async function ownDownload(downloads: Pick<DownloadsApi, "search">, extensionId: string, id: number, handle: string): Promise<DownloadItem | undefined> {
   const ours = (item: DownloadItem | undefined): item is DownloadItem =>
@@ -182,13 +183,46 @@ export interface KeepACopyInstall {
   wake(): void;
 }
 
+function liveDownloads(extension: Extension): Downloads {
+  const api = (): Downloads => {
+    const downloads = extension.downloads;
+    if (!downloads) throw new Error("downloads_unavailable");
+    return downloads;
+  };
+  return {
+    download: (options) => api().download(options),
+    search: (query) => api().search(query),
+    removeFile: (id) => api().removeFile(id),
+    cancel: (id) => api().cancel(id),
+    erase: (query) => api().erase(query),
+    setUiOptions: (options) => extension.downloads?.setUiOptions?.(options) ?? Promise.resolve(),
+    onChanged: {
+      addListener: (listener) => api().onChanged.addListener(listener),
+      removeListener: (listener) => extension.downloads?.onChanged.removeListener(listener),
+    },
+  };
+}
+
+function liveOffscreen(extension: Extension): OffscreenApi {
+  const api = (): OffscreenApi => {
+    if (!extension.offscreen) throw new Error("offscreen_unavailable");
+    return extension.offscreen;
+  };
+  return {
+    createDocument: (options) => api().createDocument(options),
+    closeDocument: () => api().closeDocument(),
+    hasDocument: async () => (await extension.offscreen?.hasDocument?.()) ?? false,
+  };
+}
+
 export function installKeepACopy(extension: Extension, options: KeepACopyOptions = {}): KeepACopyInstall {
-  const { downloads, runtime } = extension;
+  const { runtime } = extension;
+  const downloads = liveDownloads(extension);
   const answers: readonly string[] = options.answers ?? MESSAGES;
   const idleAlarm = options.idleAlarm ?? true;
   const blobsHere = typeof URL.createObjectURL === "function";
 
-  const offscreen = !blobsHere && extension.offscreen ? offscreenKeeper(extension.offscreen, options.offscreenDocument) : null;
+  const offscreen = blobsHere ? null : offscreenKeeper(liveOffscreen(extension), options.offscreenDocument);
   runtime.onConnect.addListener((port) => {
     if (port.name === KEEP_ALIVE_PORT) port.onMessage.addListener(() => undefined);
   });
@@ -209,7 +243,10 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
 
   const { settle, cancel, remove } = downloadPorts(downloads, runtime.id);
 
-  const setUi = (enabled: boolean) => void downloads.setUiOptions?.({ enabled }).catch(() => undefined);
+  const canHide = () => typeof extension.downloads?.setUiOptions === "function";
+  const setUi = (enabled: boolean) => {
+    if (canHide()) void downloads.setUiOptions?.({ enabled }).catch(() => undefined);
+  };
   setUi(true);
 
   const indexedDB = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
@@ -304,11 +341,15 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
         await engine.resumeBackup();
       } else if (type === KEEP_A_COPY_MESSAGE.retrySkipped) {
         await engine.retrySkipped();
+      } else if (type === KEEP_A_COPY_MESSAGE.pause) {
+        await engine.pause();
+      } else if (type === KEEP_A_COPY_MESSAGE.resume) {
+        await engine.resume();
       } else if (type !== KEEP_A_COPY_MESSAGE.view) {
         return null;
       }
       void run();
-      return { ...(await engine.view()), canHideDownloads: typeof downloads.setUiOptions === "function" };
+      return { ...(await engine.view()), canHideDownloads: canHide() };
     };
     handle().then(respond, () => respond(null));
     return true;

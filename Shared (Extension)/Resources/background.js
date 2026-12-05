@@ -13906,7 +13906,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     backup: "KEEP_A_COPY_BACKUP",
     stopBackup: "KEEP_A_COPY_STOP_BACKUP",
     resumeBackup: "KEEP_A_COPY_RESUME_BACKUP",
-    retrySkipped: "KEEP_A_COPY_RETRY_SKIPPED"
+    retrySkipped: "KEEP_A_COPY_RETRY_SKIPPED",
+    pause: "KEEP_A_COPY_PAUSE",
+    resume: "KEEP_A_COPY_RESUME"
   };
   var AO3_ORIGIN = "https://archiveofourown.org";
   var COPY_FOLDER = true ? "Trace" : "Keep a Copy";
@@ -14370,8 +14372,16 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         stopped,
         backup: this.#backupView(state, stopped !== null, now),
         lastCopyAt: works.reduce((last, work) => work.copy && work.copy.savedAt > (last ?? 0) ? work.copy.savedAt : last, null),
-        htmlInstead: pacer.htmlFor === state.settings.format
+        htmlInstead: pacer.htmlFor === state.settings.format,
+        held: state.held === true,
+        first: this.#firstView(state, stopped !== null)
       };
+    }
+    #firstView(state, siteStopped) {
+      if (backupOf(state)) return null;
+      const left = batchLeft(state);
+      if (left === 0) return null;
+      return { left, estimateMs: siteStopped || state.held ? null : left * WORK_PACE_MS };
     }
     #backupView(state, siteStopped, now) {
       const run = backupOf(state);
@@ -14416,6 +14426,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     #switchedOff(state) {
       state.user = null;
+      delete state.held;
       if (state.run?.status === "running") this.#endRun(state, state.run, false);
       if (state.run) state.run = { ...state.run, user: "" };
       delete state.checkedAt;
@@ -14529,6 +14540,18 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return this.#serial((state) => {
         const run = backupOf(state);
         if (run) delete run.held;
+        this.#setQuiet(this.#quietFor(state));
+      });
+    }
+    pause() {
+      return this.#serial((state) => {
+        if (state.settings.enabled) state.held = true;
+        this.#setQuiet(this.#quietFor(state));
+      });
+    }
+    resume() {
+      return this.#serial((state) => {
+        delete state.held;
         this.#setQuiet(this.#quietFor(state));
       });
     }
@@ -14686,7 +14709,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #batchRunning(state) {
       const now = this.ports.clock.now();
       if (!state.settings.enabled || state.pacer.stopped && state.pacer.stopped.until > now) return false;
-      if (backupOf(state)?.held) return false;
+      if (backupOf(state)?.held || state.held) return false;
       return state.run?.purpose === "backup" && state.run.status === "running" || state.queue.some((queued) => queued.batch);
     }
     #quietFor(state) {
@@ -14702,6 +14725,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const pacer = state.pacer;
       if (this.#scope === null || !state.settings.enabled) return null;
       if (state.pending) return this.#settle(state, state.pending);
+      if (state.held) return null;
       if (pacer.stopped) {
         if (now < pacer.stopped.until) return pacer.stopped.code === "format_off" && state.queue.length === 0 && state.run?.status !== "running" ? null : pacer.stopped.until - now;
         pacer.stopped = null;
@@ -15486,12 +15510,43 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const existing = await alarms.get?.(name).catch(() => void 0);
     if (!existing) alarms.create(name, { periodInMinutes });
   }
+  function liveDownloads(extension) {
+    const api = () => {
+      const downloads = extension.downloads;
+      if (!downloads) throw new Error("downloads_unavailable");
+      return downloads;
+    };
+    return {
+      download: (options) => api().download(options),
+      search: (query) => api().search(query),
+      removeFile: (id) => api().removeFile(id),
+      cancel: (id) => api().cancel(id),
+      erase: (query) => api().erase(query),
+      setUiOptions: (options) => extension.downloads?.setUiOptions?.(options) ?? Promise.resolve(),
+      onChanged: {
+        addListener: (listener) => api().onChanged.addListener(listener),
+        removeListener: (listener) => extension.downloads?.onChanged.removeListener(listener)
+      }
+    };
+  }
+  function liveOffscreen(extension) {
+    const api = () => {
+      if (!extension.offscreen) throw new Error("offscreen_unavailable");
+      return extension.offscreen;
+    };
+    return {
+      createDocument: (options) => api().createDocument(options),
+      closeDocument: () => api().closeDocument(),
+      hasDocument: async () => await extension.offscreen?.hasDocument?.() ?? false
+    };
+  }
   function installKeepACopy(extension, options = {}) {
-    const { downloads, runtime } = extension;
+    const { runtime } = extension;
+    const downloads = liveDownloads(extension);
     const answers = options.answers ?? MESSAGES;
     const idleAlarm = options.idleAlarm ?? true;
     const blobsHere = typeof URL.createObjectURL === "function";
-    const offscreen = !blobsHere && extension.offscreen ? offscreenKeeper(extension.offscreen, options.offscreenDocument) : null;
+    const offscreen = blobsHere ? null : offscreenKeeper(liveOffscreen(extension), options.offscreenDocument);
     runtime.onConnect.addListener((port) => {
       if (port.name === KEEP_ALIVE_PORT) port.onMessage.addListener(() => void 0);
     });
@@ -15509,7 +15564,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
     };
     const { settle, cancel, remove } = downloadPorts(downloads, runtime.id);
-    const setUi = (enabled) => void downloads.setUiOptions?.({ enabled }).catch(() => void 0);
+    const canHide = () => typeof extension.downloads?.setUiOptions === "function";
+    const setUi = (enabled) => {
+      if (canHide()) void downloads.setUiOptions?.({ enabled }).catch(() => void 0);
+    };
     setUi(true);
     const indexedDB = globalThis.indexedDB;
     const store = options.store ?? (indexedDB ? new IndexedDbKeepStore(indexedDB) : {
@@ -15597,11 +15655,15 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           await engine.resumeBackup();
         } else if (type === KEEP_A_COPY_MESSAGE.retrySkipped) {
           await engine.retrySkipped();
+        } else if (type === KEEP_A_COPY_MESSAGE.pause) {
+          await engine.pause();
+        } else if (type === KEEP_A_COPY_MESSAGE.resume) {
+          await engine.resume();
         } else if (type !== KEEP_A_COPY_MESSAGE.view) {
           return null;
         }
         void run();
-        return { ...await engine.view(), canHideDownloads: typeof downloads.setUiOptions === "function" };
+        return { ...await engine.view(), canHideDownloads: canHide() };
       };
       handle().then(respond, () => respond(null));
       return true;
