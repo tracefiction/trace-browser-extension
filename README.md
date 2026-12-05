@@ -64,9 +64,7 @@ Keep a Copy saves AO3's own EPUB of each AO3 story in your Library to Downloads 
 
 On Chrome, Edge and Firefox, turning it on asks your browser for permission to save downloads (Chrome and Edge call it "Manage your downloads"). Trace doesn't have that permission until you say yes, and gives it back when you turn Keep a Copy off. On Chrome and Edge the same question covers hiding the download bubble while a file saves, and a hidden page that lets the background script hand the file to the browser. It isn't offered on Firefox for Android yet. In Safari it works through the Trace app instead, as described in [keep-a-copy-native-protocol.md](docs/keep-a-copy-native-protocol.md).
 
-It fetches the same way the free Keep a Copy extension does, from the background script rather than your tab: the story's page and AO3's file signed out, one request at a time, at about the pace of the History import. A story AO3 only shows to signed-in readers is read from its Chapter Index with your AO3 sign-in. [docs/keep-a-copy.md](docs/keep-a-copy.md) has the details. Before you turn it on, the popup says how many stories it will copy and roughly how long the first copy takes, and while that runs you can pause it.
-
-You only need one of Keep a Copy in Trace and the free Keep a Copy extension, not both.
+It fetches from the background script rather than your tab: the story's page and AO3's file signed out, one request at a time, at about the pace of the History import. A story AO3 only shows to signed-in readers is read from its Chapter Index with your AO3 sign-in. Before you turn it on, the popup says how many stories it will copy and roughly how long the first copy takes, and while that runs you can pause it.
 
 It takes turns with the History import, so the two never ask AO3 at the same time. When AO3 asks one of them to wait, the other waits too.
 
