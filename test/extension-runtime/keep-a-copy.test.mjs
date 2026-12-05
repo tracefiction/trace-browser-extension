@@ -3681,3 +3681,76 @@ test("the session goes only to Chapter Index and lists", () => {
     "not a url",
   ]) assert.equal(mayUseSession(url), false, url);
 });
+
+const LIBRARY_ON = { enabled: true, triggers: { bookmark: false, later: false, subscribe: false, kudos: false, open: false }, weeklyCheck: false, format: "epub" };
+const threeWorks = { keep: ["99800001", "99800002", "99800003"].map((workId) => ({ workId, chapters: null })), drop: [], whole: true };
+
+test("a Library's first copy says how long is left, and can be paused", async () => {
+  const box = harness();
+  box.engine = new KeepACopy(box.ports, LIBRARY_ON, "account");
+  await box.engine.syncLibrary(threeWorks);
+  let view = await box.engine.view();
+  assert.equal(view.held, false);
+  assert.deepEqual(view.first, { left: 3, estimateMs: 3 * WORK_PACE_MS });
+
+  await box.engine.pause();
+  view = await box.engine.view();
+  assert.equal(view.held, true);
+  assert.deepEqual(view.first, { left: 3, estimateMs: null });
+  assert.equal(await box.engine.tick(), null, "nothing is due while paused");
+  assert.deepEqual(box.requests, []);
+
+  await box.engine.resume();
+  assert.equal((await box.engine.view()).held, false);
+  await box.engine.tick();
+  assert.deepEqual(box.requests, [workURL("99800001")]);
+});
+
+test("pausing when off does nothing, and off forgets a pause", async () => {
+  const box = harness();
+  box.engine = new KeepACopy(box.ports, { ...LIBRARY_ON, enabled: false }, "account");
+  await box.engine.pause();
+  assert.equal((await box.engine.view()).held, false);
+
+  await box.engine.updateSettings({ enabled: true });
+  await box.engine.syncLibrary(threeWorks);
+  await box.engine.pause();
+  await box.engine.updateSettings({ enabled: false });
+  await box.engine.updateSettings({ enabled: true });
+  assert.equal((await box.engine.view()).held, false);
+});
+
+test("a Library with nothing left to copy shows no first copy", async () => {
+  const box = harness();
+  box.engine = new KeepACopy(box.ports, LIBRARY_ON, "account");
+  await box.engine.syncLibrary({ keep: [], drop: [], whole: true });
+  assert.equal((await box.engine.view()).first, null);
+});
+
+test("AO3 waits while the History import has its turn", async () => {
+  const box = harness();
+  const turns = [];
+  let theirsUntil = NOW + 4_000;
+  box.ports.turn = async () => { turns.push(box.now); return theirsUntil > box.now ? theirsUntil : null; };
+  box.ports.answered = (wait) => turns.push(["answered", wait]);
+  box.engine = new KeepACopy(box.ports, LIBRARY_ON, "account");
+  await box.engine.syncLibrary(threeWorks);
+  assert.equal(await box.engine.tick(), 4_000);
+  assert.deepEqual(box.requests, [], "no request in History's turn");
+  box.now += 4_000;
+  theirsUntil = 0;
+  await box.engine.tick();
+  assert.deepEqual(box.requests, [workURL("99800001")]);
+  assert.deepEqual(turns.at(-1)[0], "answered", "the turn is handed back once AO3 has answered");
+});
+
+test("the background installs before downloads are allowed", () => {
+  const listener = () => ({ addListener() {} });
+  const extension = {
+    runtime: { id: "trace", sendMessage: async () => null, onConnect: listener(), onMessage: listener() },
+    storage: { local: { get: async () => ({}), set: async () => undefined } },
+    alarms: { create() {}, onAlarm: listener() },
+  };
+  const { engine } = installKeepACopy(extension);
+  assert.ok(engine, "installs with no downloads API");
+});

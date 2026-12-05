@@ -86,7 +86,6 @@ const AO3_HISTORY_IMPORT = /^(?:1|true)$/i.test(String(env.TRACE_AO3_HISTORY_IMP
 const AO3_HISTORY_IMPORT_PANEL = "ao3-history-import-panel.js";
 const KEEP_A_COPY = /^(?:1|true)$/i.test(String(env.TRACE_KEEP_A_COPY ?? ""));
 const KEEP_A_COPY_DOWNLOADS = KEEP_A_COPY && !IOS_EARNED_PERMISSION_ONBOARDING;
-const KEEP_A_COPY_PAGE_SCRIPT = "keep-a-copy-page.js";
 const KEEP_A_COPY_OFFSCREEN = "keep-a-copy-offscreen";
 const IOS_FIRST_TAP_SHEET = IOS_EARNED_PERMISSION_ONBOARDING;
 const AO3_AUTH_EXCLUDE_MATCHES = [
@@ -142,6 +141,16 @@ const SITE_AUTH_EXCLUDE_MATCHES = [
   ...AO3_AUTH_EXCLUDE_MATCHES,
   ...FFN_AUTH_EXCLUDE_MATCHES,
 ];
+const keepACopyDownloads = {
+  pageScript: {
+    id: "trace-keep-a-copy-page",
+    matches: ["https://archiveofourown.org/*"],
+    excludeMatches: AO3_AUTH_EXCLUDE_MATCHES,
+    js: ["keep-a-copy-page.js"],
+    runAt: "document_idle",
+    persistAcrossSessions: false,
+  },
+};
 const RELEASE_TRACE_API_BASE = "https://api.tracefiction.com";
 const RELEASE_TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
 const FIREFOX_RELEASE_EXTENSION_ID = "trace@tracefiction.com";
@@ -332,6 +341,7 @@ const sessionRuntimeOutput = path.join(ROOT, ".trace-build", "extension-session-
       __TRACE_NATIVE_IMPORT_HANDOFF__: JSON.stringify(NATIVE_IMPORT_HANDOFF),
       __TRACE_AO3_HISTORY_IMPORT__: JSON.stringify(AO3_HISTORY_IMPORT),
       __TRACE_KEEP_A_COPY__: JSON.stringify(KEEP_A_COPY),
+      __TRACE_KEEP_A_COPY_DOWNLOADS__: JSON.stringify(KEEP_A_COPY_DOWNLOADS ? keepACopyDownloads : null),
       __KEEP_A_COPY_FOLDER__: JSON.stringify("Trace"),
       __TRACE_IOS_FIRST_TAP_SAVE__: JSON.stringify(false),
       __TRACE_IOS_FIRST_TAP_SHEET__: JSON.stringify(IOS_FIRST_TAP_SHEET),
@@ -575,7 +585,8 @@ const ao3HistoryImportLoader = AO3_HISTORY_IMPORT ? `(function () {
   } catch (_) {}
 })();
 ` : "";
-const keepACopyConfig = KEEP_A_COPY ? "globalThis.TRACE_KEEP_A_COPY = true;\n" : "";
+const keepACopyConfig = (KEEP_A_COPY ? "globalThis.TRACE_KEEP_A_COPY = true;\n" : "") +
+  (KEEP_A_COPY_DOWNLOADS ? "globalThis.TRACE_KEEP_A_COPY_DOWNLOADS = true;\n" : "");
 fs.writeFileSync(popupConfigPath, popupConfig + keepACopyConfig + ao3HistoryImportLoader, "utf8");
 console.log("Wrote", popupConfigPath);
 fs.writeFileSync(contentConfigPath, contentConfig, "utf8");
@@ -601,27 +612,18 @@ const packagedManifest = browserStoreManifest(
   browserHostPermissions,
 );
 
-const keepACopyPageScript = {
-  matches: ["https://archiveofourown.org/*"],
-  js: [KEEP_A_COPY_PAGE_SCRIPT],
-  run_at: "document_idle",
-  exclude_matches: AO3_AUTH_EXCLUDE_MATCHES,
-};
-function withKeepACopyPageScript(contentScripts) {
-  const veil = contentScripts.findIndex((entry) => entry.js?.includes("trace-open-veil.js"));
-  const at = veil === -1 ? contentScripts.length : veil;
-  return [...contentScripts.slice(0, at), keepACopyPageScript, ...contentScripts.slice(at)];
-}
+// Keep a Copy asks for downloads only when the reader turns it on, so an
+// update adds no permission prompt and switches nobody's extension off. Its
+// page script is registered while it runs, not listed here.
 function withKeepACopy(browserManifest, browser) {
   if (!KEEP_A_COPY_DOWNLOADS) return browserManifest;
   return {
     ...browserManifest,
-    permissions: unique([
-      ...(browserManifest.permissions || []),
+    optional_permissions: unique([
+      ...(browserManifest.optional_permissions || []),
       "downloads",
       ...(browser === "chrome" ? ["downloads.ui", "offscreen"] : []),
     ]),
-    content_scripts: withKeepACopyPageScript(browserManifest.content_scripts || []),
   };
 }
 async function writeKeepACopyFiles(outDir, browser) {
@@ -629,7 +631,7 @@ async function writeKeepACopyFiles(outDir, browser) {
   const runtimeDir = path.join(ROOT, "src", "extension-runtime");
   await esbuild({
     entryPoints: {
-      [KEEP_A_COPY_PAGE_SCRIPT.replace(/\.js$/, "")]: path.join(runtimeDir, "keep-a-copy-page.mts"),
+      [keepACopyDownloads.pageScript.js[0].replace(/\.js$/, "")]: path.join(runtimeDir, "keep-a-copy-page.mts"),
       ...(browser === "chrome" ? { [KEEP_A_COPY_OFFSCREEN]: path.join(runtimeDir, "keep-a-copy-offscreen.mts") } : {}),
     },
     outdir: outDir,

@@ -119,6 +119,9 @@ export class AccountProjectionApi implements AccountProjectionApiPort {
       ...(Number.isSafeInteger(libraryLimit) && (libraryLimit as number) > 0
         ? { libraryLimit }
         : {}),
+      ...(isRecord(body.features) && body.features.keep_a_copy === true
+        ? { keepACopy: true }
+        : {}),
     });
     return summary === null
       ? { kind: "invalid_response" }

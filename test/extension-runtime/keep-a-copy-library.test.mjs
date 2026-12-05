@@ -3,12 +3,15 @@ import test from "node:test";
 
 import { AO3_ORIGIN, COPY_FOLDER, KeepACopy, lockedFileURL, lockedVersion, ownName } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
 import {
+  KEEP_A_COPY_PAGE_SCRIPT_ID,
   KEEP_A_COPY_PREF_KEY,
+  KEEP_A_COPY_WISH_KEY,
   LIBRARY_DEFAULTS,
   LIBRARY_WHOLE_BELOW,
   LIBRARY_SYNC_ALARM,
   TraceLibraryCopies,
   installTraceKeepACopy,
+  keepACopyPermissions,
   libraryList,
   publishedChapters,
   readerStatus,
@@ -16,6 +19,8 @@ import {
 import { ACCOUNT_PROJECTION_REVISION_KEY } from "../../.trace-build/extension-runtime/runtime-messages.mjs";
 import { IndexedDbKeepStore, PACER_KEY } from "../../.trace-build/extension-runtime/keep-a-copy-store.mjs";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { WORK_PACE_MS } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
+import { BackgroundTurns, HANDOVER_MS } from "../../.trace-build/extension-runtime/keep-a-copy-turns.mjs";
 
 const NOW = Date.parse("2026-10-29T10:00:00Z");
 
@@ -422,7 +427,7 @@ test("an update overwrites the account's own file wherever it is", () => {
 
 function copiesHarness({ pref = false, overlay = null } = {}) {
   const calls = { settings: [], syncs: [], alarms: [], wakes: 0, reads: [], scopes: [] };
-  let library = overlay && { accountId: "account-1", overlay, libraryCount: 2 };
+  let library = overlay && { accountId: "account-1", overlay, libraryCount: 2, keepACopy: true };
   const copies = new TraceLibraryCopies({
     engine: {
       updateSettings: async (patch) => { calls.settings.push(patch); },
@@ -436,7 +441,7 @@ function copiesHarness({ pref = false, overlay = null } = {}) {
     readPref: async () => pref,
     alarm: (on) => calls.alarms.push(on),
   });
-  return { copies, calls, setLibrary: (value) => { library = value && { accountId: "account-1", overlay: value, libraryCount: 2 }; } };
+  return { copies, calls, setLibrary: (value) => { library = value && { accountId: "account-1", overlay: value, libraryCount: 2, keepACopy: true }; } };
 }
 
 const OVERLAY = { syncVersion: "2026-10-29T10:00:00.000Z", workPreferences: {}, entries: { "ao3:99800071": entry("READING"), "ao3:99800072": entry("DROPPED") } };
@@ -491,7 +496,7 @@ function traceBackground(stored, { pref = true } = {}) {
       const account = ctl.account;
       ctl.reach?.();
       await ctl.gate;
-      return account === null ? null : { accountId: account, overlay: { entries: {} }, libraryCount: 0 };
+      return account === null ? null : { accountId: account, overlay: { entries: {} }, libraryCount: 0, keepACopy: true };
     },
   });
   return { engine, copies, ctl };
@@ -613,7 +618,7 @@ test("off reverts to on if works in use can't be written", async () => {
     engine, wake() {}, alarm: (on) => alarms.push(on),
     scopes: async () => [...stored.keys()],
     readPref: async () => true,
-    library: async () => ({ accountId: account, overlay: { entries: {} }, libraryCount: 0 }),
+    library: async () => ({ accountId: account, overlay: { entries: {} }, libraryCount: 0, keepACopy: true }),
   });
   await copies.start();
   await engine.noteUser("Sample_Reader");
@@ -743,6 +748,7 @@ test("Trace background handles only its messages, idle when off", async (t) => {
   globalThis.indexedDB = new IDBFactory();
   globalThis.IDBKeyRange = IDBKeyRange;
   t.after(async () => {
+    extension.store[KEEP_A_COPY_PREF_KEY] = false;
     for (const changed of extension.listeners.changed) changed({ [KEEP_A_COPY_PREF_KEY]: { newValue: false } }, "local");
     await until(() => !extension.alarmSet.has(LIBRARY_SYNC_ALARM), "the alarm to stop");
     await settle();
@@ -751,7 +757,7 @@ test("Trace background handles only its messages, idle when off", async (t) => {
     delete globalThis.IDBKeyRange;
   });
   installTraceKeepACopy(extension, {
-    librarySnapshot: async (refresh) => { reads.push(refresh); return { accountId: "account-1", overlay: OVERLAY, libraryCount: 2 }; },
+    librarySnapshot: async (refresh) => { reads.push(refresh); return { accountId: "account-1", overlay: OVERLAY, libraryCount: 2, keepACopy: true }; },
     whenAccountLeaves: () => undefined,
   });
   await settle();
@@ -776,7 +782,265 @@ test("Trace background handles only its messages, idle when off", async (t) => {
   await until(() => reads.length === 2, "the Library read again");
   assert.deepEqual(reads, [true, true]);
   assert.deepEqual(Object.keys(extension.store).filter((key) => key !== KEEP_A_COPY_PREF_KEY), [], "Keep a Copy wrote to storage.local");
+  extension.store[KEEP_A_COPY_PREF_KEY] = false;
   for (const changed of extension.listeners.changed) changed({ [KEEP_A_COPY_PREF_KEY]: { newValue: false } }, "local");
   await until(() => !extension.alarmSet.has(LIBRARY_SYNC_ALARM), "the alarm to stop");
   assert.equal(extension.alarmSet.has(LIBRARY_SYNC_ALARM), false);
+});
+
+// A store build: downloads, downloads.ui and offscreen are optional, and the
+// downloads API is there only while the reader has allowed it.
+function storeExtension({ optional = ["downloads", "downloads.ui", "offscreen"], granted = [], os = "mac" } = {}) {
+  const extension = fakeExtension();
+  const downloadsApi = extension.downloads;
+  const held = new Set(granted);
+  const calls = { contains: [], removed: [], ui: [], registered: [], unregistered: [], order: [] };
+  const scripts = new Map();
+  downloadsApi.setUiOptions = async (options) => { calls.ui.push(options.enabled); calls.order.push(`ui:${options.enabled}`); };
+  delete extension.downloads;
+  Object.defineProperty(extension, "downloads", { get: () => (held.has("downloads") ? downloadsApi : undefined), configurable: true });
+  extension.listeners.added = [];
+  extension.listeners.removed = [];
+  extension.runtime.getManifest = () => ({ optional_permissions: optional });
+  extension.runtime.getPlatformInfo = async () => ({ os });
+  extension.storage.local.remove = async (key) => { delete extension.store[key]; };
+  extension.permissions = {
+    contains: async ({ permissions }) => { calls.contains.push(permissions); return permissions.every((permission) => held.has(permission)); },
+    remove: async ({ permissions }) => {
+      calls.removed.push(permissions);
+      calls.order.push("remove");
+      for (const permission of permissions) held.delete(permission);
+      return true;
+    },
+    onAdded: { addListener: (listener) => extension.listeners.added.push(listener) },
+    onRemoved: { addListener: (listener) => extension.listeners.removed.push(listener) },
+  };
+  extension.scripting = {
+    getRegisteredContentScripts: async ({ ids } = {}) => [...scripts.values()].filter((script) => !ids || ids.includes(script.id)),
+    registerContentScripts: async (list) => { for (const script of list) { scripts.set(script.id, script); calls.registered.push(script.id); } },
+    unregisterContentScripts: async ({ ids }) => { for (const id of ids) { scripts.delete(id); calls.unregistered.push(id); } },
+  };
+  const changed = (key, newValue) => {
+    if (newValue === undefined) delete extension.store[key];
+    else extension.store[key] = newValue;
+    for (const listener of extension.listeners.changed) listener({ [key]: { newValue } }, "local");
+  };
+  return {
+    extension, calls, scripts, held, changed,
+    grant(...permissions) {
+      for (const permission of permissions) held.add(permission);
+      for (const listener of extension.listeners.added) listener({ permissions });
+    },
+    revoke(...permissions) {
+      for (const permission of permissions) held.delete(permission);
+      for (const listener of extension.listeners.removed) listener({ permissions });
+    },
+  };
+}
+
+const PAGE_SCRIPT = {
+  id: KEEP_A_COPY_PAGE_SCRIPT_ID,
+  matches: ["https://archiveofourown.org/*"],
+  excludeMatches: [],
+  js: ["keep-a-copy-page.js"],
+  runAt: "document_idle",
+  persistAcrossSessions: false,
+};
+
+function storeBackground(t, store, { serverOn = true, turn = null } = {}) {
+  const realFetch = globalThis.fetch;
+  const fetched = [];
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return new Response("<h2>Error 404</h2>", { status: 404, headers: { "content-type": "text/html" } });
+  };
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.IDBKeyRange = IDBKeyRange;
+  const server = { on: serverOn };
+  const reads = [];
+  t.after(async () => {
+    if (store.extension.store[KEEP_A_COPY_PREF_KEY] === true) store.changed(KEEP_A_COPY_PREF_KEY, false);
+    await until(() => !store.extension.alarmSet.has(LIBRARY_SYNC_ALARM), "the alarm to stop");
+    await settle();
+    globalThis.fetch = realFetch;
+    delete globalThis.indexedDB;
+    delete globalThis.IDBKeyRange;
+  });
+  const copies = installTraceKeepACopy(store.extension, {
+    librarySnapshot: async (refresh) => {
+      reads.push(refresh);
+      return { accountId: "account-1", overlay: OVERLAY, libraryCount: 2, keepACopy: server.on };
+    },
+    whenAccountLeaves: () => undefined,
+  }, { pageScript: PAGE_SCRIPT, turn });
+  return { copies, fetched, server, reads };
+}
+
+test("asks for nothing the store build doesn't list as optional", () => {
+  assert.deepEqual(keepACopyPermissions({ optional_permissions: ["downloads", "downloads.ui", "offscreen", "tabs"] }), ["downloads", "downloads.ui", "offscreen"]);
+  assert.deepEqual(keepACopyPermissions({ optional_permissions: ["downloads"] }), ["downloads"]);
+  assert.deepEqual(keepACopyPermissions({}), []);
+  assert.deepEqual(keepACopyPermissions(undefined), []);
+});
+
+test("a switch left on without the permission is turned off, and nothing runs", async (t) => {
+  const store = storeExtension();
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched, reads } = storeBackground(t, store);
+  await until(() => store.extension.store[KEEP_A_COPY_PREF_KEY] === false, "the switch to be turned off");
+  await settle();
+  assert.deepEqual(fetched, []);
+  assert.deepEqual(reads, []);
+  assert.equal(store.scripts.size, 0, "the AO3 page script is not registered");
+  assert.equal(store.extension.alarmSet.size, 0);
+  assert.deepEqual(store.calls.ui, [], "the downloads API is not touched without the permission");
+});
+
+test("the permission arriving while the popup is closed turns Keep a Copy on", async (t) => {
+  const store = storeExtension();
+  const { fetched } = storeBackground(t, store);
+  await settle();
+  store.extension.store[KEEP_A_COPY_WISH_KEY] = Date.now();
+  store.grant("downloads", "downloads.ui", "offscreen");
+  await until(() => store.extension.store[KEEP_A_COPY_PREF_KEY] === true, "the switch to come on");
+  assert.equal(store.extension.store[KEEP_A_COPY_WISH_KEY], null, "the wish is cleared in the same write");
+  for (const listener of store.extension.listeners.changed) listener({ [KEEP_A_COPY_PREF_KEY]: { newValue: true } }, "local");
+  await until(() => fetched.length > 0, "the first work's page");
+  assert.deepEqual([...store.scripts.keys()], [KEEP_A_COPY_PAGE_SCRIPT_ID]);
+});
+
+test("a permission given for something else, or long after asking, turns nothing on", async (t) => {
+  const store = storeExtension();
+  storeBackground(t, store);
+  await settle();
+  store.extension.store[KEEP_A_COPY_WISH_KEY] = Date.now() - 10 * 60_000;
+  store.grant("downloads", "downloads.ui", "offscreen");
+  await settle();
+  assert.notEqual(store.extension.store[KEEP_A_COPY_PREF_KEY], true, "a stale wish");
+  store.extension.store[KEEP_A_COPY_WISH_KEY] = Date.now();
+  store.held.clear();
+  store.grant("downloads");
+  await settle();
+  assert.notEqual(store.extension.store[KEEP_A_COPY_PREF_KEY], true, "downloads.ui and offscreen still missing");
+});
+
+test("taking the permission away mid-copy switches Keep a Copy off", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched } = storeBackground(t, store);
+  await until(() => fetched.length > 0, "the first work's page");
+  assert.equal(store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), true);
+  store.revoke("downloads");
+  await until(() => store.extension.store[KEEP_A_COPY_PREF_KEY] === false, "the switch to go off");
+  for (const listener of store.extension.listeners.changed) listener({ [KEEP_A_COPY_PREF_KEY]: { newValue: false } }, "local");
+  await until(() => !store.extension.alarmSet.has(LIBRARY_SYNC_ALARM), "the alarm to stop");
+  await until(() => !store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), "the page script to go");
+  const count = fetched.length;
+  await settle();
+  assert.equal(fetched.length, count, "nothing more is asked of AO3");
+});
+
+test("turning Keep a Copy off gives the permission back, bubble first", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched } = storeBackground(t, store);
+  await until(() => fetched.length > 0, "the first work's page");
+  store.changed(KEEP_A_COPY_PREF_KEY, false);
+  await until(() => store.calls.removed.length > 0, "the permission to be given back");
+  assert.deepEqual(store.calls.removed, [["downloads", "downloads.ui", "offscreen"]]);
+  const order = store.calls.order.slice(store.calls.order.lastIndexOf("ui:true"));
+  assert.deepEqual(order, ["ui:true", "remove"], "the download bubble is back before the permission goes");
+  assert.equal(store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), false);
+});
+
+test("off while the browser is still asking keeps the permission", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_WISH_KEY] = Date.now();
+  storeBackground(t, store);
+  await settle();
+  store.changed(KEEP_A_COPY_PREF_KEY, false);
+  await settle();
+  assert.deepEqual(store.calls.removed, []);
+});
+
+test("a permission left over from an earlier run is given back at start", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  storeBackground(t, store);
+  await until(() => store.calls.removed.length > 0, "the permission to be given back");
+  assert.deepEqual(store.calls.removed, [["downloads", "downloads.ui", "offscreen"]]);
+});
+
+test("server switch off holds the queue, on carries on", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched, server, copies } = storeBackground(t, store, { serverOn: false });
+  await settle();
+  await copies.sync(true);
+  await settle();
+  assert.deepEqual(fetched, []);
+  assert.equal(store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), false);
+  assert.equal(store.extension.store[KEEP_A_COPY_PREF_KEY], true, "the reader's switch is left as it is");
+  assert.deepEqual(store.calls.removed, [], "and so is the permission");
+  server.on = true;
+  await copies.sync(true);
+  await until(() => fetched.length > 0, "the first work's page");
+  assert.equal(store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), true);
+  server.on = false;
+  await copies.sync(true);
+  await until(() => !store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), "the page script to go");
+});
+
+test("signing out of Trace takes the AO3 page script away", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched, copies } = storeBackground(t, store);
+  await until(() => fetched.length > 0, "the first work's page");
+  assert.equal(store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), true);
+  await copies.accountLeft();
+  await until(() => !store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), "the page script to go");
+});
+
+test("Keep a Copy asks AO3 nothing while the History import has the turn", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  // The turns' clock runs just behind, so each "come back later" is short.
+  const turns = new BackgroundTurns({ now: () => Date.now() - HANDOVER_MS + 100 });
+  assert.equal(turns.take("history"), null, "History has the turn");
+  const { fetched } = storeBackground(t, store, { turn: turns.of("copies") });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.deepEqual(fetched, [], "no request while History's is out");
+  turns.release("history", null);
+  await until(() => fetched.length > 0, "the first work's page once History hands the turn back");
+  assert.notEqual(turns.take("history"), null, "then History waits on Keep a Copy");
+});
+
+test("Firefox for Android turns Keep a Copy off", async (t) => {
+  const store = storeExtension({ optional: ["downloads"], granted: ["downloads"], os: "android" });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched } = storeBackground(t, store);
+  await until(() => store.extension.store[KEEP_A_COPY_PREF_KEY] === false, "the switch to be turned off");
+  await settle();
+  assert.deepEqual(fetched, []);
+});
+
+test("Firefox needs only downloads", async (t) => {
+  const store = storeExtension({ optional: ["downloads"], granted: ["downloads"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  const { fetched } = storeBackground(t, store);
+  await until(() => fetched.length > 0, "the first work's page");
+  store.changed(KEEP_A_COPY_PREF_KEY, false);
+  await until(() => store.calls.removed.length > 0, "the permission to be given back");
+  assert.deepEqual(store.calls.removed, [["downloads"]]);
+});
+
+test("the popup is told how many stories and how long the first copy takes", async (t) => {
+  const store = storeExtension();
+  storeBackground(t, store);
+  await settle();
+  const listener = store.extension.listeners.message.at(-1);
+  assert.equal(listener({ type: "KEEP_A_COPY_PREVIEW" }, { id: "someone-else" }, () => assert.fail("answered")), undefined);
+  let preview = null;
+  assert.equal(listener({ type: "KEEP_A_COPY_PREVIEW" }, { id: "trace-test" }, (value) => { preview = value; }), true);
+  await until(() => preview !== null, "the preview");
+  assert.deepEqual(preview, { stories: 1, estimateMs: WORK_PACE_MS });
 });

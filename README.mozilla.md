@@ -11,7 +11,7 @@ The build generates four shipped files:
 | Shipped file | How it is produced |
 |--------------|--------------------|
 | `background.js` | Bundled. `scripts/build.mjs` uses esbuild to bundle the TypeScript sources in `src/extension-runtime/` and `src/extension-core/` (entry: `src/extension-runtime/index.mts`) into one unminified IIFE. It also prepends the two configured Trace origins. There is no minification, obfuscation or remote code. |
-| `manifest.json` | `scripts/build.mjs` sets `version` from `package.json`, and the permissions, host permissions and content scripts for the release origins. The Firefox package adds `browser_specific_settings`. |
+| `manifest.json` | `scripts/build.mjs` sets `version` from `package.json`, and the permissions, optional permissions (`downloads`, asked for only when you turn on Keep a Copy), host permissions and content scripts for the release origins. The Firefox package adds `browser_specific_settings`. |
 | `popup-config.js`, `content-config.js` | Small generated configuration files holding the Trace origins and build flags. |
 
 `npm run build:core` first type-checks and compiles the same TypeScript with `tsc` (`tsconfig.extension-core.json`) into `.trace-build/`, which is not shipped.

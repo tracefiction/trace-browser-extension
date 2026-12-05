@@ -1374,17 +1374,18 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     return Object.freeze({ accountId: value.accountId, epoch: value.epoch });
   }
   function copySummary(value) {
-    if (!isRecord2(value) || !hasOnlyKeys(value, ["pro", "libraryCount", "firstStoryCompleted", "libraryLimit"])) {
+    if (!isRecord2(value) || !hasOnlyKeys(value, ["pro", "libraryCount", "firstStoryCompleted", "libraryLimit", "keepACopy"])) {
       return null;
     }
-    if (typeof value.pro !== "boolean" || !isSafeInteger(value.libraryCount) || typeof value.firstStoryCompleted !== "boolean" || value.libraryLimit !== void 0 && !isSafeInteger(value.libraryLimit, 1)) {
+    if (typeof value.pro !== "boolean" || !isSafeInteger(value.libraryCount) || typeof value.firstStoryCompleted !== "boolean" || value.libraryLimit !== void 0 && !isSafeInteger(value.libraryLimit, 1) || value.keepACopy !== void 0 && typeof value.keepACopy !== "boolean") {
       return null;
     }
     return Object.freeze({
       pro: value.pro,
       libraryCount: value.libraryCount,
       firstStoryCompleted: value.firstStoryCompleted,
-      ...value.libraryLimit === void 0 ? {} : { libraryLimit: value.libraryLimit }
+      ...value.libraryLimit === void 0 ? {} : { libraryLimit: value.libraryLimit },
+      ...value.keepACopy === true ? { keepACopy: true } : {}
     });
   }
   function copyCapacityRecovery(value) {
@@ -1469,9 +1470,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       result.chapters = chapters;
     }
     if (Object.hasOwn(value, "readerStatus")) {
-      const readerStatus2 = enumValue(LEGACY_STATUSES, value.readerStatus);
-      if (readerStatus2 === null || readerStatus2 !== status2) return null;
-      result.readerStatus = readerStatus2;
+      const readerStatus = enumValue(LEGACY_STATUSES, value.readerStatus);
+      if (readerStatus === null || readerStatus !== status2) return null;
+      result.readerStatus = readerStatus;
     }
     if (Object.hasOwn(value, "canonicalReaderStatus")) {
       const canonical = enumValue(CANONICAL_STATUSES, value.canonicalReaderStatus);
@@ -4794,7 +4795,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         pro: body.pro,
         libraryCount,
         firstStoryCompleted: typeof body.first_story_completed_at === "string" && body.first_story_completed_at.trim().length > 0 || Number.isSafeInteger(libraryCount) && libraryCount > 0,
-        ...Number.isSafeInteger(libraryLimit) && libraryLimit > 0 ? { libraryLimit } : {}
+        ...Number.isSafeInteger(libraryLimit) && libraryLimit > 0 ? { libraryLimit } : {},
+        ...isRecord7(body.features) && body.features.keep_a_copy === true ? { keepACopy: true } : {}
       });
       return summary === null ? { kind: "invalid_response" } : {
         kind: "value",
@@ -8846,7 +8848,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return Object.freeze({
         accountId: accountData.scope.accountId,
         overlay: accountData.overlay,
-        libraryCount: accountData.summary?.libraryCount ?? null
+        libraryCount: accountData.summary?.libraryCount ?? null,
+        keepACopy: accountData.summary?.keepACopy === true
       });
     }
     publicationScope() {
@@ -9369,6 +9372,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         libraryLimit: accountData?.summary?.libraryLimit ?? null,
         activeTab,
         pro: accountData?.summary?.pro === true,
+        keepACopy: accountData?.summary?.keepACopy === true,
         capacity: publicCapacityRecovery(accountData),
         autoTrackEnabled: preferences.prefAutoTrackEnabled !== false,
         libraryInlayEnabled: preferences.prefLibraryInlayEnabled !== false,
@@ -13578,23 +13582,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   }
 
   // src/extension-runtime/keep-a-copy-tab.mts
-  function ao3HtmlDownloadOf(head, tail) {
-    if (!/<\/html>\s*$/i.test(tail)) return null;
-    const at = {};
-    for (const tag of head.matchAll(/<[a-z][a-z0-9]*\b([^<>]*)>/gi)) {
-      const id = /\sid\s*=\s*"([^"<>]*)"/i.exec(` ${tag[1] ?? ""}`)?.[1];
-      if ((id === "preface" || id === "chapters" || id === "outer") && at[id] === void 0) at[id] = (tag.index ?? 0) + tag[0].length;
-    }
-    const preface = at.preface;
-    const chapters = at.chapters;
-    if (preface === void 0 || chapters === void 0 || chapters < preface || at.outer !== void 0) return null;
-    const opening = head.slice(preface, Math.min(chapters, preface + 8192));
-    const message = /<p\b[^<>]{0,512}\bclass\s*=\s*"[^"<>]*\bmessage\b[^"<>]*"[^<>]{0,512}>([\s\S]{0,4096}?)<\/p>/i.exec(opening)?.[1] ?? "";
-    if (!/Posted originally on the/i.test(message.replace(/<[^<>]{0,512}>/g, " ").replace(/\s+/g, " "))) return null;
-    if (!/<[a-z][a-z0-9]*\b[^<>]*\sclass\s*=\s*"[^"<>]*\buserstuff\b/i.test(head.slice(chapters, chapters + 65536))) return null;
-    const works = new Set(Array.from(message.replace(/<b\b[^<>]{0,512}>[\s\S]{0,4096}?<\/b>/gi, "").matchAll(/https?:\/\/(?:www\.)?archiveofourown\.org\/works\/([1-9][0-9]{0,19})(?![0-9])/gi), (match) => match[1] ?? ""));
-    return works.size === 1 ? [...works][0] ?? null : null;
-  }
   async function keepCopyFetchInTab(url, as, timeoutMs, limit, handle, credentials) {
     const scope2 = globalThis;
     const files = scope2.__traceKeepCopyFilesV1 ??= /* @__PURE__ */ new Map();
@@ -13879,7 +13866,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   }
 
   // src/extension-runtime/keep-a-copy.mts
-  var KEEP_A_COPY_KEY = "keepACopyV1";
   var REQUEST_GAP_MS2 = 3e4;
   var WINDOW_MAX_READS = 30;
   var WINDOW_MS = 6 * 60 * 6e4;
@@ -13899,15 +13885,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var MISSES_MAX = 10;
   var SAVE_FAILS_MAX = 3;
   var PACER_RULES = 3;
-  var KEEP_A_COPY_MESSAGE = {
-    page: "KEEP_A_COPY_PAGE",
-    view: "KEEP_A_COPY_VIEW",
-    settings: "KEEP_A_COPY_SETTINGS",
-    backup: "KEEP_A_COPY_BACKUP",
-    stopBackup: "KEEP_A_COPY_STOP_BACKUP",
-    resumeBackup: "KEEP_A_COPY_RESUME_BACKUP",
-    retrySkipped: "KEEP_A_COPY_RETRY_SKIPPED"
-  };
   var AO3_ORIGIN = "https://archiveofourown.org";
   var COPY_FOLDER = true ? "Trace" : "Keep a Copy";
   var COPY_FORMATS = ["epub", "azw3", "mobi", "pdf", "html"];
@@ -14093,9 +14070,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     if (at.origin !== AO3_ORIGIN) return false;
     return /^\/works\/[1-9][0-9]*\/navigate$/.test(at.pathname) || /^\/users\/[^/]+\/(?:bookmarks|readings|subscriptions)$/.test(at.pathname);
   }
-  function isChapterIndex(url) {
-    return /^https:\/\/archiveofourown\.org\/works\/[1-9][0-9]*\/navigate$/.test(url);
-  }
   function listPageURL(user, list, page) {
     const name = encodeURIComponent(user);
     const path = list === "bookmarks" ? `/users/${name}/bookmarks?page=${page}` : list === "later" ? `/users/${name}/readings?show=to-read&page=${page}` : `/users/${name}/subscriptions?type=works&page=${page}`;
@@ -14134,9 +14108,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var bytesText = (bytes, from, to) => String.fromCharCode(...bytes.subarray(from, to));
   function isEpub(bytes) {
     return bytes.length > 58 && bytesText(bytes, 0, 4) === "PK" && bytesText(bytes, 30, 38) === "mimetype" && bytesText(bytes, 38, 58) === "application/epub+zip";
-  }
-  function ao3HtmlDownload(text2) {
-    return ao3HtmlDownloadOf(text2.slice(0, 262144), text2.slice(-1024));
   }
   function looksLikeFormat(format, bytes) {
     if (format === "epub") return isEpub(bytes);
@@ -14370,8 +14341,16 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         stopped,
         backup: this.#backupView(state, stopped !== null, now),
         lastCopyAt: works.reduce((last, work) => work.copy && work.copy.savedAt > (last ?? 0) ? work.copy.savedAt : last, null),
-        htmlInstead: pacer.htmlFor === state.settings.format
+        htmlInstead: pacer.htmlFor === state.settings.format,
+        held: state.held === true,
+        first: this.#firstView(state, stopped !== null)
       };
+    }
+    #firstView(state, siteStopped) {
+      if (backupOf(state)) return null;
+      const left = batchLeft(state);
+      if (left === 0) return null;
+      return { left, estimateMs: siteStopped || state.held ? null : left * WORK_PACE_MS };
     }
     #backupView(state, siteStopped, now) {
       const run = backupOf(state);
@@ -14416,6 +14395,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     #switchedOff(state) {
       state.user = null;
+      delete state.held;
       if (state.run?.status === "running") this.#endRun(state, state.run, false);
       if (state.run) state.run = { ...state.run, user: "" };
       delete state.checkedAt;
@@ -14529,6 +14509,18 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return this.#serial((state) => {
         const run = backupOf(state);
         if (run) delete run.held;
+        this.#setQuiet(this.#quietFor(state));
+      });
+    }
+    pause() {
+      return this.#serial((state) => {
+        if (state.settings.enabled) state.held = true;
+        this.#setQuiet(this.#quietFor(state));
+      });
+    }
+    resume() {
+      return this.#serial((state) => {
+        delete state.held;
         this.#setQuiet(this.#quietFor(state));
       });
     }
@@ -14686,7 +14678,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #batchRunning(state) {
       const now = this.ports.clock.now();
       if (!state.settings.enabled || state.pacer.stopped && state.pacer.stopped.until > now) return false;
-      if (backupOf(state)?.held) return false;
+      if (backupOf(state)?.held || state.held) return false;
       return state.run?.purpose === "backup" && state.run.status === "running" || state.queue.some((queued) => queued.batch);
     }
     #quietFor(state) {
@@ -14702,6 +14694,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       const pacer = state.pacer;
       if (this.#scope === null || !state.settings.enabled) return null;
       if (state.pending) return this.#settle(state, state.pending);
+      if (state.held) return null;
       if (pacer.stopped) {
         if (now < pacer.stopped.until) return pacer.stopped.code === "format_off" && state.queue.length === 0 && state.run?.status !== "running" ? null : pacer.stopped.until - now;
         pacer.stopped = null;
@@ -14760,6 +14753,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         this.#drop(state, item.workId);
         return 0;
       }
+      const turnAt = await this.ports.turn?.();
+      if (typeof turnAt === "number" && turnAt > now) return turnAt - now;
       const gap = pace === "reader" ? Math.max(PAGE_GAP_MS + Math.floor(this.ports.random() * PAGE_GAP_JITTER_MS), pacer.wideGap ?? 0) : REQUEST_GAP_MS2;
       pacer.dueAt = now + gap;
       pacer.window.reads += 1;
@@ -15225,74 +15220,6 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
   };
 
-  // src/extension-runtime/keep-a-copy-fetch.mts
-  var HEAD_BYTES = 8192;
-  async function readCapped(response, limit) {
-    const declared = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > limit) return null;
-    const reader = response.body?.getReader();
-    if (!reader) return new Uint8Array(0);
-    const parts = [];
-    let length = 0;
-    for (; ; ) {
-      const { done: done2, value } = await reader.read();
-      if (done2) break;
-      length += value.length;
-      if (length > limit) {
-        await reader.cancel().catch(() => void 0);
-        return null;
-      }
-      parts.push(value);
-    }
-    const out = new Uint8Array(length);
-    let at = 0;
-    for (const part of parts) {
-      out.set(part, at);
-      at += part.length;
-    }
-    return out;
-  }
-  async function requestAO3(url, as, timeoutMs, limit, credentials = "omit") {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let busy = null;
-    try {
-      const redirect = credentials === "include" && !isChapterIndex(url) ? "manual" : "follow";
-      const response = await fetch(url, { credentials, redirect, signal: controller.signal });
-      if (response.type === "opaqueredirect") return { kind: "redirect", url };
-      if (response.url && !onAO3(response.url)) {
-        await response.body?.cancel().catch(() => void 0);
-        return { kind: "redirect", url: response.url };
-      }
-      const facts = {
-        status: response.status,
-        url: response.url || url,
-        contentType: response.headers.get("content-type"),
-        retryAfter: response.headers.get("retry-after"),
-        cfMitigated: response.headers.get("cf-mitigated")
-      };
-      if (isBusyStatus(facts.status)) busy = { kind: "response", ...facts, ...as === "text" ? { text: "" } : {} };
-      const bytes = await readCapped(response, limit);
-      if (!bytes) return busy ?? { kind: "failed", code: "too_large" };
-      if (as === "text") return { kind: "response", ...facts, text: new TextDecoder().decode(bytes) };
-      const handle = URL.createObjectURL(new Blob([bytes], { type: facts.contentType ?? "application/octet-stream" }));
-      const html = /text\/html/i.test(facts.contentType ?? "") || /\.html?(?:[?#]|$)/i.test(url);
-      const htmlWork = !html ? void 0 : bytes.length > MAX_HTML_BYTES ? null : ao3HtmlDownload(new TextDecoder().decode(bytes));
-      return { kind: "response", ...facts, bytes: bytes.slice(0, HEAD_BYTES), size: bytes.length, handle, ...htmlWork === void 0 ? {} : { htmlWork } };
-    } catch {
-      return busy ?? { kind: "failed", code: controller.signal.aborted ? "timeout" : "network" };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  var OFFSCREEN_TARGET = "keep-a-copy-offscreen";
-  function fromOffscreenAnswer(answer) {
-    if (answer.kind !== "response") return answer;
-    const { head, ...rest } = answer;
-    return { ...rest, bytes: Uint8Array.from(head) };
-  }
-  var KEEP_ALIVE_PORT = "keep-a-copy-fetching";
-
   // src/extension-runtime/keep-a-copy-store.mts
   var DATABASE = "traceKeepACopyV1";
   var CORES = "cores";
@@ -15388,346 +15315,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
   };
 
-  // src/extension-runtime/keep-a-copy-runtime.mts
-  var MESSAGES = /* @__PURE__ */ Object.values(KEEP_A_COPY_MESSAGE);
-  var TRIGGERS = ["bookmark", "later", "subscribe", "kudos", "open", "visit"];
-  var FILE_TIMEOUT_MS = 12e4;
-  var SETTLE_WAIT_MS = 2e4;
-  var ALARM = "keep-a-copy";
-  var TIMER_MAX_MS = 25e3;
-  function offscreenKeeper(api, url = "offscreen.html") {
-    let creating = null;
-    const open = async () => await api.hasDocument?.().catch(() => false) ?? false;
-    return {
-      async ensure() {
-        if (await open()) return;
-        creating ??= api.createDocument({
-          url,
-          reasons: ["BLOBS"],
-          justification: "Holds a downloaded AO3 file while it is saved."
-        }).catch((error) => {
-          if (!/single offscreen/i.test(String(error))) throw error;
-        }).finally(() => {
-          creating = null;
-        });
-        await creating;
-      },
-      async close() {
-        if (!creating && await open()) await api.closeDocument().catch(() => void 0);
-      }
-    };
-  }
-  function repeatedMessage(max = 100) {
-    const seen = [];
-    return (id) => {
-      if (typeof id !== "string" || id.length === 0 || id.length > 64) return false;
-      if (seen.includes(id)) return true;
-      seen.push(id);
-      if (seen.length > max) seen.shift();
-      return false;
-    };
-  }
-  var normalPath = (path) => path.replace(/\\/g, "/");
-  function isOurFile(item, extensionId, filename) {
-    if (!item || item.byExtensionId !== void 0 && item.byExtensionId !== extensionId) return false;
-    let path = normalPath(item.filename);
-    let expected = normalPath(filename);
-    if (/^(?:[A-Za-z]:\/|\/\/)/.test(path)) {
-      path = path.toLowerCase();
-      expected = expected.toLowerCase();
-    }
-    return path === expected || path.endsWith(`/${expected}`);
-  }
-  async function ownDownload(downloads, extensionId, id, handle) {
-    const ours = (item) => item !== void 0 && item.url === handle && (item.byExtensionId === void 0 || item.byExtensionId === extensionId);
-    const atId = (await downloads.search({ id }).catch(() => []))[0];
-    if (ours(atId)) return atId;
-    return (await downloads.search({ url: handle }).catch(() => [])).find(ours);
-  }
-  function downloadPorts(downloads, extensionId) {
-    const own = (id, handle) => ownDownload(downloads, extensionId, id, handle);
-    const state = (item, id) => ({ state: item.state, filename: item.filename, ...item.id !== id ? { downloadId: item.id } : {} });
-    return {
-      async settle(id, handle) {
-        const item = await own(id, handle);
-        if (!item) return { state: "interrupted", filename: null };
-        if (item.state !== "in_progress") return state(item, id);
-        await new Promise((resolve) => {
-          const listener = (delta) => {
-            if (delta.id === item.id && delta.state?.current && delta.state.current !== "in_progress") done2();
-          };
-          const done2 = () => {
-            clearTimeout(timer);
-            downloads.onChanged.removeListener(listener);
-            resolve();
-          };
-          const timer = setTimeout(done2, SETTLE_WAIT_MS);
-          downloads.onChanged.addListener(listener);
-        });
-        const after = await own(item.id, handle);
-        return after ? state(after, id) : { state: "interrupted", filename: null };
-      },
-      async cancel(id, handle) {
-        const item = await own(id, handle);
-        if (!item) return;
-        await downloads.cancel(item.id).catch(() => void 0);
-        await downloads.erase({ id: item.id }).catch(() => void 0);
-      },
-      async remove(id, filename, url) {
-        if (url === void 0) return;
-        const item = await own(id, url);
-        if (!item || !isOurFile(item, extensionId, filename)) return;
-        await downloads.removeFile(item.id).catch(() => void 0);
-        await downloads.erase({ id: item.id });
-      }
-    };
-  }
-  async function ensureAlarm(alarms, name, periodInMinutes) {
-    const existing = await alarms.get?.(name).catch(() => void 0);
-    if (!existing) alarms.create(name, { periodInMinutes });
-  }
-  function installKeepACopy(extension, options = {}) {
-    const { downloads, runtime } = extension;
-    const answers = options.answers ?? MESSAGES;
-    const idleAlarm = options.idleAlarm ?? true;
-    const blobsHere = typeof URL.createObjectURL === "function";
-    const offscreen = !blobsHere && extension.offscreen ? offscreenKeeper(extension.offscreen, options.offscreenDocument) : null;
-    runtime.onConnect.addListener((port) => {
-      if (port.name === KEEP_ALIVE_PORT) port.onMessage.addListener(() => void 0);
-    });
-    const fetchFile = async (url, credentials) => {
-      if (!offscreen) return requestAO3(url, "file", FILE_TIMEOUT_MS, MAX_FILE_BYTES, credentials);
-      try {
-        await offscreen.ensure();
-        const answer = await runtime.sendMessage({ target: OFFSCREEN_TARGET, type: "fetch", url, timeoutMs: FILE_TIMEOUT_MS, limit: MAX_FILE_BYTES, credentials });
-        if (!answer || typeof answer !== "object") return { kind: "failed", code: "network" };
-        const fetched = fromOffscreenAnswer(answer);
-        if (fetched.kind === "response" && fetched.handle) void runtime.sendMessage({ target: OFFSCREEN_TARGET, type: "claim", handle: fetched.handle }).catch(() => void 0);
-        return fetched;
-      } catch {
-        return { kind: "failed", code: "network" };
-      }
-    };
-    const { settle, cancel, remove } = downloadPorts(downloads, runtime.id);
-    const setUi = (enabled) => void downloads.setUiOptions?.({ enabled }).catch(() => void 0);
-    setUi(true);
-    const indexedDB = globalThis.indexedDB;
-    const store = options.store ?? (indexedDB ? new IndexedDbKeepStore(indexedDB) : {
-      read: async (scope2) => withDevicePacer(
-        (await extension.storage.local.get(`${KEEP_A_COPY_KEY}:${scope2}`))[`${KEEP_A_COPY_KEY}:${scope2}`],
-        (await extension.storage.local.get(`${KEEP_A_COPY_KEY}.${PACER_KEY}`))[`${KEEP_A_COPY_KEY}.${PACER_KEY}`]
-      ),
-      write: ({ pacer, ...state }, _changed, scope2) => extension.storage.local.set({ [`${KEEP_A_COPY_KEY}:${scope2}`]: state, [`${KEEP_A_COPY_KEY}.${PACER_KEY}`]: pacer })
-    });
-    const engine = new KeepACopy({
-      clock: Date,
-      random: Math.random,
-      read: (scope2) => store.read(scope2),
-      ...store.readCore ? { readCore: (scope2) => store.readCore?.(scope2) ?? store.read(scope2) } : {},
-      write: (state, changed, scope2) => store.write(state, changed, scope2),
-      fetchPage: (url, credentials) => requestAO3(url, "text", REQUEST_TIMEOUT_MS9, MAX_PAGE_CHARS * 2, credentials),
-      fetchFile,
-      save: ({ filename, handle, conflict }) => downloads.download({ url: handle, filename, conflictAction: conflict, saveAs: false }),
-      settle,
-      release(handle) {
-        if (!offscreen) URL.revokeObjectURL(handle);
-        else void runtime.sendMessage({ target: OFFSCREEN_TARGET, type: "release", handle }).catch(() => void 0);
-      },
-      cancel,
-      remove,
-      quiet: (on) => setUi(!on)
-    }, options.defaults, options.scope === void 0 ? "" : options.scope);
-    const repeated = repeatedMessage();
-    let running = false;
-    let timer = null;
-    let alarmOn = false;
-    const alarm = (on) => {
-      if (alarmOn === on) return;
-      alarmOn = on;
-      if (on) void ensureAlarm(extension.alarms, ALARM, 1).catch(() => void 0);
-      else void Promise.resolve(extension.alarms.clear?.(ALARM)).catch(() => void 0);
-    };
-    const run = async () => {
-      if (running) return;
-      running = true;
-      if (timer) clearTimeout(timer);
-      timer = null;
-      try {
-        if (await engine.enabled()) alarm(true);
-        const wait = await engine.tick();
-        if (wait !== null) timer = setTimeout(() => void run(), Math.max(250, Math.min(wait, TIMER_MAX_MS)));
-        else {
-          if (!idleAlarm) alarm(false);
-          await offscreen?.close();
-        }
-      } catch {
-      } finally {
-        running = false;
-      }
-    };
-    extension.alarms.onAlarm.addListener((alarm2) => {
-      if (alarm2.name === ALARM) void run();
-    });
-    runtime.onStartup?.addListener(() => void run());
-    runtime.onMessage.addListener((message, sender, respond) => {
-      if (sender.id !== runtime.id || !message || typeof message !== "object") return;
-      const { type } = message;
-      if (typeof type !== "string" || !answers.includes(type)) return;
-      const handle = async () => {
-        if (type === KEEP_A_COPY_MESSAGE.page) {
-          const { trigger, user, html, workId, id, fromLogin, loaded } = message;
-          const from = sender.url ? new URL(sender.url) : null;
-          if (from?.protocol !== "https:" || from.hostname !== "archiveofourown.org" || !TRIGGERS.includes(trigger)) return null;
-          if (typeof user === "string" && fromLogin === true) await engine.noteUser(null);
-          if (typeof user === "string" || user === null) await engine.noteUser(user);
-          const page = typeof html === "string" ? readWorkPage(html) : null;
-          if (!repeated(id)) {
-            if (page && (typeof workId !== "string" || page.workId === workId)) await engine.notePage(page, trigger, loaded === true);
-            else if (!page && typeof workId === "string" && trigger !== "visit") await engine.noteWork(workId, trigger);
-          }
-        } else if (type === KEEP_A_COPY_MESSAGE.settings) {
-          await engine.updateSettings(message.patch ?? {});
-        } else if (type === KEEP_A_COPY_MESSAGE.backup) {
-          const started = await engine.startBackup();
-          void run();
-          return started;
-        } else if (type === KEEP_A_COPY_MESSAGE.stopBackup) {
-          await engine.stopBackup();
-        } else if (type === KEEP_A_COPY_MESSAGE.resumeBackup) {
-          await engine.resumeBackup();
-        } else if (type === KEEP_A_COPY_MESSAGE.retrySkipped) {
-          await engine.retrySkipped();
-        } else if (type !== KEEP_A_COPY_MESSAGE.view) {
-          return null;
-        }
-        void run();
-        return { ...await engine.view(), canHideDownloads: typeof downloads.setUiOptions === "function" };
-      };
-      handle().then(respond, () => respond(null));
-      return true;
-    });
-    void run();
-    return { engine, scopes: async () => await store.scopes?.() ?? [], wake: () => void run() };
-  }
-
   // src/extension-runtime/keep-a-copy-library.mts
-  var KEEP_A_COPY_PREF_KEY = "prefKeepACopyEnabled";
-  var LIBRARY_SYNC_ALARM = "trace-keep-a-copy-library";
-  var LIBRARY_SYNC_MINUTES = 15;
-  var LIBRARY_WHOLE_BELOW = 9500;
-  var KEEP_A_COPY_OFFSCREEN_DOCUMENT = "keep-a-copy-offscreen.html";
-  var LIBRARY_DEFAULTS = {
-    enabled: false,
-    triggers: { bookmark: false, later: false, subscribe: false, kudos: false, open: false },
-    weeklyCheck: false,
-    format: "epub",
-    locked: true
-  };
-  var KEPT_STATUSES = ["SAVED", "READING", "CAUGHT_UP", "PAUSED", "FINISHED"];
-  var FROM_LEGACY = {
-    PLANNING: "SAVED",
-    READING: "READING",
-    PAUSED: "PAUSED",
-    COMPLETED: "FINISHED",
-    DROPPED: "DROPPED"
-  };
-  function readerStatus(entry) {
-    return entry.canonicalReaderStatus ?? FROM_LEGACY[entry.status];
-  }
-  function publishedChapters(entry) {
-    if (!entry.chapters || entry.catchupState !== "UP" && entry.catchupState !== "BEHIND") return null;
-    return entry.chapters.current + (entry.newChapterCount ?? 0);
-  }
-  function libraryList(overlay, libraryCount) {
-    const keep = [];
-    const drop = [];
-    for (const [key, entry] of Object.entries(overlay.entries)) {
-      const workId = /^ao3:([1-9][0-9]{0,19})$/.exec(key)?.[1];
-      if (!workId) continue;
-      if (KEPT_STATUSES.includes(readerStatus(entry))) keep.push({ workId, chapters: publishedChapters(entry) });
-      else drop.push(workId);
-    }
-    const whole = libraryCount !== null && libraryCount < LIBRARY_WHOLE_BELOW && Object.keys(overlay.entries).length < LIBRARY_WHOLE_BELOW;
-    return { keep, drop, whole };
-  }
-  var TraceLibraryCopies = class {
-    constructor(deps) {
-      this.deps = deps;
-    }
-    #on = false;
-    #tail = Promise.resolve();
-    #changes = 0;
-    async start() {
-      const changes = this.#changes;
-      const on = await this.deps.readPref().catch(() => null);
-      if (on === null || changes !== this.#changes) return;
-      await this.#apply(on, false);
-    }
-    prefChanged(on) {
-      this.#changes += 1;
-      return this.#apply(on, true);
-    }
-    async #apply(on, refresh) {
-      this.#on = on;
-      await this.deps.engine.updateSettings({ enabled: on }).catch((error) => {
-        if (on) throw error;
-      });
-      this.deps.alarm(on);
-      if (on) await this.sync(refresh);
-      else for (const scope2 of await this.deps.scopes().catch(() => [])) await this.deps.engine.switchOff(scope2).catch(() => void 0);
-    }
-    sync(refresh) {
-      return this.#queue(async () => {
-        if (!this.#on) return;
-        const library = await this.deps.library(refresh).catch(() => null);
-        if (library === null) return;
-        await this.deps.engine.useScope(library.accountId);
-        await this.deps.engine.updateSettings({ enabled: this.#on });
-        if (!this.#on) return;
-        await this.deps.engine.syncLibrary(libraryList(library.overlay, library.libraryCount));
-        this.deps.wake();
-      });
-    }
-    accountLeft() {
-      return this.#queue(() => this.deps.engine.useScope(null));
-    }
-    #queue(task) {
-      const next = this.#tail.then(task);
-      this.#tail = next.catch(() => void 0);
-      return next;
-    }
-  };
-  function installTraceKeepACopy(extension, source) {
-    const { engine, scopes, wake } = installKeepACopy(extension, {
-      defaults: LIBRARY_DEFAULTS,
-      answers: [KEEP_A_COPY_MESSAGE.page, KEEP_A_COPY_MESSAGE.view],
-      idleAlarm: false,
-      offscreenDocument: KEEP_A_COPY_OFFSCREEN_DOCUMENT,
-      scope: null
-    });
-    const copies = new TraceLibraryCopies({
-      engine,
-      scopes,
-      wake,
-      library: (refresh) => source.librarySnapshot(refresh),
-      readPref: async () => (await extension.storage.local.get(KEEP_A_COPY_PREF_KEY))[KEEP_A_COPY_PREF_KEY] === true,
-      alarm(on) {
-        if (on) void ensureAlarm(extension.alarms, LIBRARY_SYNC_ALARM, LIBRARY_SYNC_MINUTES).catch(() => void 0);
-        else void Promise.resolve(extension.alarms.clear?.(LIBRARY_SYNC_ALARM)).catch(() => void 0);
-      }
-    });
-    source.whenAccountLeaves(() => copies.accountLeft());
-    extension.alarms.onAlarm.addListener((alarm) => {
-      if (alarm.name === LIBRARY_SYNC_ALARM) void copies.sync(true).catch(() => void 0);
-    });
-    extension.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local") return;
-      if (KEEP_A_COPY_PREF_KEY in changes) void copies.prefChanged(changes[KEEP_A_COPY_PREF_KEY]?.newValue === true).catch(() => void 0);
-      else if (ACCOUNT_PROJECTION_REVISION_KEY in changes) void copies.sync(true).catch(() => void 0);
-    });
-    void copies.start().catch(() => void 0);
-    return copies;
-  }
+  var KEEP_A_COPY_WISH_MS = 5 * 6e4;
+
+  // src/extension-runtime/keep-a-copy-turns.mts
+  var STOP_MAX_MS2 = 24 * 60 * 60 * 1e3;
 
   // src/extension-runtime/keep-a-copy-native.mts
   var KEEP_COPY_PROTOCOL_VERSION = 2;
@@ -15750,8 +15342,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
   var TRANSFER_KEY = "nativeTransferV1";
   var SIGNED_IN_KEY = "nativeSignedInV1";
   var SIGNED_IN_EVERY_MS = 60 * 6e4;
-  var FILE_TIMEOUT_MS2 = 12e4;
-  var SETTLE_WAIT_MS2 = 2e4;
+  var FILE_TIMEOUT_MS = 12e4;
+  var SETTLE_WAIT_MS = 2e4;
   var NATIVE_DEFAULTS = {
     enabled: false,
     triggers: { bookmark: false, later: false, subscribe: false, kudos: false, open: false },
@@ -15946,8 +15538,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           if (tab === null) return { kind: "failed", code: "busy" };
           if (credentials === "include" && (this.#stepTab === null || !samePlace(this.#stepTab, tab))) return { kind: "failed", code: "lost" };
           const handle = `keep-copy:${tab.id}:${deps.newId()}`;
-          return leased(FILE_TIMEOUT_MS2 + 5e3, async () => {
-            const answer = await deps.tabs.run(tab.id, keepCopyFetchInTab, [url, "file", FILE_TIMEOUT_MS2, MAX_FILE_BYTES, handle, credentials], FILE_TIMEOUT_MS2 + 5e3);
+          return leased(FILE_TIMEOUT_MS + 5e3, async () => {
+            const answer = await deps.tabs.run(tab.id, keepCopyFetchInTab, [url, "file", FILE_TIMEOUT_MS, MAX_FILE_BYTES, handle, credentials], FILE_TIMEOUT_MS + 5e3);
             if (answer?.kind === "response" && answer.handle === handle && typeof answer.sha256 === "string" && /^[0-9a-f]{64}$/.test(answer.sha256) && typeof answer.size === "number") {
               this.#files.set(handle, { size: answer.size, sha256: answer.sha256 });
             }
@@ -16146,7 +15738,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       if (!record5 || record5.downloadId !== downloadId) return { state: "interrupted", filename: null };
       if (record5.state === "open") {
         const pumping = this.#pump(record5);
-        await Promise.race([pumping, this.deps.sleep(SETTLE_WAIT_MS2)]);
+        await Promise.race([pumping, this.deps.sleep(SETTLE_WAIT_MS)]);
         record5 = await this.#record();
       }
       if (record5?.state === "saved") return { state: "complete", filename: record5.fileName };
@@ -16154,7 +15746,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
   };
   var NATIVE_ALARM = "trace-keep-a-copy-native";
-  var TIMER_MAX_MS2 = 25e3;
+  var TIMER_MAX_MS = 25e3;
   var isAo3 = (url) => typeof url === "string" && /^https:\/\/archiveofourown\.org\//.test(url);
   function readerTab(tabs) {
     const open = tabs.filter((tab2) => typeof tab2.id === "number" && isAo3(tab2.url) && !tab2.discarded);
@@ -16233,7 +15825,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         const wait = await handoff.engine.tick();
         if (wait === null) return void await alarm(false);
         await alarm(true);
-        timer = setTimeout(() => void run(), Math.max(250, Math.min(wait, TIMER_MAX_MS2)));
+        timer = setTimeout(() => void run(), Math.max(250, Math.min(wait, TIMER_MAX_MS)));
       } catch {
       } finally {
         running = false;
@@ -16415,8 +16007,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       }
     });
     const keep = extension;
-    const ao3Turns = !(keep.downloads !== void 0 && keep.storage.onChanged !== void 0) && typeof extension.runtime.sendNativeMessage === "function" && extension.scripting?.executeScript !== void 0 ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS2) }, Date) : null;
+    const ao3Turns = typeof extension.runtime.sendNativeMessage === "function" && extension.scripting?.executeScript !== void 0 ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS2) }, Date) : null;
     if (ao3Turns) installAo3TurnMessages(extension.runtime, ao3Turns);
+    const deskTurns = false ? new BackgroundTurns(Date) : null;
     if (extension.scripting !== void 0) {
       const historySession = session;
       const historyImport = installAo3HistoryImport({
@@ -16440,13 +16033,13 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           answer: (message) => historySession.answerWebHistory(message),
           discard: () => webHistoryHandoff.discard()
         } } : {},
-        ...ao3Turns ? { turn: historyTurn(ao3Turns) } : {}
+        ...ao3Turns ? { turn: historyTurn(ao3Turns) } : deskTurns ? { turn: deskTurns.of("history") } : {}
       });
       webHistoryHandoff?.useSource(async (capturedAt, since) => historyParts(worksSince(await historyImport.works(), since), capturedAt));
     }
     if (true) {
-      if (keep.downloads !== void 0 && keep.storage.onChanged !== void 0) {
-        installTraceKeepACopy(keep, session);
+      if (false) {
+        if (keep.storage.onChanged !== void 0) installTraceKeepACopy(keep, session, { ...null, turn: deskTurns?.of("copies") ?? null });
       } else if (ao3Turns) {
         installNativeKeepACopy({
           tabs: extension.tabs,
