@@ -2,6 +2,13 @@
 
 This file lists the changes that matter to people using the Chrome, Edge and Firefox extension. The Safari extension ships inside the Trace iPhone app, and its notes go with each app release.
 
+## 1.1.0
+
+- Keep a Copy: turn it on in the popup and Trace saves AO3's own EPUB of each AO3 story in your Library to Downloads › Trace, and saves it again when the story updates. Stories you've marked Dropped aren't copied. It's off until you turn it on, and it isn't offered on Firefox for Android yet.
+- Turning it on asks your browser for permission to save downloads. Trace doesn't have that permission until you say yes, so updating to 1.1.0 asks you nothing. Turn Keep a Copy off and Trace gives the permission back.
+- Before you turn it on, the popup says how many stories it will copy and roughly how long the first copy takes. While that first copy runs, it says how long is left, and **Pause** stops it until you press **Resume**.
+- Keep a Copy and the AO3 History import take turns asking AO3, so running both doesn't double what Trace asks of it.
+
 ## 1.0.10
 
 - No changes in Chrome, Edge or Firefox. The version moves to 1.0.10 to match the Trace iPhone app, which carries the Safari extension.
