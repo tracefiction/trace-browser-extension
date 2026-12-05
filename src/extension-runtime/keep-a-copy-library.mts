@@ -2,6 +2,7 @@ import type { AccountOverlay, LibraryOverlayEntry } from "../extension-core/inde
 import { ACCOUNT_PROJECTION_REVISION_KEY } from "./runtime-messages.mjs";
 import { KEEP_A_COPY_MESSAGE, WORK_PACE_MS, type KeepACopy, type LibraryList, type Settings } from "./keep-a-copy.mjs";
 import { ensureAlarm, installKeepACopy, type Extension } from "./keep-a-copy-runtime.mjs";
+import type { Turn } from "./keep-a-copy-turns.mjs";
 
 export const KEEP_A_COPY_PREF_KEY = "prefKeepACopyEnabled";
 export const LIBRARY_SYNC_ALARM = "trace-keep-a-copy-library";
@@ -186,6 +187,8 @@ export interface TraceLibrarySource {
 export interface TraceKeepACopyOptions {
   /** Keep a Copy's page script on AO3, registered only while it runs. */
   readonly pageScript?: PageScriptRegistration | null;
+  /** Keep a Copy's side of AO3 turns shared with the History import. */
+  readonly turn?: Turn | null;
 }
 
 export function keepACopyPermissions(manifest: { optional_permissions?: readonly string[] } | undefined): string[] {
@@ -200,6 +203,7 @@ export function installTraceKeepACopy(extension: TraceExtension, source: TraceLi
     idleAlarm: false,
     offscreenDocument: KEEP_A_COPY_OFFSCREEN_DOCUMENT,
     scope: null,
+    ...(options.turn ? { turn: options.turn } : {}),
   });
   let wanted: string[] = [];
   try {

@@ -68,6 +68,8 @@ It fetches the same way the free Keep a Copy extension does, from the background
 
 You only need one of Keep a Copy in Trace and the free Keep a Copy extension, not both.
 
+It takes turns with the History import, so the two never ask AO3 at the same time. When AO3 asks one of them to wait, the other waits too.
+
 Nothing Keep a Copy reads or saves is sent to Trace. Trace's server has a switch that can stop it for everyone, in case AO3 ever needs me to. Your files stay where they are.
 
 There's more on the limits and timings in [docs/technical-notes.md](docs/technical-notes.md).

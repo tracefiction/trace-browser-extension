@@ -687,6 +687,7 @@ export interface KeepPorts {
   quiet?(on: boolean): void;
   skipped?(workId: string, code: SkipCode): void;
   answered?(wait: AO3Wait | null): void;
+  turn?(): Promise<number | null>;
   readonly ownerLists?: boolean;
 }
 
@@ -1281,6 +1282,8 @@ export class KeepACopy {
       this.#drop(state, item.workId);
       return 0;
     }
+    const turnAt = await this.ports.turn?.();
+    if (typeof turnAt === "number" && turnAt > now) return turnAt - now;
     const gap = pace === "reader" ? Math.max(PAGE_GAP_MS + Math.floor(this.ports.random() * PAGE_GAP_JITTER_MS), pacer.wideGap ?? 0) : REQUEST_GAP_MS;
     pacer.dueAt = now + gap;
     pacer.window.reads += 1;

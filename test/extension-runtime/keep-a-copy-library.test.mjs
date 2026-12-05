@@ -20,6 +20,7 @@ import { ACCOUNT_PROJECTION_REVISION_KEY } from "../../.trace-build/extension-ru
 import { IndexedDbKeepStore, PACER_KEY } from "../../.trace-build/extension-runtime/keep-a-copy-store.mjs";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { WORK_PACE_MS } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
+import { BackgroundTurns, HANDOVER_MS } from "../../.trace-build/extension-runtime/keep-a-copy-turns.mjs";
 
 const NOW = Date.parse("2026-10-29T10:00:00Z");
 
@@ -846,7 +847,7 @@ const PAGE_SCRIPT = {
   persistAcrossSessions: false,
 };
 
-function storeBackground(t, store, { serverOn = true } = {}) {
+function storeBackground(t, store, { serverOn = true, turn = null } = {}) {
   const realFetch = globalThis.fetch;
   const fetched = [];
   globalThis.fetch = async (url) => {
@@ -871,7 +872,7 @@ function storeBackground(t, store, { serverOn = true } = {}) {
       return { accountId: "account-1", overlay: OVERLAY, libraryCount: 2, keepACopy: server.on };
     },
     whenAccountLeaves: () => undefined,
-  }, { pageScript: PAGE_SCRIPT });
+  }, { pageScript: PAGE_SCRIPT, turn });
   return { copies, fetched, server, reads };
 }
 
@@ -997,6 +998,20 @@ test("signing out of Trace takes the AO3 page script away", async (t) => {
   assert.equal(store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), true);
   await copies.accountLeft();
   await until(() => !store.scripts.has(KEEP_A_COPY_PAGE_SCRIPT_ID), "the page script to go");
+});
+
+test("Keep a Copy asks AO3 nothing while the History import has the turn", async (t) => {
+  const store = storeExtension({ granted: ["downloads", "downloads.ui", "offscreen"] });
+  store.extension.store[KEEP_A_COPY_PREF_KEY] = true;
+  // The turns' clock runs just behind, so each "come back later" is short.
+  const turns = new BackgroundTurns({ now: () => Date.now() - HANDOVER_MS + 100 });
+  assert.equal(turns.take("history"), null, "History has the turn");
+  const { fetched } = storeBackground(t, store, { turn: turns.of("copies") });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.deepEqual(fetched, [], "no request while History's is out");
+  turns.release("history", null);
+  await until(() => fetched.length > 0, "the first work's page once History hands the turn back");
+  assert.notEqual(turns.take("history"), null, "then History waits on Keep a Copy");
 });
 
 test("Firefox for Android turns Keep a Copy off", async (t) => {

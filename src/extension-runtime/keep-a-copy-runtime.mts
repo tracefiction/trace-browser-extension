@@ -8,12 +8,14 @@ import {
   MAX_PAGE_CHARS,
   readWorkPage,
   type Fetched,
+  type AO3Wait,
   type KeepState,
   type SaveState,
   type Scope,
   type Settings,
   type Trigger,
 } from "./keep-a-copy.mjs";
+import type { Turn } from "./keep-a-copy-turns.mjs";
 import { IndexedDbKeepStore, PACER_KEY, withDevicePacer } from "./keep-a-copy-store.mjs";
 
 type KeepMessage = (typeof KEEP_A_COPY_MESSAGE)[keyof typeof KEEP_A_COPY_MESSAGE];
@@ -175,6 +177,8 @@ export interface KeepACopyOptions {
   readonly scope?: Scope;
   readonly store?: Pick<IndexedDbKeepStore, "read" | "write"> & Partial<Pick<IndexedDbKeepStore, "readCore" | "scopes">>;
   readonly offscreenDocument?: string;
+  /** Keep a Copy's side of AO3 turns shared with the rest of this extension. */
+  readonly turn?: Turn | null;
 }
 
 export interface KeepACopyInstall {
@@ -223,6 +227,7 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
   const blobsHere = typeof URL.createObjectURL === "function";
 
   const offscreen = blobsHere ? null : offscreenKeeper(liveOffscreen(extension), options.offscreenDocument);
+  const turn = options.turn ?? null;
   runtime.onConnect.addListener((port) => {
     if (port.name === KEEP_ALIVE_PORT) port.onMessage.addListener(() => undefined);
   });
@@ -277,6 +282,7 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
     cancel,
     remove,
     quiet: (on) => setUi(!on),
+    ...(turn ? { turn: () => turn.take(), answered: (wait: AO3Wait | null) => turn.give(wait) } : {}),
   }, options.defaults, options.scope === undefined ? "" : options.scope);
 
   const repeated = repeatedMessage();

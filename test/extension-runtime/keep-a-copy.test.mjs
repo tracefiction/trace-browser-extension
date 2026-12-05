@@ -3727,6 +3727,23 @@ test("a Library with nothing left to copy shows no first copy", async () => {
   assert.equal((await box.engine.view()).first, null);
 });
 
+test("AO3 waits while the History import has its turn", async () => {
+  const box = harness();
+  const turns = [];
+  let theirsUntil = NOW + 4_000;
+  box.ports.turn = async () => { turns.push(box.now); return theirsUntil > box.now ? theirsUntil : null; };
+  box.ports.answered = (wait) => turns.push(["answered", wait]);
+  box.engine = new KeepACopy(box.ports, LIBRARY_ON, "account");
+  await box.engine.syncLibrary(threeWorks);
+  assert.equal(await box.engine.tick(), 4_000);
+  assert.deepEqual(box.requests, [], "no request in History's turn");
+  box.now += 4_000;
+  theirsUntil = 0;
+  await box.engine.tick();
+  assert.deepEqual(box.requests, [workURL("99800001")]);
+  assert.deepEqual(turns.at(-1)[0], "answered", "the turn is handed back once AO3 has answered");
+});
+
 test("the background installs before downloads are allowed", () => {
   const listener = () => ({ addListener() {} });
   const extension = {

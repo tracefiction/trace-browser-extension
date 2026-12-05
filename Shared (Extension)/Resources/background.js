@@ -14753,6 +14753,8 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         this.#drop(state, item.workId);
         return 0;
       }
+      const turnAt = await this.ports.turn?.();
+      if (typeof turnAt === "number" && turnAt > now) return turnAt - now;
       const gap = pace === "reader" ? Math.max(PAGE_GAP_MS + Math.floor(this.ports.random() * PAGE_GAP_JITTER_MS), pacer.wideGap ?? 0) : REQUEST_GAP_MS2;
       pacer.dueAt = now + gap;
       pacer.window.reads += 1;
@@ -15315,6 +15317,9 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
 
   // src/extension-runtime/keep-a-copy-library.mts
   var KEEP_A_COPY_WISH_MS = 5 * 6e4;
+
+  // src/extension-runtime/keep-a-copy-turns.mts
+  var STOP_MAX_MS2 = 24 * 60 * 60 * 1e3;
 
   // src/extension-runtime/keep-a-copy-native.mts
   var KEEP_COPY_PROTOCOL_VERSION = 2;
@@ -16004,6 +16009,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     const keep = extension;
     const ao3Turns = typeof extension.runtime.sendNativeMessage === "function" && extension.scripting?.executeScript !== void 0 ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS2) }, Date) : null;
     if (ao3Turns) installAo3TurnMessages(extension.runtime, ao3Turns);
+    const deskTurns = false ? new BackgroundTurns(Date) : null;
     if (extension.scripting !== void 0) {
       const historySession = session;
       const historyImport = installAo3HistoryImport({
@@ -16027,13 +16033,13 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           answer: (message) => historySession.answerWebHistory(message),
           discard: () => webHistoryHandoff.discard()
         } } : {},
-        ...ao3Turns ? { turn: historyTurn(ao3Turns) } : {}
+        ...ao3Turns ? { turn: historyTurn(ao3Turns) } : deskTurns ? { turn: deskTurns.of("history") } : {}
       });
       webHistoryHandoff?.useSource(async (capturedAt, since) => historyParts(worksSince(await historyImport.works(), since), capturedAt));
     }
     if (true) {
       if (false) {
-        if (keep.storage.onChanged !== void 0) installTraceKeepACopy(keep, session, null);
+        if (keep.storage.onChanged !== void 0) installTraceKeepACopy(keep, session, { ...null, turn: deskTurns?.of("copies") ?? null });
       } else if (ao3Turns) {
         installNativeKeepACopy({
           tabs: extension.tabs,

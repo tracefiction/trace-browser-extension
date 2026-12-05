@@ -19,6 +19,7 @@ import { installAo3HistoryImport, worksSince } from "./ao3-history-import-runtim
 import { historyParts, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
 import { storySaveActivity } from "./story-save-activity.mjs";
 import { installTraceKeepACopy, type TraceKeepACopyOptions } from "./keep-a-copy-library.mjs";
+import { BackgroundTurns } from "./keep-a-copy-turns.mjs";
 import { Ao3Turns, NATIVE_TIMEOUT_MS, historyTurn, installAo3TurnMessages, installNativeKeepACopy, type NativeKeepEnvironment } from "./keep-a-copy-native.mjs";
 export * from "./account-summary.mjs";
 export * from "./billing-conversion.mjs";
@@ -272,6 +273,11 @@ try {
     ? new Ao3Turns({ send: (message) => sendNativeMessageWithFallback(extension.runtime, storageMode, message, NATIVE_TIMEOUT_MS) }, Date)
     : null;
   if (ao3Turns) installAo3TurnMessages(extension.runtime, ao3Turns);
+  // On Chrome, Edge and Firefox, Keep a Copy and the History import take AO3
+  // turns here.
+  const deskTurns = __TRACE_KEEP_A_COPY_DOWNLOADS__ !== null && __TRACE_SESSION_MODE__ === "kernel"
+    ? new BackgroundTurns(Date)
+    : null;
   if (
     __TRACE_AO3_HISTORY_IMPORT__ &&
     __TRACE_SESSION_MODE__ === "kernel" &&
@@ -297,7 +303,7 @@ try {
       ...(webHistoryHandoff ? { webHistory: { origin: __TRACE_WEB_ORIGIN__,
         answer: (message: unknown) => historySession.answerWebHistory(message),
         discard: () => webHistoryHandoff.discard() } } : {}),
-      ...(ao3Turns ? { turn: historyTurn(ao3Turns) } : {}),
+      ...(ao3Turns ? { turn: historyTurn(ao3Turns) } : deskTurns ? { turn: deskTurns.of("history") } : {}),
     });
     webHistoryHandoff?.useSource(async (capturedAt, since) =>
       historyParts(worksSince(await historyImport.works(), since), capturedAt));
@@ -307,7 +313,7 @@ try {
     __TRACE_SESSION_MODE__ === "kernel"
   ) {
     if (__TRACE_KEEP_A_COPY_DOWNLOADS__ !== null) {
-      if (keep.storage.onChanged !== undefined) installTraceKeepACopy(keep, session, __TRACE_KEEP_A_COPY_DOWNLOADS__);
+      if (keep.storage.onChanged !== undefined) installTraceKeepACopy(keep, session, { ...__TRACE_KEEP_A_COPY_DOWNLOADS__, turn: deskTurns?.of("copies") ?? null });
     } else if (ao3Turns) {
       installNativeKeepACopy({
         tabs: extension.tabs as unknown as NativeKeepEnvironment["tabs"],
