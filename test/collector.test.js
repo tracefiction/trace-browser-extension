@@ -4797,7 +4797,7 @@ test("sheet shows status editing only for entries with an entryId", () => {
     const header = sheet.querySelector("[data-trace-management-header]");
     assert.ok(header);
     assert.match(header.className || "", /\bx-sheet-head\b/);
-    assert.match(header.textContent || "", /·\s*FFN/i);
+    assert.match(header.textContent || "", /·\s*FanFiction\.net/i);
     assert.doesNotMatch(header.textContent || "", /Trace\s*·/i);
     assert.ok(sheet.querySelector(".x-sheet-body"));
     assert.ok(sheet.querySelector(".x-sheet-foot"));

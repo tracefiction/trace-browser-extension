@@ -315,8 +315,8 @@ function recoveryCtaUrl(auth, helpUrl) {
 
 function activeTabSiteName(activeTab) {
   if (!activeTab || activeTab.site === "ao3") return "AO3";
-  if (activeTab.site === "ffn") return "FFN";
-  return "AO3 and FanFiction.net";
+  if (activeTab.site === "ffn") return "FanFiction.net";
+  return "AO3 or FanFiction.net";
 }
 
 function hasFirstSaveSignal(model) {
@@ -3826,7 +3826,7 @@ function renderKernelSnapshot(snapshot) {
     lead = `Trace signed this browser out so your two accounts don’t mix. Sign in to Trace in this browser with the account you use, then press ${connectVerb}. Nothing was saved.`;
   } else if (state === "reconnect_required" && isLikelyIosExtensionUi && credentialRecovery) {
     lead =
-      `Open the Trace app and sign in there. Signing in on tracefiction.com in Safari does not connect this extension. Return to Safari and press ${connectVerb}.`;
+      `Sign in to the Trace app, then come back and tap ${connectVerb}. Signing in on the Trace website doesn’t connect Safari.`;
   } else if (state === "signed_out" && reason === "credential_absent") {
     lead =
       "Trace couldn't get your sign-in from the Trace website. It's open in a new tab: sign in there if you need to, and Trace connects and takes you back to your story.";

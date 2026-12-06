@@ -3142,7 +3142,7 @@ function traceRefreshPageTokens() {
     text.style.cssText = "min-width:0";
     var sourcePlatform = platform || String(workKey || "").split(":")[0];
     var listingMeta = surfaceListingMeta(sourcePlatform, anchor);
-    var siteName = sourcePlatform === "ffn" ? "FFN" : "AO3";
+    var siteName = sourcePlatform === "ffn" ? "FanFiction.net" : "AO3";
     var title = document.createElement("div");
     title.className = "ti";
     title.id = "trace-listing-sheet-title";
@@ -3447,7 +3447,7 @@ function traceRefreshPageTokens() {
         setListingControlPending(
           btn,
           true,
-          nextHidden ? "Hiding…" : "Showing…",
+          nextHidden ? "Hiding…" : "Unhiding…",
         );
       }
       btn.style.cssText = preferenceButtonStyle(btn, ADDING_THEME) + ";cursor:wait";

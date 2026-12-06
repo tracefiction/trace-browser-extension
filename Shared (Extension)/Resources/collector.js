@@ -4568,7 +4568,7 @@ function storyCaption(view) {
   }
   if (!view.hasAuth) {
     if (needsReconnect(view.authState)) {
-      return "Open Trace to reconnect.";
+      return storyUsesArchiveConnect() ? "Reconnect Trace to keep saving." : "Open Trace to reconnect.";
     }
     if (view.authState && view.authState.state === "error") {
       return "Trace couldn’t update just now. You can keep reading here.";
@@ -5356,7 +5356,7 @@ function placeStorySheet(sheet, wrap, handle) {
 }
 
 function storySheetSourceLine() {
-  return (isAO3() ? "AO3" : "FFN");
+  return (isAO3() ? "AO3" : "FanFiction.net");
 }
 
 function storySheetCurrentItem() {
@@ -6769,7 +6769,7 @@ function bindStoryHiddenPreferenceAction(btn, workKey, entry) {
     setStorySheetControlPending(
       btn,
       true,
-      nextHidden ? "Hiding…" : "Showing…",
+      nextHidden ? "Hiding…" : "Unhiding…",
     );
     btn.style.cssText = storySheetGhostButtonCss() + ";cursor:wait;color:var(--trace-page-secondary)";
     btn.textContent = "Saving…";
@@ -8084,7 +8084,7 @@ function renderKernelProjectionUnavailable(workKey, anchor) {
     status: null,
     progress: null,
   });
-  handle.title = "Trace did not answer. Tap to check this story again.";
+  handle.title = "Trace didn’t answer. Tap to check this story again.";
   handle.disabled = false;
   applySheetVisibility(els.sheet, false);
   setStoryHandleDialogTrigger(handle, els.sheet, false);

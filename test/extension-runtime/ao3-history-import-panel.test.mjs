@@ -163,7 +163,7 @@ test("a finished run says what it found and what it left out", async () => {
   });
   await flush(s.window);
   assert.equal(s.$("#popup-history-heading").textContent, "Your History is ready");
-  assert.equal(s.text()[1], "588 stories found. 2 marked for later · 11 deleted works left out · 2 rows Trace couldn’t read.");
+  assert.equal(s.text()[1], "588 stories found. 2 marked for later · 11 deleted stories left out · 2 rows Trace couldn’t read.");
   assert.equal(s.$(".popup-history-fill").style.width, "100%");
   assert.deepEqual(s.buttons(), ["Review in Trace", "Delete"]);
 });
@@ -355,7 +355,7 @@ test("reading bar shows progress and its Pause stops the loop", async () => {
     await settle();
     assert.deepEqual(page.sent.map((m) => m.action), ["tab_tick", "tab_pause"]);
     shown = bar(page.window);
-    assert.deepEqual([shown.title, shown.line, shown.button.textContent], ["Paused", "214 stories kept. Open Trace to carry on.", "Hide"]);
+    assert.deepEqual([shown.title, shown.line, shown.button.textContent], ["Paused", "214 stories kept. Open Trace and tap Continue.", "Hide"]);
     shown.button.click();
     assert.equal(bar(page.window), null, "Hide takes the bar away");
     assert.equal(globalThis.__traceAo3HistoryImportLoopV1, undefined, "the loop is gone");

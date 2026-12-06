@@ -13242,7 +13242,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         buttonAction = "pause";
       } else if (v.status === "paused") {
         title = "Paused";
-        line = `${plural(works, "story", "stories")} kept. Open Trace to carry on.`;
+        line = `${plural(works, "story", "stories")} kept. Open Trace and tap Continue.`;
         buttonAction = "hide";
       } else {
         title = "Your History is ready";

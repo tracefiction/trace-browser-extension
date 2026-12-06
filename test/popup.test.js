@@ -1815,7 +1815,7 @@ test("iOS credential recovery points to the app", async () => {
   await flush();
 
   assert.match(h.document.getElementById("popup-lead").textContent, /Trace app/i);
-  assert.match(h.document.getElementById("popup-lead").textContent, /does not connect/i);
+  assert.match(h.document.getElementById("popup-lead").textContent, /doesn’t connect/i);
   const helper = h.document.getElementById("popup-session-help");
   assert.equal(helper.hidden, false);
   assert.equal(helper.tagName, "BUTTON");
