@@ -340,7 +340,7 @@ function showCapacityRecoveryNotice(capacity, force) {
 
   var notice = document.createElement("section");
   notice.setAttribute(TRACE_CAPACITY_NOTICE_ATTR, "1");
-  notice.setAttribute("aria-label", "Trace library full");
+  notice.setAttribute("aria-label", "Library full");
   notice.style.cssText = [
     "position:fixed",
     "right:max(16px,env(safe-area-inset-right))",
@@ -377,7 +377,7 @@ function showCapacityRecoveryNotice(capacity, force) {
   var manage = document.createElement("a");
   manage.setAttribute("data-trace-open-trace", "1");
   configureCapacityLink(manage, "manage");
-  manage.textContent = "Manage library";
+  manage.textContent = "Open Library";
   manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
   manage.addEventListener("click", function (event) {
     event.stopPropagation();
@@ -4568,7 +4568,7 @@ function storyCaption(view) {
   }
   if (!view.hasAuth) {
     if (needsReconnect(view.authState)) {
-      return "Your session needs a refresh.";
+      return storyUsesArchiveConnect() ? "Reconnect Trace to keep saving." : "Open Trace to reconnect.";
     }
     if (view.authState && view.authState.state === "error") {
       return "Trace couldn’t update just now. You can keep reading here.";
@@ -4587,12 +4587,12 @@ function storyCaption(view) {
   }
   if (view.entry && view.entry.__traceStatusError) return view.entry.__traceStatusError;
   if (!entryStatus(view.entry) && !(view.entry && view.entry.hidden)) {
-    return "One tap saves this to your Trace library.";
+    return "One tap saves this to your Library.";
   }
   if (view.entry && view.entry.hidden) return "Hidden from browsing";
   var progress = progressDisplay(view.entry);
   if (progress) return "Chapter " + progress;
-  return "In your library";
+  return "In your Library";
 }
 
 function handleDisplay(view) {
@@ -5356,7 +5356,7 @@ function placeStorySheet(sheet, wrap, handle) {
 }
 
 function storySheetSourceLine() {
-  return (isAO3() ? "AO3" : "FFN");
+  return (isAO3() ? "AO3" : "FanFiction.net");
 }
 
 function storySheetCurrentItem() {
@@ -5592,11 +5592,11 @@ function readerStatusChoiceErrorCopy(error) {
     return "Reconnect Trace, then try again.";
   }
   if (error === "rate_limited") return "Trace is busy. Try again in a moment.";
-  if (error === "free_limit_reached") return "Library limit reached.";
+  if (error === "free_limit_reached") return "Your Library is full. See Trace Unlimited for no limit.";
   if (error === "finish_qualification_disabled") {
     return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
   }
-  return "Could not update. Try again.";
+  return "Couldn’t update. Try again.";
 }
 
 function readerStatusProgressPatch(entry, nextStatus) {
@@ -5817,7 +5817,7 @@ function bindReaderStatusChoice(btn, workKey, entry, status, errorEl) {
       },
       function (response) {
         if (!response || !response.ok) {
-          setStorySheetControlPending(btn, false, "Could not save reading status. Try again.");
+          setStorySheetControlPending(btn, false, "Couldn’t save reading status. Try again.");
           updateOptimisticReaderStatusError(workKey, previousEntry, readerStatusChoiceErrorCopy(response && response.error));
           renderQuickAddButton(workKey);
           return;
@@ -5897,7 +5897,7 @@ function appendStoryRatingControls(body, view, workKey) {
           },
           function (response) {
             if (!response || !response.ok) {
-              setStorySheetControlPending(message, false, "Could not save rating. Try again.");
+              setStorySheetControlPending(message, false, "Couldn’t save rating. Try again.");
               current = previous;
               entry.rating = previous;
               message.textContent = "Couldn’t save rating";
@@ -5968,7 +5968,7 @@ function appendStoryCatchupAction(body, view, workKey) {
       },
       function (response) {
         if (!response || !response.ok) {
-          setStorySheetControlPending(button, false, "Could not save reading progress. Try again.");
+          setStorySheetControlPending(button, false, "Couldn’t save reading progress. Try again.");
           button.disabled = false;
           button.textContent = "Try again";
           return;
@@ -6170,7 +6170,7 @@ function removeQuickAddElements() {
 function applyQuickAddActionState(btn, addTheme, compact) {
   btn.style.cssText = storySheetTextActionCss("var(--trace-page-teal)");
   btn.textContent = "+ Add to Trace";
-  btn.title = "Add this story to your Trace library";
+  btn.title = "Add to your Library";
   btn.disabled = false;
 }
 
@@ -6289,7 +6289,7 @@ function sendQuickAddAction(btn, workKey, addTheme, compact, done) {
           btn.style.cssText = storySheetTextActionCss("var(--trace-page-warning)");
           btn.textContent = "Library full";
         }
-        btn.title = "Free library limit reached. Upgrade for unlimited.";
+        btn.title = "Your Library is full. See Trace Unlimited for no limit.";
         btn.disabled = false;
         showCapacityRecoveryNotice(response.capacity, true);
         renderQuickAddButton(workKey);
@@ -6497,7 +6497,7 @@ function runKernelConnectAndSave(handle, workKey) {
   if (!collected || !collected.items || !collected.items.length) {
     kernelPendingFirstStory.commandInFlight = false;
     applyKernelConnectAndSavePresentation(handle, "Try again", "connect-and-save", false);
-    handle.title = "Trace could not read this story yet. Reload the page and try again.";
+    handle.title = "Trace couldn’t read this story yet. Reload the page and try again.";
     return;
   }
   var payload = {
@@ -6570,7 +6570,7 @@ function runKernelConnectAndSave(handle, workKey) {
       false,
     );
     handle.title = connected
-      ? "Trace did not confirm this save. Try again."
+      ? "Trace didn’t confirm this was saved. Try again."
       : "Connect Trace to save this story.";
   });
 }
@@ -6711,12 +6711,12 @@ function resetStoryHiddenPreferenceBtn(btn, hidden) {
   btn.className = "x-pbtn x-pbtn-ghost";
   btn.style.cssText = storySheetGhostButtonCss() + ";flex:0 0 auto";
   btn.title = hidden
-    ? "Show this work in lists on " + (isFFN() ? "FanFiction.net" : "AO3") + " again"
-    : "Hide this work in lists on " + (isFFN() ? "FanFiction.net" : "AO3");
+    ? "Show this story in lists on " + (isFFN() ? "FanFiction.net" : "AO3") + " again"
+    : "Hide this story in lists on " + (isFFN() ? "FanFiction.net" : "AO3");
   if (hidden) {
     btn.textContent = "Unhide";
   } else {
-    btn.setAttribute("aria-label", "Hide this work");
+    btn.setAttribute("aria-label", "Hide this story");
     btn.appendChild(storySheetSvgIcon("eyeoff"));
     btn.appendChild(document.createTextNode("Hide"));
   }
@@ -6769,7 +6769,7 @@ function bindStoryHiddenPreferenceAction(btn, workKey, entry) {
     setStorySheetControlPending(
       btn,
       true,
-      nextHidden ? "Hiding this work." : "Unhiding this work.",
+      nextHidden ? "Hiding…" : "Unhiding…",
     );
     btn.style.cssText = storySheetGhostButtonCss() + ";cursor:wait;color:var(--trace-page-secondary)";
     btn.textContent = "Saving…";
@@ -6814,7 +6814,7 @@ function bindStoryHiddenPreferenceAction(btn, workKey, entry) {
         setStorySheetControlPending(
           btn,
           false,
-          nextHidden ? "Work hidden from future listings." : "Work restored to listings.",
+          nextHidden ? "Hidden from " + (isFFN() ? "FanFiction.net" : "AO3") + " lists." : "Shown in " + (isFFN() ? "FanFiction.net" : "AO3") + " lists again.",
         );
         updateOptimisticStoryHiddenPreference(workKey, entry, nextHidden);
         renderQuickAddButton(workKey);
@@ -6899,7 +6899,7 @@ function renderStorySheet(sheet, view, workKey) {
 
   var description = document.createElement("p");
   description.id = "trace-story-sheet-description";
-  description.textContent = "Change your reading status or hide this work.";
+  description.textContent = "Change your reading status or hide this story.";
   description.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0";
   sheet.appendChild(description);
 
@@ -7023,7 +7023,7 @@ function renderStorySheet(sheet, view, workKey) {
     capacityManage.className = "x-pbtn";
     capacityManage.setAttribute("data-trace-open-trace", "1");
     configureCapacityLink(capacityManage, "manage");
-    capacityManage.textContent = "Manage library";
+    capacityManage.textContent = "Open Library";
     capacityManage.style.cssText = storySheetPrimaryButtonCss();
     bindTraceOpenLink(capacityManage);
     capacityActions.appendChild(capacityManage);
@@ -7165,7 +7165,7 @@ function renderStorySheet(sheet, view, workKey) {
     addBtn.setAttribute(QUICK_ADD_ATTR, workKey);
     addBtn.type = "button";
     addBtn.textContent = "+ Add to Trace";
-    addBtn.title = "Add this story to your Trace library";
+    addBtn.title = "Add to your Library";
     addBtn.style.cssText = storySheetPrimaryButtonCss() + ";flex:0 0 auto";
     addBtn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -7419,7 +7419,7 @@ function refreshFinishQualifyProjection(decision, result) {
 
 function sendFinishQualifyResolution(decision, workState, done) {
   if (!decision.entry || !decision.entry.entryId) {
-    done(false, "Could not save. Try again.");
+    done(false, "Couldn’t save. Try again.");
     return;
   }
   sendFinishQualifySignal(
@@ -7766,7 +7766,7 @@ function mountFinishQualifyRecovery(decision, view, workKey, flowState, message)
         function (ok, nextMessage, result) {
           if (!finishQualifyFlowIsCurrent(workKey, flowState)) return;
           if (!ok || !result) {
-            controls.fail(nextMessage || "Could not update. Try again or open Trace.");
+            controls.fail(nextMessage || "Couldn’t update. Try again or open Trace.");
             return;
           }
           controls.resolve();
@@ -8084,7 +8084,7 @@ function renderKernelProjectionUnavailable(workKey, anchor) {
     status: null,
     progress: null,
   });
-  handle.title = "Trace did not answer. Tap to check this story again.";
+  handle.title = "Trace didn’t answer. Tap to check this story again.";
   handle.disabled = false;
   applySheetVisibility(els.sheet, false);
   setStoryHandleDialogTrigger(handle, els.sheet, false);

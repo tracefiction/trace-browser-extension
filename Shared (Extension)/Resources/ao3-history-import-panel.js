@@ -15,24 +15,24 @@
   }
 
   var PAUSED = {
-    signed_out: ["Sign in to AO3 in this tab, then tap Carry on.", true],
-    challenge: ["AO3 wants to check this browser. Open any AO3 page, finish the check, then tap Carry on.", true],
-    rate_limited: ["AO3 asked Trace to slow down several times. Wait a while, then tap Carry on.", true],
-    unavailable: ["AO3 isn’t answering properly right now. Try Carry on later.", true],
-    server_error: ["AO3 isn’t answering properly right now. Try Carry on later.", true],
-    incomplete_page: ["AO3 isn’t answering properly right now. Try Carry on later.", true],
-    empty_page: ["AO3 isn’t answering properly right now. Try Carry on later.", true],
-    retry_later: ["AO3 asked Trace to wait a while. Tap Carry on later; Trace waits until AO3 is ready.", true],
-    network: ["Trace lost its connection. Check it, then tap Carry on.", true],
+    signed_out: ["Sign in to AO3 in this tab, then tap Continue.", true],
+    challenge: ["AO3 wants to check this browser. Open any AO3 page, finish the check, then tap Continue.", true],
+    rate_limited: ["AO3 asked Trace to slow down several times. Wait a while, then tap Continue.", true],
+    unavailable: ["AO3 isn’t answering properly right now. Tap Continue later.", true],
+    server_error: ["AO3 isn’t answering properly right now. Tap Continue later.", true],
+    incomplete_page: ["AO3 isn’t answering properly right now. Tap Continue later.", true],
+    empty_page: ["AO3 isn’t answering properly right now. Tap Continue later.", true],
+    retry_later: ["AO3 asked Trace to wait a while. Tap Continue later; Trace waits until AO3 is ready.", true],
+    network: ["Trace lost its connection. Check it, then tap Continue.", true],
     history_empty: ["Your AO3 History is empty or turned off. You can turn it on in AO3’s Preferences.", false],
-    history_off: ["Your AO3 History is turned off. Turn it on in AO3’s Preferences, then tap Carry on.", true],
-    storage_full: ["This device has no room to keep more. Free some space, then tap Carry on.", true],
-    storage_write_failed: ["Trace couldn’t keep what it found. Tap Carry on to try again.", true],
-    tab_gone: ["Open AO3 and tap Carry on.", true],
-    tab_not_ao3: ["Open AO3 and tap Carry on.", true],
-    tab_no_result: ["Open AO3 and tap Carry on.", true],
-    no_site_access: ["Trace isn’t allowed on AO3. Allow it, then tap Carry on.", true],
-    page_limit: ["Trace stopped at its limit of pages. Your stories so far are kept.", false],
+    history_off: ["Your AO3 History is turned off. Turn it on in AO3’s Preferences, then tap Continue.", true],
+    storage_full: ["This device has no room to keep more. Free some space, then tap Continue.", true],
+    storage_write_failed: ["Trace couldn’t keep what it found. Tap Continue to try again.", true],
+    tab_gone: ["Open AO3 and tap Continue.", true],
+    tab_not_ao3: ["Open AO3 and tap Continue.", true],
+    tab_no_result: ["Open AO3 and tap Continue.", true],
+    no_site_access: ["Trace isn’t allowed on AO3. Allow it, then tap Continue.", true],
+    page_limit: ["Trace stopped at its page limit. The stories it found are kept.", false],
   };
   var STAY = "Stay on this AO3 tab. If you switch tabs or apps, Trace waits and carries on when you’re back.";
   var CANT_READ = "Trace can’t read AO3’s History right now. Nothing was added to your Library.";
@@ -321,7 +321,7 @@
         : reason[0];
       lineTwo.textContent = plural(view.works || 0, "story", "stories") + " found so far.";
       lineTwo.hidden = !view.works;
-      setButton(primary, reason === null || reason[1] ? (busy ? "Carrying on…" : "Carry on") : "", "resume");
+      setButton(primary, reason === null || reason[1] ? (busy ? "Continuing…" : "Continue") : "", "resume");
       setButton(secondary, view.works ? (handoff ? "Open in Trace" : "Review what it found") : "", handoff ? "open" : "review");
       setButton(tertiary, "Stop and delete", "ask_delete");
       return;
@@ -329,7 +329,7 @@
     heading.textContent = "Your History is ready";
     var skipped = [];
     if (view.later) skipped.push(plural(view.later, "marked for later", "marked for later"));
-    if (view.deleted) skipped.push(plural(view.deleted, "deleted work left out", "deleted works left out"));
+    if (view.deleted) skipped.push(plural(view.deleted, "deleted story left out", "deleted stories left out"));
     if (view.unreadable) skipped.push(plural(view.unreadable, "row Trace couldn’t read", "rows Trace couldn’t read"));
     lineOne.textContent = plural(view.works || 0, "story", "stories") + " found." + (skipped.length ? " " + skipped.join(" · ") + "." : "");
     lineTwo.textContent = handoff

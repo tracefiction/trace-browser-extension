@@ -530,7 +530,7 @@ test("FFN WIP last chapter shows the compact question", () => {
   assert.ok(band);
   assert.equal(page.body.parentElement.nextElementSibling, band, "after the story wrapper, before the bottom rule");
   assert.match(band.textContent, /You’ve reached the latest chapter/);
-  assert.match(band.textContent, /Is this story complete on FFN\?/);
+  assert.match(band.textContent, /Is this story complete on FanFiction\.net\?/);
   assert.doesNotMatch(band.textContent, /reached the end/);
   const dismiss = band.querySelector("[data-trace-finish-dismiss]");
   assert.equal(dismiss.getAttribute("aria-label"), "Decide later");
