@@ -70,7 +70,7 @@ test("the Safari popup does not fall back to website sign-in", () => {
 
   assert.match(popupHtml, /Checking extension status/);
   assert.doesNotMatch(popupHtml, /href="https:\/\/tracefiction\.com/);
-  assert.match(popup, /Signing in on tracefiction\.com in Safari does not connect/);
+  assert.match(popup, /Sign in to the Trace app, then come back and tap \$\{connectVerb\}\. Signing in on the Trace website doesn’t connect Safari\./);
   assert.match(popup, /TRACE_SESSION_ACTION/);
   assert.match(popup, /traceauth:\/\/open\?destination=extension-connect/);
   assert.match(sync, /TRACE_CREDENTIAL_GRANT_REQUEST/);

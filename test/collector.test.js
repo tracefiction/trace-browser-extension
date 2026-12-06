@@ -1213,7 +1213,7 @@ test("Library full opens the app on iPhone and iPad or else the site", () => {
       dom.window.document.querySelectorAll("[data-trace-capacity-notice] a"),
     );
     const upgrade = links.find((link) => link.textContent === "See Trace Unlimited");
-    const manage = links.find((link) => link.textContent === "Manage library");
+    const manage = links.find((link) => link.textContent === "Open Library");
     assert.equal(upgrade.getAttribute("href"), upgradeUrl);
     assert.equal(manage.getAttribute("href"), manageUrl);
     assert.equal(upgrade.getAttribute("target"), target);
@@ -1404,7 +1404,7 @@ test("handle asks to reconnect only previously connected readers", () => {
 
   assert.equal(hooks.storyHeadline(returning), "Reconnect Trace");
   assert.equal(hooks.handleDisplay(returning), "Reconnect Trace");
-  assert.equal(hooks.storyCaption(returning), "Your session needs a refresh.");
+  assert.equal(hooks.storyCaption(returning), "Open Trace to reconnect.");
 
   assert.equal(hooks.storyHeadline(firstTime), "Connect Trace");
   assert.equal(hooks.handleDisplay(firstTime), "Connect Trace");
@@ -3830,7 +3830,7 @@ test("auto-track failure uses the compact error states", () => {
       assert.equal(sheet.getAttribute("data-trace-open"), "1");
       assert.match(sheet.textContent || "", /wasn’t added/i);
       assert.match(sheet.textContent || "", /See Trace Unlimited/i);
-      assert.match(sheet.textContent || "", /Manage library/i);
+      assert.match(sheet.textContent || "", /Open Library/i);
     }
     if (item.response.error === "auth_expired") {
       handle.click();
@@ -4196,7 +4196,7 @@ test("bottom sheet traps focus and restores on Escape or click out", async () =>
   assert.ok(title);
   assert.match(title.textContent || "", /Accessible AO3 Work/i);
   assert.ok(description);
-  assert.match(description.textContent || "", /reading status or hide this work/i);
+  assert.match(description.textContent || "", /reading status or hide this story/i);
   const statusGroup = sheet.querySelector("[data-trace-status-choices] [role='radiogroup']");
   const ratingGroup = sheet.querySelector("[data-trace-rating-control] [role='group']");
   assert.equal(
@@ -4797,7 +4797,7 @@ test("sheet shows status editing only for entries with an entryId", () => {
     const header = sheet.querySelector("[data-trace-management-header]");
     assert.ok(header);
     assert.match(header.className || "", /\bx-sheet-head\b/);
-    assert.match(header.textContent || "", /·\s*FFN/i);
+    assert.match(header.textContent || "", /·\s*FanFiction\.net/i);
     assert.doesNotMatch(header.textContent || "", /Trace\s*·/i);
     assert.ok(sheet.querySelector(".x-sheet-body"));
     assert.ok(sheet.querySelector(".x-sheet-foot"));
@@ -4821,7 +4821,7 @@ test("sheet shows status editing only for entries with an entryId", () => {
     assert.ok(hideBtn);
     assert.doesNotMatch(hideBtn.className || "", /\bicon-only\b/);
     assert.match(hideBtn.textContent || "", /Hide/i);
-    assert.equal(hideBtn.getAttribute("aria-label"), "Hide this work");
+    assert.equal(hideBtn.getAttribute("aria-label"), "Hide this story");
     assert.deepEqual(
       Array.from(choices.querySelectorAll("[data-trace-status-choice]")).map((button) => button.textContent),
       ["Saved", "Reading", "Caught up", "Paused", "Finished", "Dropped"],
@@ -6939,7 +6939,7 @@ test("FFN mobile status failure after add keeps saved state", () => {
   assert.equal(sheet.getAttribute("data-trace-open"), "1");
   assert.equal(sheet.getAttribute("aria-hidden"), "false");
   assert.match(sheet.textContent || "", /Saved/i);
-  assert.match(sheet.textContent || "", /Could not update. Try again./i);
+  assert.match(sheet.textContent || "", /Couldn’t update. Try again./i);
 });
 
 test("FFN mobile sheet shows status, progress, context and hidden", () => {
