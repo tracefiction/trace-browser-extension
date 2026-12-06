@@ -1,6 +1,6 @@
 {
   "name": "trace-browser-extension",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "private": true,
   "description": "Source for the Trace extension on Chrome, Edge, Firefox and Safari",
   "scripts": {
@@ -11,7 +11,7 @@
     "build:safari": "npm run build:core && TRACE_BUILD_MODE=release TRACE_IOS_EARNED_PERMISSION_ONBOARDING=1 TRACE_NATIVE_IMPORT_CONTRACT=trace-native-library-import-v1 TRACE_AO3_HISTORY_IMPORT=${TRACE_AO3_HISTORY_IMPORT:-1} TRACE_KEEP_A_COPY=${TRACE_KEEP_A_COPY:-1} TRACE_API_BASE=https://api.tracefiction.com TRACE_WEB_ORIGIN=https://www.tracefiction.com node scripts/build.mjs",
     "build:keep-a-copy": "node scripts/build-keep-a-copy.mjs",
     "package:keep-a-copy": "node scripts/package-keep-a-copy.mjs",
-    "build:release": "npm run build:core && TRACE_BUILD_MODE=release TRACE_AO3_HISTORY_IMPORT=${TRACE_AO3_HISTORY_IMPORT:-1} node scripts/build.mjs",
+    "build:release": "npm run build:core && TRACE_BUILD_MODE=release TRACE_AO3_HISTORY_IMPORT=${TRACE_AO3_HISTORY_IMPORT:-1} TRACE_KEEP_A_COPY=${TRACE_KEEP_A_COPY:-1} node scripts/build.mjs",
     "package:chrome": "npm run build:release && npm run zip:chrome",
     "package:firefox": "npm run build:release && npm run zip:firefox",
     "zip:chrome": "node scripts/zip-store.mjs chrome",

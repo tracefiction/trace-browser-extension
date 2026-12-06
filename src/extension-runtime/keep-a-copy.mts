@@ -39,6 +39,8 @@ export const KEEP_A_COPY_MESSAGE = {
   stopBackup: "KEEP_A_COPY_STOP_BACKUP",
   resumeBackup: "KEEP_A_COPY_RESUME_BACKUP",
   retrySkipped: "KEEP_A_COPY_RETRY_SKIPPED",
+  pause: "KEEP_A_COPY_PAUSE",
+  resume: "KEEP_A_COPY_RESUME",
 } as const;
 export const AO3_ORIGIN = "https://archiveofourown.org";
 declare const __KEEP_A_COPY_FOLDER__: string | undefined;
@@ -602,6 +604,7 @@ export interface KeepState {
   signedOutSeen?: true;
   checkedAt?: Record<string, number>;
   contradicted?: Record<string, number>;
+  held?: true;
   pacer: {
     dueAt: number;
     window: { startedAt: number; reads: number };
@@ -684,6 +687,7 @@ export interface KeepPorts {
   quiet?(on: boolean): void;
   skipped?(workId: string, code: SkipCode): void;
   answered?(wait: AO3Wait | null): void;
+  turn?(): Promise<number | null>;
   readonly ownerLists?: boolean;
 }
 
@@ -707,6 +711,11 @@ export interface BackupView {
   readonly estimateMs: number | null;
 }
 
+export interface FirstCopyView {
+  readonly left: number;
+  readonly estimateMs: number | null;
+}
+
 export interface KeepView {
   readonly settings: Settings;
   readonly user: string | null;
@@ -720,6 +729,8 @@ export interface KeepView {
   readonly backup: BackupView | null;
   readonly lastCopyAt: number | null;
   readonly htmlInstead: boolean;
+  readonly held: boolean;
+  readonly first: FirstCopyView | null;
 }
 
 function isState(value: unknown): value is KeepState {
@@ -839,7 +850,16 @@ export class KeepACopy {
       backup: this.#backupView(state, stopped !== null, now),
       lastCopyAt: works.reduce<number | null>((last, work) => (work.copy && work.copy.savedAt > (last ?? 0) ? work.copy.savedAt : last), null),
       htmlInstead: pacer.htmlFor === state.settings.format,
+      held: state.held === true,
+      first: this.#firstView(state, stopped !== null),
     };
+  }
+
+  #firstView(state: KeepState, siteStopped: boolean): FirstCopyView | null {
+    if (backupOf(state)) return null;
+    const left = batchLeft(state);
+    if (left === 0) return null;
+    return { left, estimateMs: siteStopped || state.held ? null : left * WORK_PACE_MS };
   }
 
   #backupView(state: KeepState, siteStopped: boolean, now: number): BackupView | null {
@@ -887,6 +907,7 @@ export class KeepACopy {
 
   #switchedOff(state: KeepState): void {
     state.user = null;
+    delete state.held;
     if (state.run?.status === "running") this.#endRun(state, state.run, false);
     if (state.run) state.run = { ...state.run, user: "" };
     delete state.checkedAt;
@@ -1010,6 +1031,20 @@ export class KeepACopy {
     return this.#serial((state) => {
       const run = backupOf(state);
       if (run) delete run.held;
+      this.#setQuiet(this.#quietFor(state));
+    });
+  }
+
+  pause(): Promise<void> {
+    return this.#serial((state) => {
+      if (state.settings.enabled) state.held = true;
+      this.#setQuiet(this.#quietFor(state));
+    });
+  }
+
+  resume(): Promise<void> {
+    return this.#serial((state) => {
+      delete state.held;
       this.#setQuiet(this.#quietFor(state));
     });
   }
@@ -1168,7 +1203,7 @@ export class KeepACopy {
   #batchRunning(state: KeepState): boolean {
     const now = this.ports.clock.now();
     if (!state.settings.enabled || (state.pacer.stopped && state.pacer.stopped.until > now)) return false;
-    if (backupOf(state)?.held) return false;
+    if (backupOf(state)?.held || state.held) return false;
     return (state.run?.purpose === "backup" && state.run.status === "running") || state.queue.some((queued) => queued.batch);
   }
 
@@ -1187,6 +1222,7 @@ export class KeepACopy {
     const pacer = state.pacer;
     if (this.#scope === null || !state.settings.enabled) return null;
     if (state.pending) return this.#settle(state, state.pending);
+    if (state.held) return null;
     if (pacer.stopped) {
       if (now < pacer.stopped.until) return pacer.stopped.code === "format_off" && state.queue.length === 0 && state.run?.status !== "running" ? null : pacer.stopped.until - now;
       pacer.stopped = null;
@@ -1246,6 +1282,8 @@ export class KeepACopy {
       this.#drop(state, item.workId);
       return 0;
     }
+    const turnAt = await this.ports.turn?.();
+    if (typeof turnAt === "number" && turnAt > now) return turnAt - now;
     const gap = pace === "reader" ? Math.max(PAGE_GAP_MS + Math.floor(this.ports.random() * PAGE_GAP_JITTER_MS), pacer.wideGap ?? 0) : REQUEST_GAP_MS;
     pacer.dueAt = now + gap;
     pacer.window.reads += 1;

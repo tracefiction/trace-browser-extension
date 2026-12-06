@@ -1467,6 +1467,7 @@ export class SessionRuntimeController {
     readonly accountId: string;
     readonly overlay: AccountOverlay;
     readonly libraryCount: number | null;
+    readonly keepACopy: boolean;
   } | null> {
     await this.start();
     if (this.snapshot().state !== "connected") return null;
@@ -1476,6 +1477,7 @@ export class SessionRuntimeController {
       accountId: accountData.scope.accountId,
       overlay: accountData.overlay,
       libraryCount: accountData.summary?.libraryCount ?? null,
+      keepACopy: accountData.summary?.keepACopy === true,
     });
   }
 
@@ -2156,6 +2158,7 @@ export class SessionRuntimeController {
       libraryLimit: accountData?.summary?.libraryLimit ?? null,
       activeTab,
       pro: accountData?.summary?.pro === true,
+      keepACopy: accountData?.summary?.keepACopy === true,
       capacity: publicCapacityRecovery(accountData),
       autoTrackEnabled: preferences.prefAutoTrackEnabled !== false,
       libraryInlayEnabled: preferences.prefLibraryInlayEnabled !== false,

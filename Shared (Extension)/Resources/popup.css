@@ -156,6 +156,17 @@ body[data-trace-earned-permission="true"] {
     overflow-y: auto;
 }
 
+/* Desktop browsers cap a popup at 600px tall and do not scroll it themselves. */
+body:not([data-trace-platform="ios"]):not([data-trace-earned-permission="true"]) .popup {
+    max-height: 600px;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+body:not([data-trace-platform="ios"]):not([data-trace-earned-permission="true"]) .popup > * {
+    flex-shrink: 0;
+}
+
 body[data-trace-earned-permission="true"] .popup-sheet,
 body[data-trace-earned-permission="true"] .popup-local-settings,
 body[data-trace-earned-permission="true"] .popup-pro-settings,
@@ -385,6 +396,26 @@ body[data-trace-popup-state="connected_saved"] .popup-sheet {
     background-image: radial-gradient(circle at 13px 50%, var(--switch-thumb) 0 10.5px, transparent 11px);
     box-shadow: inset 0 0 0 1px var(--control-edge);
     cursor: pointer;
+}
+
+.popup-keep-a-copy-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 14px 8px;
+}
+
+.popup-keep-a-copy-actions[hidden] {
+    display: none;
+}
+
+.popup-keep-a-copy-pause {
+    min-height: 32px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--action);
+    cursor: pointer;
+    font: 500 0.765em/1.2 var(--trace-font);
 }
 
 .popup-switch-row input:checked {

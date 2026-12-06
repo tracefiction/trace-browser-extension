@@ -1,7 +1,8 @@
 import type { AccountOverlay, LibraryOverlayEntry } from "../extension-core/index.mjs";
 import { ACCOUNT_PROJECTION_REVISION_KEY } from "./runtime-messages.mjs";
-import { KEEP_A_COPY_MESSAGE, type KeepACopy, type LibraryList, type Settings } from "./keep-a-copy.mjs";
+import { KEEP_A_COPY_MESSAGE, WORK_PACE_MS, type KeepACopy, type LibraryList, type Settings } from "./keep-a-copy.mjs";
 import { ensureAlarm, installKeepACopy, type Extension } from "./keep-a-copy-runtime.mjs";
+import type { Turn } from "./keep-a-copy-turns.mjs";
 
 export const KEEP_A_COPY_PREF_KEY = "prefKeepACopyEnabled";
 export const LIBRARY_SYNC_ALARM = "trace-keep-a-copy-library";
@@ -9,6 +10,12 @@ export const LIBRARY_SYNC_MINUTES = 15;
 export const LIBRARY_MAX_ENTRIES = 10_000;
 export const LIBRARY_WHOLE_BELOW = 9_500;
 export const KEEP_A_COPY_OFFSCREEN_DOCUMENT = "keep-a-copy-offscreen.html";
+/** When the popup asked for the permission: a grant within this long turns Keep a Copy on, even if the popup has closed. */
+export const KEEP_A_COPY_WISH_KEY = "keepACopyWantedAt";
+export const KEEP_A_COPY_WISH_MS = 5 * 60_000;
+export const KEEP_A_COPY_PREVIEW = "KEEP_A_COPY_PREVIEW";
+export const KEEP_A_COPY_PERMISSIONS: readonly string[] = ["downloads", "downloads.ui", "offscreen"];
+export const KEEP_A_COPY_PAGE_SCRIPT_ID = "trace-keep-a-copy-page";
 
 export const LIBRARY_DEFAULTS: Settings = {
   enabled: false,
@@ -43,6 +50,8 @@ export interface LibrarySnapshot {
   readonly accountId: string;
   readonly overlay: AccountOverlay;
   readonly libraryCount: number | null;
+  /** The server's switch for Keep a Copy in this extension. Off holds the queue where it is. */
+  readonly keepACopy: boolean;
 }
 
 export function libraryList(overlay: AccountOverlay, libraryCount: number | null): LibraryList {
@@ -65,6 +74,8 @@ export interface LibraryCopiesDeps {
   library(refresh: boolean): Promise<LibrarySnapshot | null>;
   readPref(): Promise<boolean>;
   alarm(on: boolean): void;
+  running?(on: boolean): void;
+  released?(): Promise<void>;
 }
 
 export class TraceLibraryCopies {
@@ -92,25 +103,39 @@ export class TraceLibraryCopies {
       if (on) throw error;
     });
     this.deps.alarm(on);
-    if (on) await this.sync(refresh);
-    else for (const scope of await this.deps.scopes().catch(() => [])) await this.deps.engine.switchOff(scope).catch(() => undefined);
+    if (on) {
+      await this.sync(refresh);
+      return;
+    }
+    this.deps.running?.(false);
+    for (const scope of await this.deps.scopes().catch(() => [])) await this.deps.engine.switchOff(scope).catch(() => undefined);
+    if (!this.#on) await this.deps.released?.().catch(() => undefined);
   }
 
   sync(refresh: boolean): Promise<void> {
     return this.#queue(async () => {
       if (!this.#on) return;
       const library = await this.deps.library(refresh).catch(() => null);
-      if (library === null) return;
+      if (library === null || !this.#on) return;
+      if (!library.keepACopy) {
+        await this.deps.engine.useScope(null);
+        this.deps.running?.(false);
+        return;
+      }
       await this.deps.engine.useScope(library.accountId);
       await this.deps.engine.updateSettings({ enabled: this.#on });
       if (!this.#on) return;
       await this.deps.engine.syncLibrary(libraryList(library.overlay, library.libraryCount));
+      this.deps.running?.(true);
       this.deps.wake();
     });
   }
 
   accountLeft(): Promise<void> {
-    return this.#queue(() => this.deps.engine.useScope(null));
+    return this.#queue(async () => {
+      this.deps.running?.(false);
+      await this.deps.engine.useScope(null);
+    });
   }
 
   #queue(task: () => Promise<void>): Promise<void> {
@@ -120,9 +145,37 @@ export class TraceLibraryCopies {
   }
 }
 
+interface PermissionSet {
+  readonly permissions?: readonly string[];
+}
+
+export interface PageScriptRegistration {
+  readonly id: string;
+  readonly matches: readonly string[];
+  readonly excludeMatches: readonly string[];
+  readonly js: readonly string[];
+  readonly runAt: "document_idle";
+  readonly persistAcrossSessions: boolean;
+}
+
 interface TraceExtension extends Extension {
+  readonly runtime: Extension["runtime"] & {
+    getManifest?(): { optional_permissions?: readonly string[] };
+    getPlatformInfo?(): Promise<{ os?: string }>;
+  };
   readonly storage: Extension["storage"] & {
     readonly onChanged: { addListener(listener: (changes: Record<string, { newValue?: unknown }>, area: string) => void): void };
+  };
+  readonly permissions?: {
+    contains(permissions: PermissionSet): Promise<boolean>;
+    remove(permissions: PermissionSet): Promise<boolean>;
+    readonly onAdded?: { addListener(listener: (permissions: PermissionSet) => void): void };
+    readonly onRemoved?: { addListener(listener: (permissions: PermissionSet) => void): void };
+  };
+  readonly scripting?: {
+    registerContentScripts(scripts: readonly PageScriptRegistration[]): Promise<unknown>;
+    unregisterContentScripts(filter: { ids: readonly string[] }): Promise<unknown>;
+    getRegisteredContentScripts(filter?: { ids: readonly string[] }): Promise<readonly { id: string }[]>;
   };
 }
 
@@ -131,33 +184,124 @@ export interface TraceLibrarySource {
   whenAccountLeaves(cleanup: () => Promise<void>): void;
 }
 
-export function installTraceKeepACopy(extension: TraceExtension, source: TraceLibrarySource): TraceLibraryCopies {
+export interface TraceKeepACopyOptions {
+  /** Keep a Copy's page script on AO3, registered only while it runs. */
+  readonly pageScript?: PageScriptRegistration | null;
+  /** Keep a Copy's side of AO3 turns shared with the History import. */
+  readonly turn?: Turn | null;
+}
+
+export function keepACopyPermissions(manifest: { optional_permissions?: readonly string[] } | undefined): string[] {
+  const optional = Array.isArray(manifest?.optional_permissions) ? manifest.optional_permissions : [];
+  return KEEP_A_COPY_PERMISSIONS.filter((permission) => optional.includes(permission));
+}
+
+export function installTraceKeepACopy(extension: TraceExtension, source: TraceLibrarySource, options: TraceKeepACopyOptions = {}): TraceLibraryCopies {
   const { engine, scopes, wake } = installKeepACopy(extension, {
     defaults: LIBRARY_DEFAULTS,
-    answers: [KEEP_A_COPY_MESSAGE.page, KEEP_A_COPY_MESSAGE.view],
+    answers: [KEEP_A_COPY_MESSAGE.page, KEEP_A_COPY_MESSAGE.view, KEEP_A_COPY_MESSAGE.pause, KEEP_A_COPY_MESSAGE.resume],
     idleAlarm: false,
     offscreenDocument: KEEP_A_COPY_OFFSCREEN_DOCUMENT,
     scope: null,
+    ...(options.turn ? { turn: options.turn } : {}),
   });
+  let wanted: string[] = [];
+  try {
+    wanted = keepACopyPermissions(extension.runtime.getManifest?.());
+  } catch {
+  }
+  const local = extension.storage.local as TraceExtension["storage"]["local"] & { remove?(key: string): Promise<void> };
+  const read = async (key: string): Promise<unknown> => (await local.get(key))[key];
+  const granted = async (): Promise<boolean> => {
+    if (wanted.length === 0) return extension.downloads !== undefined;
+    if (!extension.permissions) return false;
+    return (await extension.permissions.contains({ permissions: wanted }).catch(() => false)) === true;
+  };
+  const android = Promise.resolve()
+    .then(() => extension.runtime.getPlatformInfo?.())
+    .then((info) => info?.os === "android", () => false);
+  const wishFresh = async (): Promise<boolean> => {
+    const at = await read(KEEP_A_COPY_WISH_KEY).catch(() => null);
+    const now = Date.now();
+    return typeof at === "number" && at <= now + 60_000 && now - at <= KEEP_A_COPY_WISH_MS;
+  };
+  const readPref = async (): Promise<boolean> => {
+    if ((await read(KEEP_A_COPY_PREF_KEY)) !== true) return false;
+    if (!(await android) && (await granted())) return true;
+    await local.set({ [KEEP_A_COPY_PREF_KEY]: false }).catch(() => undefined);
+    return false;
+  };
+
+  const pageScript = options.pageScript ?? null;
+  let registration: Promise<void> = Promise.resolve();
+  const running = (on: boolean) => {
+    const scripting = extension.scripting;
+    if (!pageScript || !scripting) return;
+    registration = registration.then(async () => {
+      const listed = await scripting.getRegisteredContentScripts({ ids: [pageScript.id] }).catch(() => null);
+      if (listed === null) return;
+      const there = listed.some((script) => script.id === pageScript.id);
+      if (on && !there) await scripting.registerContentScripts([pageScript]);
+      else if (!on && there) await scripting.unregisterContentScripts({ ids: [pageScript.id] });
+    }).catch(() => undefined);
+  };
+
   const copies = new TraceLibraryCopies({
     engine,
     scopes,
     wake,
     library: (refresh) => source.librarySnapshot(refresh),
-    readPref: async () => (await extension.storage.local.get(KEEP_A_COPY_PREF_KEY))[KEEP_A_COPY_PREF_KEY] === true,
+    readPref,
     alarm(on) {
       if (on) void ensureAlarm(extension.alarms, LIBRARY_SYNC_ALARM, LIBRARY_SYNC_MINUTES).catch(() => undefined);
       else void Promise.resolve(extension.alarms.clear?.(LIBRARY_SYNC_ALARM)).catch(() => undefined);
     },
+    running,
+    async released() {
+      const permissions = extension.permissions;
+      if (wanted.length === 0 || !permissions) return;
+      if ((await read(KEEP_A_COPY_PREF_KEY)) === true || (await wishFresh())) return;
+      if (!(await permissions.contains({ permissions: ["downloads"] }).catch(() => false))) return;
+      await Promise.resolve(extension.downloads?.setUiOptions?.({ enabled: true })).catch(() => undefined);
+      await permissions.remove({ permissions: wanted }).catch(() => false);
+    },
   });
+  let prefTail: Promise<void> = Promise.resolve();
+  const prefChanged = () => {
+    prefTail = prefTail.then(async () => copies.prefChanged(await readPref().catch(() => false))).catch(() => undefined);
+  };
   source.whenAccountLeaves(() => copies.accountLeft());
   extension.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === LIBRARY_SYNC_ALARM) void copies.sync(true).catch(() => undefined);
   });
   extension.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
-    if (KEEP_A_COPY_PREF_KEY in changes) void copies.prefChanged(changes[KEEP_A_COPY_PREF_KEY]?.newValue === true).catch(() => undefined);
+    if (KEEP_A_COPY_PREF_KEY in changes) prefChanged();
     else if (ACCOUNT_PROJECTION_REVISION_KEY in changes) void copies.sync(true).catch(() => undefined);
+  });
+  extension.permissions?.onAdded?.addListener((added) => {
+    if (!added.permissions?.includes("downloads")) return;
+    void (async () => {
+      if (!(await wishFresh()) || !(await granted())) return;
+      // One write, so nothing reads the wish gone and the switch still off.
+      await local.set({ [KEEP_A_COPY_PREF_KEY]: true, [KEEP_A_COPY_WISH_KEY]: null });
+    })().catch(() => undefined);
+  });
+  extension.permissions?.onRemoved?.addListener((removed) => {
+    if (!removed.permissions?.some((permission) => wanted.includes(permission))) return;
+    void (async () => {
+      if ((await read(KEEP_A_COPY_PREF_KEY)) === true) await local.set({ [KEEP_A_COPY_PREF_KEY]: false });
+    })().catch(() => undefined);
+  });
+  extension.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== extension.runtime.id || (message as { type?: unknown } | null)?.type !== KEEP_A_COPY_PREVIEW) return;
+    void (async () => {
+      const library = await source.librarySnapshot(false).catch(() => null);
+      if (library === null) return null;
+      const stories = libraryList(library.overlay, library.libraryCount).keep.length;
+      return { stories, estimateMs: stories * WORK_PACE_MS };
+    })().then(respond, () => respond(null));
+    return true;
   });
   void copies.start().catch(() => undefined);
   return copies;

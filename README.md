@@ -36,7 +36,7 @@ The Trace iPhone app's share sheet uses the same reading code. When you share an
 
 ## The pages it fetches, and why
 
-Most of the time the extension only looks at the page you have open. In four cases it fetches another page itself, always from your own AO3 or FanFiction.net tab, as if you'd opened the page. You can turn off the two summary lookups with **Improve story details** in the popup. The other two only happen when you press something.
+Most of the time the extension only looks at the page you have open. In four cases it fetches another page itself, always from your own AO3 or FanFiction.net tab, as if you'd opened the page. You can turn off the two summary lookups with **Improve story details** in the popup. The other two only happen when you press something. Keep a Copy, below, also fetches from AO3, but only while you have it turned on.
 
 ### FanFiction.net summaries
 
@@ -57,6 +57,18 @@ When you import your AO3 History, Trace reads each page of it from your AO3 tab.
 On a computer you don't have to wait for the whole History. AO3 lists it newest first. Once Trace has read back past 1 January, a button that names the year, such as **Review 2026 in Trace**, hands over the stories you last opened since then while Trace reads the rest. Stories you marked for later aren't among them. In January it goes back to 1 January of the year before. When the read finishes, **Review in Trace** hands over the whole History in its place. Each time, Trace's page is also told whether it has the whole History or only the year, when the read began, how far back it has got, and how many rows were deleted stories or couldn't be read.
 
 If your History is turned off, AO3 sends you to your Preferences instead of the listing. Trace then tells you it's off, and reads nothing.
+
+### Keep a Copy
+
+Keep a Copy saves AO3's own EPUB of each AO3 story in your Library to Downloads › Trace on your computer, and saves it again when the story updates. Stories you've marked Dropped aren't copied. It's off until you turn it on in the popup.
+
+On Chrome, Edge and Firefox, turning it on asks your browser for permission to save downloads (Chrome and Edge call it "Manage your downloads"). Trace doesn't have that permission until you say yes, and gives it back when you turn Keep a Copy off. On Chrome and Edge the same question covers hiding the download bubble while a file saves, and a hidden page that lets the background script hand the file to the browser. It isn't offered on Firefox for Android yet. In Safari it works through the Trace app instead, as described in [keep-a-copy-native-protocol.md](docs/keep-a-copy-native-protocol.md).
+
+It fetches from the background script rather than your tab: the story's page and AO3's file signed out, one request at a time, at about the pace of the History import. A story AO3 only shows to signed-in readers is read from its Chapter Index with your AO3 sign-in. Before you turn it on, the popup says how many stories it will copy and roughly how long the first copy takes, and while that runs you can pause it.
+
+It takes turns with the History import, so the two never ask AO3 at the same time. When AO3 asks one of them to wait, the other waits too.
+
+Nothing Keep a Copy reads or saves is sent to Trace. Trace's server has a switch that can stop it for everyone, in case AO3 ever needs me to. Your files stay where they are.
 
 There's more on the limits and timings in [docs/technical-notes.md](docs/technical-notes.md).
 

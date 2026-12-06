@@ -7,7 +7,11 @@ const PREF_AO3_SAVED_FILTERS_KEY = "prefAo3SavedFiltersEnabled";
 const PREF_METADATA_IMPROVE_KEY = "prefMetadataImproveEnabled";
 const PREF_KEEP_A_COPY_KEY = "prefKeepACopyEnabled";
 const KEEP_A_COPY_AVAILABLE =
-  globalThis.TRACE_KEEP_A_COPY === true && Boolean(ext?.downloads);
+  globalThis.TRACE_KEEP_A_COPY === true && globalThis.TRACE_KEEP_A_COPY_DOWNLOADS === true;
+const KEEP_A_COPY_WISH_KEY = "keepACopyWantedAt";
+// Long enough that the browser's question is answered or gone.
+const KEEP_A_COPY_WISH_ANSWERED_MS = 60_000;
+const KEEP_A_COPY_API_PERMISSIONS = ["downloads", "downloads.ui", "offscreen"];
 const TRACE_USER_PRO_KEY = "traceUserPro";
 const TRACE_FIRST_SAVE_SEEN_KEY = "traceFirstSaveSeen";
 const TRACE_LIBRARY_COUNT_KEY = "traceLibraryCount";
@@ -220,6 +224,7 @@ const popupModel = {
   activeTab: { kind: "unknown" },
   capacity: null,
   nativeImport: false,
+  keepACopy: false,
 };
 
 function usefulActionUrl(rawUrl) {
@@ -622,25 +627,61 @@ function applyProUi(pro, autoTrack, libraryInlay, metadataImprove) {
 }
 
 const KEEP_A_COPY_OFF_LINE = "Keep AO3’s EPUB of your Library stories, in Downloads › Trace";
+const KEEP_A_COPY_DECLINED_LINE = "Keep a Copy needs your browser’s permission to save downloads. Turn it on again to allow it.";
+let keepACopyPreview = null;
+let keepACopyDeclined = false;
+let keepACopyAsking = false;
+let keepACopyOnAndroid = null;
+// Not offered on Firefox for Android until it has been tried there.
+if (KEEP_A_COPY_AVAILABLE) {
+  (async () => {
+    if (typeof ext?.runtime?.getPlatformInfo !== "function") return false;
+    try {
+      return (await extensionPromiseCall(ext.runtime, "getPlatformInfo"))?.os === "android";
+    } catch {
+      return false;
+    }
+  })().then((android) => {
+    keepACopyOnAndroid = android;
+    renderKeepACopy();
+  });
+}
 
 function keepACopyTime(at) {
   return new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 function keepACopyWhen(at) {
-  const day = (date) => date.toDateString();
   const then = new Date(at);
   const today = new Date();
+  const day = (d) => d.toDateString();
   if (day(then) === day(today)) return keepACopyTime(at);
   today.setDate(today.getDate() - 1);
   if (day(then) === day(today)) return `yesterday, ${keepACopyTime(at)}`;
   return `${then.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${keepACopyTime(at)}`;
 }
 
+function keepACopyDuration(ms) {
+  const minutes = Math.max(0, Math.round(Number(ms) / 60_000));
+  if (minutes < 5) return "a few minutes";
+  if (minutes < 55) return `about ${Math.round(minutes / 5) * 5} minutes`;
+  const hours = Math.max(1, Math.round(minutes / 60));
+  return `about ${hours} ${hours === 1 ? "hour" : "hours"}`;
+}
+
+function keepACopyOffLine() {
+  if (keepACopyDeclined) return KEEP_A_COPY_DECLINED_LINE;
+  const stories = Math.max(0, Number(keepACopyPreview?.stories) || 0);
+  if (stories === 0) return KEEP_A_COPY_OFF_LINE;
+  const count = `${stories.toLocaleString("en-US")} AO3 ${stories === 1 ? "story" : "stories"}`;
+  return `Keep AO3’s EPUB of your ${count}, in Downloads › Trace. Copying ${stories === 1 ? "it" : "them"} the first time takes ${keepACopyDuration(keepACopyPreview.estimateMs)}.`;
+}
+
 function keepACopyLine(view) {
   const kept = Math.max(0, Number(view.kept) || 0);
   const withCopy = Math.min(kept, Math.max(0, Number(view.withCopy) || 0));
   const count = `${withCopy.toLocaleString("en-US")} of ${kept.toLocaleString("en-US")}`;
+  if (view.held === true) return `Paused · ${count} ${kept === 1 ? "story" : "stories"}`;
   if (view.stopped?.code === "save_failed") return "Paused: several files could not be saved. Trace tries again later.";
   if (view.stopped?.code === "unreadable") return `Several stories in a row couldn’t be copied. Copying starts again at ${keepACopyTime(view.stopped.until)}.`;
   if (view.stopped?.code === "format_off") return "AO3 isn’t offering EPUB downloads right now";
@@ -648,8 +689,24 @@ function keepACopyLine(view) {
   if (view.stopped) return `Paused by AO3 until ${keepACopyTime(view.stopped.until)}`;
   if (kept === 0) return KEEP_A_COPY_OFF_LINE;
   if (view.htmlInstead === true) return `Saving HTML copies while AO3 isn’t offering EPUB · ${count}`;
+  const left = Number(view.first?.estimateMs);
+  if (view.first && Number.isFinite(left) && left > 0) return `${count} ${kept === 1 ? "story" : "stories"} · ${keepACopyDuration(left)} left`;
   const last = Number(view.lastCopyAt) > 0 ? ` · last copy ${keepACopyWhen(view.lastCopyAt)}` : "";
   return `${count} ${kept === 1 ? "story" : "stories"}${last}`;
+}
+
+function keepACopyShown() {
+  return KEEP_A_COPY_AVAILABLE && popupModel.keepACopy === true && keepACopyOnAndroid === false;
+}
+
+function renderKeepACopyActions(view) {
+  const actions = document.getElementById("popup-keep-a-copy-actions");
+  const pause = document.getElementById("popup-keep-a-copy-pause");
+  if (!actions || !pause) return;
+  const held = view?.held === true;
+  actions.hidden = !view || !(held || view.first);
+  pause.textContent = held ? "Resume" : "Pause";
+  pause.dataset.action = held ? "resume" : "pause";
 }
 
 function renderKeepACopy() {
@@ -657,19 +714,102 @@ function renderKeepACopy() {
   const input = document.getElementById("pref-keep-a-copy");
   const detail = document.getElementById("popup-keep-a-copy-detail");
   if (!row || !input || !detail) return;
-  row.hidden = !KEEP_A_COPY_AVAILABLE;
-  if (!KEEP_A_COPY_AVAILABLE) return;
-  ext.storage.local.get([PREF_KEEP_A_COPY_KEY], (r) => {
+  const shown = keepACopyShown();
+  row.hidden = !shown;
+  if (!shown) {
+    renderKeepACopyActions(null);
+    return;
+  }
+  ext.storage.local.get([PREF_KEEP_A_COPY_KEY, KEEP_A_COPY_WISH_KEY], (r) => {
     if (ext.runtime.lastError) return;
     input.checked = r?.[PREF_KEEP_A_COPY_KEY] === true;
     updatePreferenceSummary();
     if (!input.checked) {
-      detail.textContent = KEEP_A_COPY_OFF_LINE;
+      renderKeepACopyActions(null);
+      detail.textContent = keepACopyOffLine();
+      const wish = r?.[KEEP_A_COPY_WISH_KEY];
+      if (typeof wish === "number" && Date.now() - wish > KEEP_A_COPY_WISH_ANSWERED_MS && !keepACopyAsking) keepACopyLeftWish(input, detail);
+      if (keepACopyPreview === null) {
+        ext.runtime.sendMessage({ type: "KEEP_A_COPY_PREVIEW" }, (preview) => {
+          if (ext.runtime.lastError || !preview || typeof preview !== "object") return;
+          keepACopyPreview = preview;
+          if (!input.checked) detail.textContent = keepACopyOffLine();
+        });
+      }
       return;
     }
+    keepACopyDeclined = false;
     ext.runtime.sendMessage({ type: "KEEP_A_COPY_VIEW" }, (view) => {
       if (ext.runtime.lastError || !view || typeof view !== "object") return;
       detail.textContent = keepACopyLine(view);
+      renderKeepACopyActions(view);
+    });
+  });
+}
+
+function keepACopyPermissions() {
+  let optional = [];
+  try {
+    optional = ext.runtime.getManifest?.().optional_permissions || [];
+  } catch {
+    optional = [];
+  }
+  return KEEP_A_COPY_API_PERMISSIONS.filter((permission) => optional.includes(permission));
+}
+
+// A wish left a minute ago from a popup the browser closed to ask, and no
+// permission: the reader most likely said no. The wish stays, so an Allow
+// that still comes turns Keep a Copy on.
+function keepACopyLeftWish(input, detail) {
+  const permissions = keepACopyPermissions();
+  if (permissions.length === 0) return;
+  extensionPromiseCall(ext.permissions, "contains", [{ permissions }]).then((granted) => {
+    if (granted === true || keepACopyAsking) return;
+    keepACopyDeclined = true;
+    if (!input.checked) detail.textContent = keepACopyOffLine();
+  }, () => undefined);
+}
+
+// The browser asks for the permission only from inside the click, so the
+// request is the first thing done. The background also turns Keep a Copy on
+// when the permission arrives, in case the browser closes the popup to ask.
+function switchKeepACopy(input) {
+  if (!input.checked) {
+    ext.storage.local.set({ [PREF_KEEP_A_COPY_KEY]: false, [KEEP_A_COPY_WISH_KEY]: null });
+    updatePreferenceSummary();
+    renderKeepACopy();
+    return;
+  }
+  const permissions = keepACopyPermissions();
+  const request = permissions.length > 0
+    ? extensionPromiseCall(ext.permissions, "request", [{ permissions }])
+    : Promise.resolve(true);
+  ext.storage.local.set({ [KEEP_A_COPY_WISH_KEY]: Date.now() });
+  keepACopyDeclined = false;
+  keepACopyAsking = true;
+  request.then((granted) => granted === true, () => false).then((granted) => {
+    keepACopyAsking = false;
+    if (granted) {
+      ext.storage.local.set({ [PREF_KEEP_A_COPY_KEY]: true, [KEEP_A_COPY_WISH_KEY]: null });
+    } else {
+      ext.storage.local.set({ [KEEP_A_COPY_WISH_KEY]: null });
+      keepACopyDeclined = true;
+      input.checked = false;
+    }
+    updatePreferenceSummary();
+    renderKeepACopy();
+  });
+}
+
+function bindKeepACopyControls() {
+  const input = document.getElementById("pref-keep-a-copy");
+  const pause = document.getElementById("popup-keep-a-copy-pause");
+  input?.addEventListener("change", () => switchKeepACopy(input));
+  pause?.addEventListener("click", () => {
+    const type = pause.dataset.action === "resume" ? "KEEP_A_COPY_RESUME" : "KEEP_A_COPY_PAUSE";
+    ext.runtime.sendMessage({ type }, () => {
+      if (ext.runtime.lastError) return;
+      renderKeepACopy();
     });
   });
 }
@@ -686,6 +826,7 @@ function fetchPopupState() {
       pro: typeof s.pro === "boolean" ? s.pro : undefined,
       activeTab: s.activeTab || undefined,
       capacity: s.capacity ?? null,
+      keepACopy: s.keepACopy === true,
     });
     applyLocalUi(s.ao3SavedFiltersEnabled);
     applyProUi(
@@ -4117,6 +4258,7 @@ function requestKernelPopupState() {
       activeTab: state.activeTab || undefined,
       capacity: state.capacity ?? null,
       nativeImport: state.nativeImport === true,
+      keepACopy: state.keepACopy === true,
     });
     applyLocalUi(state.ao3SavedFiltersEnabled);
     applyProUi(
@@ -4463,7 +4605,6 @@ function bindPreferenceControls() {
     ["pref-library-inlay", PREF_LIBRARY_INLAY_KEY],
     ["pref-ao3-saved-filters", PREF_AO3_SAVED_FILTERS_KEY],
     ["pref-metadata-improve", PREF_METADATA_IMPROVE_KEY],
-    ["pref-keep-a-copy", PREF_KEEP_A_COPY_KEY],
   ];
   for (const [id, key] of controls) {
     const input = document.getElementById(id);
@@ -4472,9 +4613,9 @@ function bindPreferenceControls() {
       ext.storage.local.set({ [key]: input.checked,
         ...(key === PREF_AUTO_TRACK_KEY ? { prefAutoTrackSetAt: Date.now() } : {}) });
       updatePreferenceSummary();
-      if (key === PREF_KEEP_A_COPY_KEY) renderKeepACopy();
     });
   }
+  bindKeepACopyControls();
 }
 
 let popupSaveStoryContext = null;

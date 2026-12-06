@@ -114,6 +114,16 @@ Removing the extension removes all of this. Your files stay.
 
 To build it yourself: `npm ci`, then `npm run build:keep-a-copy`, and load `dist/keep-a-copy-chrome` or `dist/keep-a-copy-firefox` as described in the [README](../README.md#trying-it-in-your-browser).
 
+## Changes
+
+### 1.0.1
+
+- When a story you keep is one AO3 hides from you, AO3 no longer shows "Sorry, you don't have permission to access the page you were trying to reach." on the next AO3 page you open.
+
+### 1.0.0
+
+- First release.
+
 ## Reporting problems
 
 Please open an [issue](https://github.com/tracefiction/trace-browser-extension/issues). For anything about security or privacy, email me instead, as described in [SECURITY.md](../SECURITY.md).

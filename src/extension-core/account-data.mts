@@ -41,6 +41,7 @@ export interface AccountSummary {
   readonly libraryCount: number;
   readonly firstStoryCompleted: boolean;
   readonly libraryLimit?: number;
+  readonly keepACopy?: boolean;
 }
 
 export interface LibraryOverlayEntry {
@@ -135,7 +136,7 @@ function copyScope(value: unknown): AccountScope | null {
 function copySummary(value: unknown): AccountSummary | null {
   if (
     !isRecord(value) ||
-    !hasOnlyKeys(value, ["pro", "libraryCount", "firstStoryCompleted", "libraryLimit"])
+    !hasOnlyKeys(value, ["pro", "libraryCount", "firstStoryCompleted", "libraryLimit", "keepACopy"])
   ) {
     return null;
   }
@@ -143,7 +144,8 @@ function copySummary(value: unknown): AccountSummary | null {
     typeof value.pro !== "boolean" ||
     !isSafeInteger(value.libraryCount) ||
     typeof value.firstStoryCompleted !== "boolean" ||
-    (value.libraryLimit !== undefined && !isSafeInteger(value.libraryLimit, 1))
+    (value.libraryLimit !== undefined && !isSafeInteger(value.libraryLimit, 1)) ||
+    (value.keepACopy !== undefined && typeof value.keepACopy !== "boolean")
   ) {
     return null;
   }
@@ -152,6 +154,7 @@ function copySummary(value: unknown): AccountSummary | null {
     libraryCount: value.libraryCount,
     firstStoryCompleted: value.firstStoryCompleted,
     ...(value.libraryLimit === undefined ? {} : { libraryLimit: value.libraryLimit }),
+    ...(value.keepACopy === true ? { keepACopy: true } : {}),
   });
 }
 

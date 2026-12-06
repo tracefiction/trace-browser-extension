@@ -119,3 +119,21 @@ test("account API gives up on a body that never finishes", async () => {
 
   assert.equal(result.kind, "unavailable");
 });
+
+test("account API reads the server's Keep a Copy switch", async () => {
+  const summaryFor = async (account) => {
+    const api = new AccountProjectionApi(async (url) =>
+      url.endsWith("/api/extension/library-overlay")
+        ? jsonResponse({ success: true, data: { entries: {}, workPreferences: {}, syncVersion: "2026-07-20T12:00:00.000Z" } })
+        : jsonResponse({ account_id: "account-a", pro: false, library_count: 3, first_story_completed_at: null, ...account }),
+    "https://api.tracefiction.com");
+    return (await api.load("token")).value.summary.value.value;
+  };
+
+  assert.deepEqual(await summaryFor({ features: { keep_a_copy: true } }),
+    { pro: false, libraryCount: 3, firstStoryCompleted: true, keepACopy: true });
+  for (const account of [{}, { features: null }, { features: {} }, { features: { keep_a_copy: false } }, { features: { keep_a_copy: "true" } }, { features: { keep_a_copy: 1 } }]) {
+    assert.deepEqual(await summaryFor(account),
+      { pro: false, libraryCount: 3, firstStoryCompleted: true });
+  }
+});
