@@ -101,7 +101,7 @@ test("reading shows page, stories, time left and the controls", async () => {
   await s.click("Pause");
   assert.equal(s.$("#popup-history-heading").textContent, "Paused");
   assert.equal(s.text()[1], "Paused on page 12. Your stories so far are kept.");
-  assert.deepEqual(s.buttons(), ["Carry on", "Review what it found", "Stop and delete"]);
+  assert.deepEqual(s.buttons(), ["Continue", "Review what it found", "Stop and delete"]);
 });
 
 test("waiting on AO3 says why, and when", async () => {
@@ -130,11 +130,11 @@ test("Stop and delete asks first, and Keep leaves the run alone", async () => {
   assert.deepEqual(s.buttons(), ["Import your whole History"]);
 });
 
-test("a paused run explains what to do and when Carry on helps", async () => {
+test("a paused run explains what to do and when Continue helps", async () => {
   const signedOut = sheet({ replies: { status: { ok: true, view: view({ status: "paused", reason: "signed_out" }), startable: true } } });
   await flush(signedOut.window);
-  assert.equal(signedOut.text()[1], "Sign in to AO3 in this tab, then tap Carry on.");
-  assert.deepEqual(signedOut.buttons(), ["Carry on", "Review what it found", "Stop and delete"]);
+  assert.equal(signedOut.text()[1], "Sign in to AO3 in this tab, then tap Continue.");
+  assert.deepEqual(signedOut.buttons(), ["Continue", "Review what it found", "Stop and delete"]);
 
   const empty = sheet({ replies: { status: { ok: true, view: view({ status: "paused", reason: "history_empty", pagesRead: 0, works: 0 }), startable: true } } });
   await flush(empty.window);
@@ -143,8 +143,8 @@ test("a paused run explains what to do and when Carry on helps", async () => {
 
   const off = sheet({ replies: { status: { ok: true, view: view({ status: "paused", reason: "history_off", pagesRead: 0, works: 0 }), startable: true } } });
   await flush(off.window);
-  assert.deepEqual(off.text().slice(1), ["Your AO3 History is turned off. Turn it on in AO3’s Preferences, then tap Carry on."]);
-  assert.deepEqual(off.buttons(), ["Carry on", "Stop and delete"]);
+  assert.deepEqual(off.text().slice(1), ["Your AO3 History is turned off. Turn it on in AO3’s Preferences, then tap Continue."]);
+  assert.deepEqual(off.buttons(), ["Continue", "Stop and delete"]);
 
   const strange = sheet({ replies: { status: { ok: true, view: view({ status: "paused", reason: "pagination_unexpected" }), startable: true } } });
   await flush(strange.window);
@@ -163,7 +163,7 @@ test("a finished run says what it found and what it left out", async () => {
   });
   await flush(s.window);
   assert.equal(s.$("#popup-history-heading").textContent, "Your History is ready");
-  assert.equal(s.text()[1], "588 stories found. 2 marked for later · 11 deleted works left out · 2 rows Trace couldn’t read.");
+  assert.equal(s.text()[1], "588 stories found. 2 marked for later · 11 deleted stories left out · 2 rows Trace couldn’t read.");
   assert.equal(s.$(".popup-history-fill").style.width, "100%");
   assert.deepEqual(s.buttons(), ["Review in Trace", "Delete"]);
 });
@@ -217,7 +217,7 @@ test("on a computer, Review in Trace opens only the review page", async () => {
 test("a paused run can review what it found so far", async () => {
   const s = sheet({ replies: { status: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }), startable: true } } });
   await flush(s.window);
-  assert.deepEqual(s.buttons(), ["Carry on", "Review what it found", "Stop and delete"]);
+  assert.deepEqual(s.buttons(), ["Continue", "Review what it found", "Stop and delete"]);
   const failing = sheet({
     replies: {
       status: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }), startable: true },
@@ -277,7 +277,7 @@ test("on a computer, the year is reviewable once past 1 January", async () => {
   await flush(paused.window);
   await paused.click("Review 2026 in Trace");
   await paused.click("Pause");
-  assert.deepEqual(paused.buttons(), ["Carry on", "Review what it found", "Stop and delete"]);
+  assert.deepEqual(paused.buttons(), ["Continue", "Review what it found", "Stop and delete"]);
 
   const before = sheet({ replies: { status: { ok: true, view: view({ through: "2026-03-02", yearFirst: null }), startable: true } } });
   await flush(before.window);
@@ -355,7 +355,7 @@ test("reading bar shows progress and its Pause stops the loop", async () => {
     await settle();
     assert.deepEqual(page.sent.map((m) => m.action), ["tab_tick", "tab_pause"]);
     shown = bar(page.window);
-    assert.deepEqual([shown.title, shown.line, shown.button.textContent], ["Paused", "214 stories kept. Open Trace to carry on.", "Hide"]);
+    assert.deepEqual([shown.title, shown.line, shown.button.textContent], ["Paused", "214 stories kept. Open Trace and tap Continue.", "Hide"]);
     shown.button.click();
     assert.equal(bar(page.window), null, "Hide takes the bar away");
     assert.equal(globalThis.__traceAo3HistoryImportLoopV1, undefined, "the loop is gone");

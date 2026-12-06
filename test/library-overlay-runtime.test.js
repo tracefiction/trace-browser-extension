@@ -1260,7 +1260,7 @@ test("library-overlay bottom sheet traps and restores focus", async () => {
   assert.ok(title);
   assert.match(title.textContent || "", /Accessible Work/i);
   assert.ok(description);
-  assert.match(description.textContent || "", /reading status or hide this work/i);
+  assert.match(description.textContent || "", /reading status or hide this story/i);
   assert.equal(window.document.body.hasAttribute("inert"), true);
   assert.equal(window.document.body.style.position, "fixed");
   assert.equal(window.document.body.style.top, "-420px");
@@ -2656,7 +2656,7 @@ test("library-overlay free limit shows the recovery notice", async () => {
   assert.ok(notice);
   assert.match(notice.textContent || "", /wasn’t added/i);
   assert.match(notice.textContent || "", /See Trace Unlimited/i);
-  assert.match(notice.textContent || "", /Manage library/i);
+  assert.match(notice.textContent || "", /Open Library/i);
   const upgrade = Array.from(notice.querySelectorAll("a")).find((link) =>
     /See Trace Unlimited/i.test(link.textContent || "")
   );
