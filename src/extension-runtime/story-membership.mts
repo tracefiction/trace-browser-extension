@@ -68,10 +68,11 @@ export class StoryMembershipApi {
   async read(
     credential: string,
     workKey: string,
+    timeoutMs: number = REQUEST_TIMEOUT_MS,
   ): Promise<AuthenticatedEffectResult<StoryMembershipOutcome>> {
     if (!WORK_KEY_PATTERN.test(workKey)) return { kind: "success", value: { kind: "unavailable" } };
     const abort = new AbortController();
-    const timer = globalThis.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+    const timer = globalThis.setTimeout(() => abort.abort(), timeoutMs);
     let response: Response;
     try {
       response = await this.#fetch(`${this.#endpoint}?work_key=${workKey}`, {
@@ -104,12 +105,13 @@ export async function readStoryMembership(
   session: AuthenticatedStoryCommandPort,
   api: Pick<StoryMembershipApi, "read">,
   workKey: string,
+  timeoutMs?: number,
 ): Promise<StoryMembership> {
   const unknown: StoryMembership = Object.freeze({ kind: "unknown" });
   const scope = session.publicationScope();
   if (scope === null) return unknown;
   const ask = (): Promise<AuthenticatedExecutionResult<StoryMembershipOutcome>> =>
-    session.executeAuthenticated((credential) => api.read(credential, workKey));
+    session.executeAuthenticated((credential) => api.read(credential, workKey, timeoutMs));
   let result: AuthenticatedExecutionResult<StoryMembershipOutcome>;
   try {
     result = await ask();

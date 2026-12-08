@@ -20,6 +20,10 @@ import {
   installSessionRuntime,
 } from "../../.trace-build/extension-runtime/controller.mjs";
 import {
+  readStoryMembership,
+  StoryMembershipApi,
+} from "../../.trace-build/extension-runtime/story-membership.mjs";
+import {
   ACCOUNT_PROJECTION_REVISION_KEY,
   pageAccountBinding,
 } from "../../.trace-build/extension-runtime/runtime-messages.mjs";
@@ -537,6 +541,104 @@ test("Connect and save writes only after verification", async () => {
   assert.equal(status.lastArchiveActionKind, "quick_add");
   assert.equal(typeof status.lastArchiveSeenAt, "number");
   assert.equal(typeof status.lastArchiveActionAt, "number");
+});
+
+function addFetch({ membership }) {
+  const entryId = "00000000-0000-4000-8000-000000000123";
+  const fetches = [];
+  const fetch = async (url, options) => {
+    fetches.push({ url, method: options?.method ?? "GET" });
+    if (url.endsWith("/api/extension/account")) {
+      return new Response(JSON.stringify({ account_id: "account-a" }), { status: 200 });
+    }
+    if (url.includes("/api/extension/library-membership")) {
+      return new Response(JSON.stringify({
+        success: true,
+        data: membership === "present"
+          ? {
+              work_key: "ffn:99200022",
+              membership: "present",
+              entry_id: entryId,
+              entry: { entryId, status: "PLANNING", readerStatus: "PLANNING", canonicalReaderStatus: "SAVED" },
+            }
+          : { work_key: "ffn:99200022", membership: "absent" },
+      }), { status: membership === "unavailable" ? 503 : 200 });
+    }
+    if (url.endsWith("/api/extension/library-overlay")) {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { entries: {}, workPreferences: {}, syncVersion: "1970-01-01T00:00:00.000Z" },
+      }), { status: 200 });
+    }
+    assert.ok(url.endsWith("/api/extension/track"));
+    return new Response(JSON.stringify({
+      success: true,
+      data: {
+        entry_id: entryId,
+        type: "created",
+        work_key: "ffn:99200022",
+        entry: { status: "PLANNING", readerStatus: "PLANNING", canonicalReaderStatus: "SAVED", entryId },
+        syncVersion: "2026-07-19T12:00:01.000Z",
+      },
+    }), { status: 200 });
+  };
+  return { fetch, fetches, entryId };
+}
+
+async function addWithStoryCheck(membership) {
+  const { fetch, fetches, entryId } = addFetch({ membership });
+  const controller = installTestRuntime({
+    mode: "kernel",
+    runtime: { onMessage: { addListener() {} } },
+    tabs: {
+      async query() {
+        return [{ id: 7, url: "https://www.tracefiction.com/library", active: true }];
+      },
+      async sendMessage(_tabId, message) {
+        return { ok: true, requestId: message.requestId, token: "explicit-token" };
+      },
+    },
+    storageArea: new PromiseStorageArea(),
+    storageMode: "promise",
+    fetch,
+    apiBase: "https://api.tracefiction.com",
+    webOrigin: "https://www.tracefiction.com",
+    randomId: () => "id",
+  });
+  const membershipApi = new StoryMembershipApi(fetch, "https://api.tracefiction.com");
+  controller.attachStoryAbsence((workKey) =>
+    readStoryMembership(controller, membershipApi, workKey).then((answer) => answer.kind === "absent"));
+  const response = await controller.handle(storyCommandMessage, archiveSender);
+  return { response, entryId, paths: fetches.map(({ url }) => new URL(url).pathname) };
+}
+
+test("an Add with the one-story check never downloads the whole Library", async () => {
+  const { response, entryId, paths } = await addWithStoryCheck("absent");
+  assert.equal(response.ok, true);
+  assert.equal(response.command.kind, "confirmed");
+  assert.equal(response.command.source, "mutation");
+  assert.equal(response.command.projection, "published");
+  assert.equal(response.entryId, entryId);
+  assert.deepEqual(paths, [
+    "/api/extension/account",
+    "/api/extension/library-membership",
+    "/api/extension/track",
+  ]);
+  assert.equal(paths.includes("/api/extension/library-overlay"), false);
+});
+
+test("an Add falls back to the full Library read when the one-story check cannot say absent", async () => {
+  for (const membership of ["present", "unavailable"]) {
+    const { response, paths } = await addWithStoryCheck(membership);
+    assert.equal(response.ok, true, membership);
+    assert.equal(response.command.kind, "confirmed", membership);
+    assert.deepEqual(paths, [
+      "/api/extension/account",
+      "/api/extension/library-membership",
+      "/api/extension/library-overlay",
+      "/api/extension/track",
+    ], membership);
+  }
 });
 
 test("iOS Connect and save adopts the app account first", async () => {

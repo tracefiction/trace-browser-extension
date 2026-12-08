@@ -282,6 +282,7 @@ export class SessionRuntimeController {
   readonly #capacityEvents: ExtensionCapacityEventApi;
   readonly #storyCommands: StoryCommandService;
   #storyAdmission: StoryAdmissionHooks | null = null;
+  #storyAbsence: ((workKey: string) => Promise<boolean>) | null = null;
   readonly #libraryMutations: LibraryMutationService;
   readonly #finishQualification: FinishQualificationService;
   readonly #metadataContributions: MetadataContributionService;
@@ -496,6 +497,9 @@ export class SessionRuntimeController {
         environment.storageMode,
       ),
       clock: { now: () => Date.now() },
+      absence: {
+        absent: (workKey) => this.#storyAbsence?.(workKey) ?? Promise.resolve(false),
+      },
     });
   }
 
@@ -1349,6 +1353,11 @@ export class SessionRuntimeController {
 
   attachStoryAdmission(hooks: StoryAdmissionHooks): void {
     this.#storyAdmission = hooks;
+  }
+
+  /** Lets a build with a one-story Library check skip the full Library read before an Add. */
+  attachStoryAbsence(check: (workKey: string) => Promise<boolean>): void {
+    this.#storyAbsence = check;
   }
 
   pageBinding(): string | null {

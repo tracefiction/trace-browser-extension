@@ -56,6 +56,7 @@ function install({
   const worker = () => {
     let connect = null;
     let admission = null;
+    let absence = null;
     const messageListeners = [];
     const runtime = {
       id: "trace-test",
@@ -152,6 +153,7 @@ function install({
         },
         async storyPresence(workKey) { calls.presence.push(workKey); return { kind: "unknown" }; },
         attachStoryAdmission(hooks) { admission = hooks; },
+        attachStoryAbsence(check) { absence = check; },
         whenAccountLeaves(cleanup) { calls.accountCleanups.push(cleanup); },
       },
       async fetch(url, init) {
@@ -161,6 +163,9 @@ function install({
         }
         calls.requests.push({ url: String(url), method: init.method, authorization: init.headers.Authorization });
         if (state.membership instanceof Error) throw state.membership;
+        if (state.membership === "hang") {
+          return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+        }
         return new Response(JSON.stringify(state.membership.body), { status: state.membership.status });
       },
       apiBase: "https://api.trace.test",
@@ -198,7 +203,7 @@ function install({
       const pending = messageListeners.map((listener) => listener(message, sender, respond));
       if (!pending.includes(true)) respond(undefined);
     });
-    return { openPort, fromPage, admission: () => admission, afterScriptsRegistered };
+    return { openPort, fromPage, admission: () => admission, absence: () => absence, afterScriptsRegistered };
   };
   return { state, calls, worker };
 }
@@ -273,6 +278,43 @@ test("a background woken by the tap still makes the one save", async () => {
   await turns();
   assert.equal(world.calls.saves.length, 1);
   assert.equal(woken.posted.at(-1).state, "confirmed");
+});
+
+test("an Add asks the one-story check, and only a clear absent skips the full Library read", async () => {
+  const h = harness();
+  const absent = h.absence();
+  assert.equal(typeof absent, "function");
+  assert.equal(await absent(WORK_KEY), true);
+  assert.deepEqual(h.calls.requests.map(({ url }) => url), [
+    `https://api.trace.test/api/extension/library-membership?work_key=${WORK_KEY}`,
+  ]);
+  for (const membership of [
+    { status: 200, body: { success: true, data: { work_key: WORK_KEY, membership: "present", entry_id: ENTRY_ID, entry: CONFIRMATION.entry } } },
+    { status: 503, body: { success: false } },
+    { status: 401, body: { success: false } },
+    { status: 200, body: { success: true, data: { work_key: "ffn:99800001", membership: "absent" } } },
+    new Error("offline"),
+  ]) {
+    h.state.membership = membership;
+    assert.equal(await absent(WORK_KEY), false);
+  }
+});
+
+test("a hung one-story check gives up after 3 s and the Add falls back to the full read", async (t) => {
+  const h = harness();
+  const absent = h.absence();
+  h.state.membership = "hang";
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let answer = "pending";
+  absent(WORK_KEY).then((value) => { answer = value; });
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.calls.requests.length, 1);
+  t.mock.timers.tick(2_999);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, "pending");
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, false, "a timeout is never taken as absent");
 });
 
 test("only Trace's own sheet can open that port", async () => {
