@@ -10057,3 +10057,43 @@ test("FFN save without a summary sends the author", () => {
   assert.equal(desktop.withFfnAuthorHint(save({ ...mobileItem, ctx: "listing" })).ffnAuthorId, undefined);
   assert.equal(desktop.withFfnAuthorHint({ type: "TRACE_METADATA_BROADCAST", payload: save(mobileItem).payload }).ffnAuthorId, undefined);
 });
+
+test("one AO3 row reads the same as a full-page collect", () => {
+  const pages = [
+    ["ao3_listing.html", "https://archiveofourown.org/tags/Pride%20and%20Prejudice%20-%20Jane%20Austen/works"],
+    ["ao3_history.html", "https://archiveofourown.org/users/Northanger_Reader/readings"],
+    ["ao3_bookmarks.html", "https://archiveofourown.org/users/someone/bookmarks"],
+  ];
+  let withSeries = 0;
+  let withVisit = 0;
+  for (const [fixture, url] of pages) {
+    const dom = domFromFixture(fixture, url);
+    const { collect, readAO3ListingRow } = createCollectorBindings(dom);
+    assert.equal(typeof readAO3ListingRow, "function");
+    const items = plainJson(collect().items);
+    assert.ok(items.length > 1, `${fixture} has several rows`);
+    for (const item of items) {
+      const id = item.u.match(/\/works\/(\d+)/)[1];
+      const link = dom.window.document.querySelector(`h4.heading a[href$="/works/${id}"]`);
+      const row = link.closest('li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb');
+      const single = plainJson(readAO3ListingRow(row, id));
+      assert.deepEqual(single, item, `${fixture} row ${id}`);
+      if (single.ser) withSeries += 1;
+      if (single.lv || single.vc) withVisit += 1;
+    }
+  }
+  assert.ok(withSeries > 0, "a row with a series keeps it");
+  assert.ok(withVisit > 0, "a History row keeps its visit data");
+});
+
+test("one AO3 row read refuses a row for another story", () => {
+  const dom = domFromFixture(
+    "ao3_history.html",
+    "https://archiveofourown.org/users/Northanger_Reader/readings",
+  );
+  const { readAO3ListingRow } = createCollectorBindings(dom);
+  const row = dom.window.document.querySelector('li.work.blurb[id="work_99000001"]');
+  assert.ok(row);
+  assert.equal(readAO3ListingRow(row, "99000002"), null);
+  assert.equal(readAO3ListingRow(null, "99000001"), null);
+});

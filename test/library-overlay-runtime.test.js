@@ -2154,6 +2154,7 @@ test("library-overlay Add shows saved only once confirmed", async () => {
   const button = wrap.querySelector("button[data-trace-quick-add]");
   assert.ok(button);
   button.click();
+  await sleep(5);
 
   assert.equal(messages.at(-1).type, "TRACE_QUICK_ADD");
   assert.match(button.textContent || "", /^Saved$/);
@@ -2180,6 +2181,7 @@ test("library-overlay Add ignores an unconfirmed ok", async () => {
   );
   assert.ok(button);
   button.click();
+  await sleep(5);
 
   assert.equal(messages.at(-1).type, "TRACE_QUICK_ADD");
   assert.match(button.textContent || "", /^Couldn’t add$/);
@@ -2206,6 +2208,13 @@ test("library-overlay quick add shows pending and ignores repeats", async () => 
   assert.ok(button);
   assert.match(button.textContent || "", /Add to Trace/);
   button.click();
+
+  // "Adding…" shows at once; the story is read and sent only after a paint.
+  assert.equal(messages.length, 0);
+  assert.equal(button.disabled, true);
+  assert.match(button.textContent || "", /Adding…/);
+  button.click();
+  await sleep(5);
 
   assert.equal(messages.length, 1);
   assert.equal(messages[0].type, "TRACE_QUICK_ADD");
@@ -2247,6 +2256,7 @@ test("library-overlay pending quick add needs confirmation", async () => {
   );
   assert.ok(button);
   button.click();
+  await sleep(5);
 
   assert.equal(messages.length, 1);
   assert.match(button.textContent || "", /Adding…/);
@@ -2309,6 +2319,7 @@ test("library-overlay confirmed add survives a stale library read", async () => 
   );
   assert.ok(button);
   button.click();
+  await sleep(5);
   assert.equal(typeof quickAddCallback, "function");
 
   quickAddCallback({
@@ -2389,6 +2400,7 @@ test("library-overlay drops quick-add state on disconnect", async () => {
 
   const button = window.document.querySelector("[data-trace-quick-add]");
   button.click();
+  await sleep(5);
   quickAddCallback({
     ok: true,
     entryId: "00000000-0000-4000-8000-000000077786",
@@ -2650,6 +2662,7 @@ test("library-overlay free limit shows the recovery notice", async () => {
   assert.ok(button);
   assert.match(button.textContent || "", /Add to Trace/);
   button.click();
+  await sleep(5);
   assert.match(button.textContent || "", /Full/i);
   assert.equal(button.disabled, false);
   const notice = window.document.querySelector("[data-trace-capacity-notice]");
@@ -2834,6 +2847,7 @@ test("library-overlay FFN mobile quick-add sends the summary", async () => {
   );
   assert.ok(button, "expected quick-add button for FFN mobile listing row");
   button.click();
+  await sleep(5);
 
   assert.ok(sentPayload && sentPayload.item, "expected TRACE_QUICK_ADD payload");
   assert.equal(sentPayload.item.src, "ffn");
@@ -2897,6 +2911,7 @@ test("library-overlay FFN desktop quick-add sends the summary", async () => {
   );
   assert.ok(button, "expected quick-add button for FFN desktop listing row");
   button.click();
+  await sleep(5);
 
   assert.ok(sentPayload && sentPayload.item, "expected TRACE_QUICK_ADD payload");
   assert.equal(sentPayload.item.src, "ffn");
@@ -3167,6 +3182,7 @@ test("library-overlay bare AO3 link asks collector for details", async () => {
   const button = window.document.querySelector("[data-trace-library-overlay-wrap] button[data-trace-quick-add]");
   assert.ok(button, "expected quick-add button beside the subscription link");
   button.click();
+  await sleep(5);
   assert.deepEqual(reads, ["99077201"]);
   const quickAdd = sent.find((m) => m && m.type === "TRACE_QUICK_ADD");
   assert.ok(quickAdd, "expected TRACE_QUICK_ADD");
@@ -3178,6 +3194,7 @@ test("library-overlay bare AO3 link failure explains and resets", async () => {
   await sleep(220);
   const button = window.document.querySelector("[data-trace-library-overlay-wrap] button[data-trace-quick-add]");
   button.click();
+  await sleep(5);
   assert.equal(sent.filter((m) => m && m.type === "TRACE_QUICK_ADD").length, 0);
   assert.equal(button.textContent, "Couldn’t add");
   assert.match(button.title, /AO3 didn’t answer/);
@@ -3185,4 +3202,170 @@ test("library-overlay bare AO3 link failure explains and resets", async () => {
   await sleep(2_600);
   assert.equal(button.textContent, "+ Add to Trace");
   assert.equal(button.disabled, false);
+});
+
+test("library-overlay Add paints Adding… before reading the tapped row only", async () => {
+  const messages = [];
+  const reads = [];
+  let fullCollects = 0;
+  let frames = 0;
+  const window = await renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol>" +
+      "<li class='work blurb group' id='work_99877790'><h4 class='heading'><a href='/works/99877790'>First Row</a></h4></li>" +
+      "<li class='work blurb group' id='work_99877791'><h4 class='heading'><a href='/works/99877791'>Second Row</a></h4></li>" +
+      "</ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-row-read" },
+    beforeEval(win) {
+      win.requestAnimationFrame = (callback) => {
+        frames += 1;
+        return win.setTimeout(() => callback(0), 1);
+      };
+      win.collect = () => {
+        fullCollects += 1;
+        return { source: "ao3", items: [] };
+      };
+      win.__traceReadAo3ListingRow = (row, workId) => {
+        const button = win.document.querySelector(`button[data-trace-quick-add='ao3:${workId}']`);
+        reads.push({ rowId: row.id, workId, label: button && button.textContent });
+        return {
+          src: "ao3",
+          ctx: "listing",
+          u: `https://archiveofourown.org/works/${workId}`,
+          t: "Second Row",
+          ser: { name: "A Series", pos: 2, url: "https://archiveofourown.org/series/1" },
+          lv: "2026-10-08",
+          vc: 3,
+        };
+      };
+    },
+    sendMessage(msg) {
+      messages.push(msg);
+    },
+  });
+
+  const button = window.document.querySelector("button[data-trace-quick-add='ao3:99877791']");
+  assert.ok(button);
+  button.click();
+  assert.match(button.textContent || "", /Adding…/);
+  assert.equal(button.disabled, true);
+  assert.equal(reads.length, 0, "the story is read only after Adding… paints");
+  assert.equal(messages.filter((m) => m.type === "TRACE_QUICK_ADD").length, 0);
+
+  await sleep(20);
+  assert.ok(frames >= 1, "waits for an animation frame");
+  assert.deepEqual(reads, [{ rowId: "work_99877791", workId: "99877791", label: "Adding…" }]);
+  assert.equal(fullCollects, 0, "no full-page collect");
+  const quickAdd = messages.find((m) => m.type === "TRACE_QUICK_ADD");
+  assert.ok(quickAdd);
+  assert.equal(quickAdd.payload.item.t, "Second Row");
+  assert.deepEqual(plainJson(quickAdd.payload.item.ser), { name: "A Series", pos: 2, url: "https://archiveofourown.org/series/1" });
+  assert.equal(quickAdd.payload.item.lv, "2026-10-08");
+  assert.equal(quickAdd.payload.item.vc, 3);
+});
+
+test("library-overlay Add resets when the story can't be read", async () => {
+  const { window, sent } = ao3SubscriptionsOverlay(undefined);
+  await sleep(220);
+  const button = window.document.querySelector("[data-trace-library-overlay-wrap] button[data-trace-quick-add]");
+  assert.ok(button);
+  button.click();
+  assert.match(button.textContent || "", /Adding…/);
+  await sleep(10);
+  assert.equal(sent.filter((m) => m && m.type === "TRACE_QUICK_ADD").length, 0);
+  assert.equal(button.textContent, "+ Add to Trace");
+  assert.equal(button.disabled, false);
+});
+
+test("library-overlay list actions grow their tap area without moving layout", async () => {
+  const window = await renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group' id='work_99877792'><h4 class='heading'><a href='/works/99877792'>Tap Area</a></h4></li></ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-tap-area" },
+  });
+  const wrap = window.document.querySelector("[data-trace-library-overlay-wrap]");
+  const add = wrap.querySelector(":scope > button[data-trace-quick-add]");
+  const hide = wrap.querySelector(":scope > button[data-trace-hidden-action]");
+  assert.ok(add);
+  assert.ok(hide);
+  assert.match(wrap.getAttribute("style") || "", /gap:\s*16px/, "8px each side never overlaps across the gap");
+
+  const styles = window.document.querySelectorAll("style[data-trace-listing-action-styles]");
+  assert.equal(styles.length, 1);
+  const css = styles[0].textContent || "";
+  for (const selector of [
+    "[data-trace-library-overlay-wrap] > button[data-trace-quick-add]",
+    "[data-trace-library-overlay-wrap] > button[data-trace-hidden-action]",
+  ]) {
+    assert.ok(css.includes(selector + "::before"), `${selector} has a hit-area pseudo-element`);
+    assert.ok(css.includes(selector + ":active:not(:disabled)"), `${selector} has a pressed look`);
+  }
+  const hitArea = css.match(/::before\{([^}]*)\}/);
+  assert.ok(hitArea);
+  assert.match(hitArea[1], /content:""/);
+  assert.match(hitArea[1], /position:absolute/);
+  assert.match(hitArea[1], /top:-7px/);
+  assert.match(hitArea[1], /bottom:-10px/);
+  assert.match(hitArea[1], /left:-8px/);
+  assert.match(hitArea[1], /right:-8px/);
+  assert.match(hitArea[1], /background:transparent/);
+  assert.doesNotMatch(css, /margin|padding/, "the hit area never changes layout");
+
+  // The buttons keep their own look.
+  assert.match(add.getAttribute("style") || "", /padding:\s*2px 0/);
+  assert.match(hide.getAttribute("style") || "", /padding:\s*2px 0/);
+  assert.doesNotMatch(add.getAttribute("style") || "", /position:/);
+
+  add.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  assert.equal(add.getAttribute("data-trace-pressed"), "1");
+  add.dispatchEvent(new window.Event("pointerup", { bubbles: true }));
+  assert.equal(add.hasAttribute("data-trace-pressed"), false);
+  hide.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  assert.equal(hide.getAttribute("data-trace-pressed"), "1");
+  hide.dispatchEvent(new window.Event("pointercancel", { bubbles: true }));
+  assert.equal(hide.hasAttribute("data-trace-pressed"), false);
+});
+
+function timedOverlay(marks, flagged) {
+  return renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group' id='work_99877793'><h4 class='heading'><a href='/works/99877793'>Timed</a></h4></li></ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-timing" },
+    beforeEval(win) {
+      if (flagged) win.localStorage.setItem("traceDebugAddTiming", "1");
+      win.console.info = () => {};
+      Object.defineProperty(win, "performance", {
+        configurable: true,
+        value: {
+          now: () => Date.now(),
+          mark: (name) => { marks.push(name); },
+          measure: (name) => ({ name, duration: 1 }),
+        },
+      });
+    },
+    sendMessage() {},
+  });
+}
+
+test("library-overlay Add timing marks stay off without the debug flag", async () => {
+  const marks = [];
+  const window = await timedOverlay(marks, false);
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  button.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  button.click();
+  await sleep(10);
+  assert.deepEqual(marks, []);
+});
+
+test("library-overlay Add timing marks each step with the debug flag", async () => {
+  const marks = [];
+  const window = await timedOverlay(marks, true);
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  button.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  button.click();
+  await sleep(10);
+  assert.deepEqual(
+    marks,
+    ["press", "tap", "painted", "read", "sent"].map((name) => "trace-add:" + name),
+  );
 });

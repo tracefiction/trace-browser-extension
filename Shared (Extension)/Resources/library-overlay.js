@@ -1048,6 +1048,103 @@ function traceRefreshPageTokens() {
     (document.head || document.documentElement).appendChild(style);
   }
 
+  // List-row "+ Add to Trace" and "Hide" keep their look, but their tap area
+  // grows into the empty space around them: 7px up toward AO3's fandom links,
+  // 10px down toward its tags (about 37px tall in all), and 8px to each side
+  // so the two never overlap across the 16px gap between them.
+  var LISTING_ROW_ACTION_SELECTORS = [
+    "[" + WRAP_ATTR + "] > button[data-trace-quick-add]",
+    "[" + WRAP_ATTR + "] > button[data-trace-hidden-action]",
+  ];
+
+  function listingRowActionRule(suffix, body) {
+    return LISTING_ROW_ACTION_SELECTORS.map(function (selector) {
+      return selector + suffix;
+    }).join(",") + "{" + body + "}";
+  }
+
+  function ensureListingActionStyles() {
+    if (document.querySelector("style[data-trace-listing-action-styles]")) return;
+    var style = document.createElement("style");
+    style.setAttribute("data-trace-listing-action-styles", "1");
+    style.textContent =
+      listingRowActionRule("", "position:relative!important") +
+      listingRowActionRule(
+        "::before",
+        "content:\"\"!important;position:absolute!important;" +
+          "top:-7px!important;bottom:-10px!important;left:-8px!important;right:-8px!important;" +
+          "background:transparent!important;border:0!important;pointer-events:auto!important",
+      ) +
+      listingRowActionRule(":active:not(:disabled)", "opacity:.55!important") +
+      listingRowActionRule("[data-trace-pressed=\"1\"]:not(:disabled)", "opacity:.55!important");
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  // iOS Safari applies :active only with touch listeners, so mark the press
+  // on pointerdown as well.
+  function bindPressedLook(btn, onPress) {
+    function release() {
+      btn.removeAttribute("data-trace-pressed");
+    }
+    btn.addEventListener("pointerdown", function () {
+      if (btn.disabled) return;
+      btn.setAttribute("data-trace-pressed", "1");
+      if (typeof onPress === "function") onPress();
+    });
+    btn.addEventListener("pointerup", release);
+    btn.addEventListener("pointercancel", release);
+    btn.addEventListener("pointerleave", release);
+    btn.addEventListener("click", release, true);
+  }
+
+  // Runs fn after the browser has painted the current state: rAF fires
+  // before the next paint, and a 0ms timeout queued from it runs after.
+  function afterNextPaint(fn) {
+    var raf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame : null;
+    if (!raf) {
+      setTimeout(fn, 0);
+      return;
+    }
+    raf.call(window, function () {
+      setTimeout(fn, 0);
+    });
+  }
+
+  // Debug timing for list Add. Off unless the AO3 page's localStorage has
+  // traceDebugAddTiming = "1" (set it from Web Inspector's console). Marks:
+  // press, tap, painted, read, sent, answered; tap is measured from press and
+  // the rest from tap.
+  var QUICK_ADD_TIMING_FLAG = "traceDebugAddTiming";
+  var QUICK_ADD_TIMING_PREFIX = "trace-add:";
+
+  function quickAddTimingEnabled() {
+    try {
+      return !!(window.localStorage && window.localStorage.getItem(QUICK_ADD_TIMING_FLAG) === "1");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function quickAddTimingMark(name) {
+    if (!quickAddTimingEnabled()) return;
+    var perf = window.performance;
+    if (!perf || typeof perf.mark !== "function") return;
+    try {
+      perf.mark(QUICK_ADD_TIMING_PREFIX + name);
+      if (name === "press") return;
+      var from = name === "tap" ? "press" : "tap";
+      var measure = perf.measure(
+        QUICK_ADD_TIMING_PREFIX + from + "→" + name,
+        QUICK_ADD_TIMING_PREFIX + from,
+        QUICK_ADD_TIMING_PREFIX + name,
+      );
+      if (measure && typeof measure.duration === "number" && window.console) {
+        window.console.info("[Trace] Add " + from + "→" + name + ": " + Math.round(measure.duration) + " ms");
+      }
+    } catch (_) {
+    }
+  }
+
   function renderConnectNotice(authState, hasAuth) {
     traceRefreshPageTokens();
     ensureListingFocusStyles();
@@ -1437,7 +1534,28 @@ function traceRefreshPageTokens() {
     };
   }
 
-  function scrapeListingItem(platform, anchor) {
+  var AO3_SAVE_ROW_SELECTOR = 'li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb';
+
+  // AO3: read only the tapped row with the collector's own reader, which keeps
+  // series and History visit data. A full-page collect() walks every row and
+  // made a list Add feel slow on iPhone.
+  function readAO3ListingRowItem(anchor, workKey) {
+    var readRow = globalThis.__traceReadAo3ListingRow;
+    var workId = workKey ? String(workKey).split(":")[1] : null;
+    var row = anchor && anchor.closest ? anchor.closest(AO3_SAVE_ROW_SELECTOR) : null;
+    if (!row || !workId || typeof readRow !== "function") return null;
+    try {
+      var item = readRow(row, workId);
+      return item && item.u && item.t ? item : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function scrapeListingItem(platform, anchor, workKey) {
+    if (platform === "ao3") {
+      return readAO3ListingRowItem(anchor, workKey) || scrapeAO3ListingRow(anchor);
+    }
     var href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : null;
     if (href) {
       try {
@@ -3416,6 +3534,10 @@ function traceRefreshPageTokens() {
     btn.type = "button";
     btn.dataset.traceWorkTitle = title || "this story";
     resetPreferenceBtn(btn, hidden);
+    if (!surfaceAction) {
+      ensureListingActionStyles();
+      bindPressedLook(btn);
+    }
 
     btn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -3756,6 +3878,10 @@ function traceRefreshPageTokens() {
     btn.title = "Add to your Library";
     btn.setAttribute("aria-label", "Add " + ((anchor && anchor.textContent || "").trim() || "this story") + " to Trace");
     btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+    ensureListingActionStyles();
+    bindPressedLook(btn, function () {
+      quickAddTimingMark("press");
+    });
 
     btn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -3787,17 +3913,36 @@ function traceRefreshPageTokens() {
         return;
       }
 
-      var item = scrapeListingItem(platform, anchor);
-      var readWork = globalThis.__traceReadAo3WorkForSave;
-      var workId = platform === "ao3" && workKey ? workKey.split(":")[1] : null;
-      if (!item && !(workId && typeof readWork === "function")) return;
-
+      quickAddTimingMark("tap");
       btn.style.cssText = quickAddStyle("busy") + ";cursor:wait";
       setButtonInlineContent(btn, "spin", "Adding…");
       btn.disabled = true;
 
+      // Let "Adding…" paint before reading the story, so the tap answers at once.
+      afterNextPaint(function () {
+        quickAddTimingMark("painted");
+        readAndSendQuickAdd();
+      });
+    });
+
+    function restoreQuickAddButton() {
+      btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+      btn.textContent = "+ Add to Trace";
+      btn.title = "Add to your Library";
+      btn.disabled = false;
+    }
+
+    function readAndSendQuickAdd() {
+      var item = scrapeListingItem(platform, anchor, workKey);
+      quickAddTimingMark("read");
+      var readWork = globalThis.__traceReadAo3WorkForSave;
+      var workId = platform === "ao3" && workKey ? workKey.split(":")[1] : null;
       if (item) {
         sendQuickAdd(item);
+        return;
+      }
+      if (!(workId && typeof readWork === "function")) {
+        restoreQuickAddButton();
         return;
       }
       readWork(workId, function (read, reason) {
@@ -3810,20 +3955,17 @@ function traceRefreshPageTokens() {
         btn.title = reason === "unavailable"
           ? "AO3 didn’t answer. Try again in a moment."
           : "Trace couldn’t find this story on AO3. Open the story to add it.";
-        setTimeout(function () {
-          btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
-          btn.textContent = "+ Add to Trace";
-          btn.title = "Add to your Library";
-          btn.disabled = false;
-        }, 2500);
+        setTimeout(restoreQuickAddButton, 2500);
       });
-    });
+    }
 
     function sendQuickAdd(item) {
       var payload = { s: item.src, at: new Date().toISOString(), item: item };
+      quickAddTimingMark("sent");
       ext.runtime.sendMessage(
         { type: "TRACE_QUICK_ADD", payload: payload },
         function (response) {
+          quickAddTimingMark("answered");
           if (ext.runtime.lastError || !response) {
             btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
             btn.textContent = "Couldn’t add";

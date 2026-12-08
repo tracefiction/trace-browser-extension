@@ -2841,6 +2841,24 @@ function collectAO3Listings() {
   return items;
 }
 
+// Reads one AO3 list or bookmark row the way collect() reads the whole page,
+// so a list Add keeps series and History visit data without walking every row.
+function readAO3ListingRowForSave(row, workId) {
+  if (!row || typeof row.matches !== "function") return null;
+  const id = String(workId || "");
+  if (!/^\d+$/.test(id)) return null;
+  if (row.matches("li.bookmark.blurb")) {
+    return extractAO3BlurbData(row, id, "bookmark");
+  }
+  const idm = (row.id || "").match(/work_(\d+)/);
+  if (idm && idm[1] !== id) return null;
+  const item = extractAO3BlurbData(row, id, "listing");
+  const visit = ao3HistoryVisit(row);
+  if (visit) Object.assign(item, visit);
+  return item;
+}
+globalThis.__traceReadAo3ListingRow = readAO3ListingRowForSave;
+
 function collectAO3Bookmarks() {
   const rows = qsa(document, "li.bookmark.blurb");
   if (!rows.length) return [];
