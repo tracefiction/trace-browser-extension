@@ -51,8 +51,8 @@ import {
 export const FIRST_TAP_PAGE_FILES: readonly string[] = Object.freeze([
   "page-manual-mode.js",
   "content-config.js",
-  "trace-finish-qualify.js",
-  "collector.js",
+  "trace-finish-qualify.min.js",
+  "collector.min.js",
 ]);
 
 export interface FirstTapSession extends AuthenticatedStoryCommandPort {

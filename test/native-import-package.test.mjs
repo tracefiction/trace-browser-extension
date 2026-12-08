@@ -18,7 +18,7 @@ test('native Import is switched on by a build setting', () => {
   try {
     const ordinary = build();
     assert.equal(ordinary.status, 0, ordinary.stderr);
-    assert.match(read('Shared (Extension)/Resources/background.js'), /nativeImportHandoff: false/);
+    assert.match(read('Shared (Extension)/Resources/background.js'), /^const TRACE_NATIVE_IMPORT_HANDOFF = false;$/m);
     manifest = read('Shared (Extension)/Resources/manifest.json');
     const definition = JSON.parse(manifest);
     assert.deepEqual(definition.permissions, ['alarms', 'storage', 'nativeMessaging', 'activeTab', 'scripting']);
@@ -29,7 +29,7 @@ test('native Import is switched on by a build setting', () => {
     assert.equal(Object.hasOwn(definition, 'content_scripts'), false);
     const optedIn = build({ TRACE_NATIVE_IMPORT_CONTRACT: 'trace-native-library-import-v1' });
     assert.equal(optedIn.status, 0, optedIn.stderr);
-    assert.match(read('Shared (Extension)/Resources/background.js'), /nativeImportHandoff: true/);
+    assert.match(read('Shared (Extension)/Resources/background.js'), /^const TRACE_NATIVE_IMPORT_HANDOFF = true;$/m);
     assert.equal(read('Shared (Extension)/Resources/manifest.json'), manifest);
     const invalid = build({ TRACE_NATIVE_IMPORT_CONTRACT: 'true' });
     assert.notEqual(invalid.status, 0);
@@ -63,6 +63,6 @@ test('the committed iOS build has native Import switched on', () => {
     new RegExp(`(^|\\s)TRACE_NATIVE_IMPORT_CONTRACT=${IMPORT_CONTRACT}(\\s|$)`));
   const committed = execFileSync('git', ['show', 'HEAD:Shared (Extension)/Resources/background.js'],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  assert.match(committed, /nativeImportHandoff: true/);
-  assert.doesNotMatch(committed, /nativeImportHandoff: false/);
+  assert.match(committed, /^const TRACE_NATIVE_IMPORT_HANDOFF = true;$/m);
+  assert.doesNotMatch(committed, /^const TRACE_NATIVE_IMPORT_HANDOFF = false;$/m);
 });
