@@ -81,17 +81,67 @@ function pageWindow(ua, bodyPx) {
   return window;
 }
 
+function textScaleBlock(file) {
+  const src = read(file);
+  return src.slice(src.indexOf("function traceMeasureSystemTextScale()"), src.indexOf("function traceRefreshPageTokens()"));
+}
+
 for (const file of ["collector.js", "library-overlay.js"]) {
   test(`${file} sets the text scale on iOS only`, () => {
-    const src = read(file);
-    const fn = src.match(/function traceSystemTextScale\(\) \{[\s\S]*?\n\}\n/)[0];
-    const cases = [[MAC_UA, 23, null], [IPHONE_UA, 17, "1"], [IPHONE_UA, 23, "1.353"], [IPHONE_UA, 14, "1"], [IPHONE_UA, null, null]];
+    const block = textScaleBlock(file);
+    const cases = [
+      [MAC_UA, 23, null], [IPHONE_UA, 17, "1"], [IPHONE_UA, 23, "1.353"], [IPHONE_UA, 14, "1"], [IPHONE_UA, null, null],
+      // The largest accessibility sizes stop at twice the default.
+      [IPHONE_UA, 34, "2"], [IPHONE_UA, 53, "2"],
+    ];
     for (const [ua, px, expected] of cases) {
       const window = pageWindow(ua, px);
-      window.eval(fn);
+      window.eval(block);
       assert.equal(window.traceSystemTextScale(), expected, `${ua.slice(13, 19)} body ${px}`);
       assert.equal(window.document.body.children.length, 0, "the probe is removed");
     }
+  });
+
+  test(`${file} measures the text scale once and again when the page comes back`, () => {
+    const window = pageWindow(IPHONE_UA, 23);
+    let probes = 0;
+    const getStyle = window.getComputedStyle;
+    window.getComputedStyle = (node) => {
+      if (node.getAttribute && node.getAttribute("aria-hidden") === "true") probes += 1;
+      return getStyle(node);
+    };
+    window.eval(textScaleBlock(file));
+    for (let i = 0; i < 20; i += 1) assert.equal(window.traceSystemTextScale(), "1.353");
+    assert.equal(probes, 1, "rows reuse one measurement");
+
+    window.getComputedStyle = (node) => {
+      if (node.getAttribute && node.getAttribute("aria-hidden") === "true") {
+        probes += 1;
+        return { fontSize: "28px" };
+      }
+      return getStyle(node);
+    };
+    Object.defineProperty(window.document, "visibilityState", { value: "hidden", configurable: true });
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+    assert.equal(probes, 1, "a hidden page isn't measured");
+    Object.defineProperty(window.document, "visibilityState", { value: "visible", configurable: true });
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+    assert.equal(probes, 2);
+    assert.equal(window.traceSystemTextScale(), "1.647");
+    assert.equal(window.document.body.style.getPropertyValue("--trace-page-scale"), "1.647", "panels on screen follow");
+    assert.equal(window.document.documentElement.style.getPropertyValue("--trace-page-scale"), "1.647");
+
+    window.getComputedStyle = (node) => {
+      if (node.getAttribute && node.getAttribute("aria-hidden") === "true") {
+        probes += 1;
+        return { fontSize: "17px" };
+      }
+      return getStyle(node);
+    };
+    window.dispatchEvent(new window.Event("pageshow"));
+    assert.equal(probes, 3);
+    assert.equal(window.traceSystemTextScale(), "1");
+    assert.equal(window.document.body.style.getPropertyValue("--trace-page-scale"), "1");
   });
 }
 
@@ -137,7 +187,7 @@ test("the finish confirmation's countdown pauses while focus or a pointer is on 
   clock.advance(10_000);
   action.dispatchEvent(new window.FocusEvent("focusin", { bubbles: true }));
   clock.advance(60_000);
-  assert.ok(!gone(), "stays while VoiceOver or the keyboard is on Open in Trace");
+  assert.ok(!gone(), "stays while keyboard focus is on Open in Trace");
 
   action.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
   clock.advance(3_999);
@@ -182,4 +232,70 @@ test("switches get a soft thumb shadow and darker edges only with more contrast"
     assert.match(body, /var\(--switch-thumb\)[^,]*,[^,]*\),\s*radial-gradient\([^;]*var\(--thumb-shadow\)/,
       "the thumb sits over its shadow");
   }
+});
+
+test("the finish confirmation caps the text scale and follows a new text size", () => {
+  const { window } = finishWindow(IPHONE_UA, 53);
+  window.TraceFinishQualify.toast({ kind: "finished", story: { title: "A story" } });
+  const toast = window.document.querySelector("[data-trace-finish-toast]");
+  assert.equal(toast.style.getPropertyValue("--trace-page-scale"), "2", "stops at twice the default");
+
+  const getStyle = window.getComputedStyle;
+  window.getComputedStyle = (node) => {
+    if (node.getAttribute && node.getAttribute("aria-hidden") === "true" && node.style.visibility === "hidden") {
+      return { fontSize: "21px", backgroundColor: "" };
+    }
+    return getStyle(node);
+  };
+  window.TraceFinishQualify.toast({ kind: "caughtup", story: {} });
+  const toasts = window.document.querySelectorAll("[data-trace-finish-toast]");
+  assert.equal(toasts[1].style.getPropertyValue("--trace-page-scale"), "2", "measured once per page");
+
+  window.dispatchEvent(new window.Event("pageshow"));
+  for (const t of toasts) {
+    assert.equal(t.style.getPropertyValue("--trace-page-scale"), "1.235", "panels on screen follow the new size");
+  }
+});
+
+test("the finish countdown stays paused after Undo while the card has focus or the pointer", () => {
+  function undone(setup) {
+    const { window, clock } = finishWindow(MAC_UA);
+    const anchor = window.document.createElement("p");
+    window.document.body.appendChild(anchor);
+    window.TraceFinishQualify.done({
+      kind: "finished",
+      story: { title: "A story" },
+      anchorEl: anchor,
+      previousLabel: "Reading",
+      autoDismissMs: 0,
+      undoneDismissMs: 6000,
+      onUndo: ({ resolve }) => resolve("Reading"),
+    });
+    const card = window.document.querySelector("[data-trace-finish-done]");
+    if (setup) setup(window, card);
+    card.querySelector("[data-trace-finish-undo]").click();
+    return { window, clock, card, gone: () => card.style.opacity === "0" };
+  }
+
+  const focus = undone();
+  assert.equal(focus.window.document.activeElement, focus.card, "Undo moves focus to the card");
+  focus.clock.advance(60_000);
+  assert.ok(!focus.gone(), "stays while the card itself has focus");
+  focus.card.dispatchEvent(new focus.window.FocusEvent("focusout", { bubbles: true }));
+  focus.clock.advance(5_999);
+  assert.ok(!focus.gone());
+  focus.clock.advance(1);
+  assert.ok(focus.gone(), "dismisses after focus leaves");
+
+  const hover = undone((window, card) => {
+    const matches = card.matches.bind(card);
+    card.matches = (selector) => (selector === ":hover" ? true : matches(selector));
+  });
+  hover.window.document.activeElement.blur();
+  hover.card.dispatchEvent(new hover.window.FocusEvent("focusout", { bubbles: true }));
+  hover.clock.advance(60_000);
+  assert.ok(!hover.gone(), "stays while the pointer is already on the card");
+  hover.card.dispatchEvent(new hover.window.Event("pointerleave"));
+  hover.clock.advance(6_000);
+  assert.ok(hover.gone());
 });

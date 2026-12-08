@@ -76,7 +76,7 @@
   // iOS only: the reader's text size over the default 17 px system body.
   // Font sizes here multiply by it; null (desktop, or no Dynamic Type font)
   // keeps the default sizes.
-  function systemTextScale() {
+  function measureSystemTextScale() {
     try {
       var ua = navigator.userAgent || '';
       var ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
@@ -88,17 +88,51 @@
       var size = parseFloat(window.getComputedStyle(probe).fontSize);
       probe.parentNode.removeChild(probe);
       // Smaller text sizes keep the default: AO3's own text doesn't shrink,
-      // and form fields under 16 px make Safari zoom.
-      return size > 0 ? String(Math.max(1, Math.round((size / 17) * 1000) / 1000)) : null;
+      // and form fields under 16 px make Safari zoom. The largest
+      // accessibility sizes stop at twice the default, so the text stays
+      // readable without overflowing the sheet.
+      return size > 0 ? String(Math.min(2, Math.max(1, Math.round((size / 17) * 1000) / 1000))) : null;
     } catch (_) {
       return null;
     }
+  }
+  // Measured once per page, and again when the page comes back, since the
+  // reader may have changed Text Size meanwhile.
+  var cachedTextScale;
+  var watchingTextScale = false;
+  var SCALED_ATTR = 'data-trace-finish-scaled';
+  function setScale(node, scale) {
+    if (scale) node.style.setProperty('--trace-page-scale', scale);
+    else node.style.removeProperty('--trace-page-scale');
+  }
+  function recomputeTextScale() {
+    if (!document.body) return;
+    var next = measureSystemTextScale();
+    if (next === cachedTextScale) return;
+    cachedTextScale = next;
+    var shown = document.querySelectorAll('[' + SCALED_ATTR + ']');
+    for (var i = 0; i < shown.length; i++) setScale(shown[i], next);
+  }
+  function systemTextScale() {
+    if (cachedTextScale === undefined) {
+      if (!document.body) return null;
+      cachedTextScale = measureSystemTextScale();
+      if (!watchingTextScale) {
+        watchingTextScale = true;
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') recomputeTextScale();
+        });
+        window.addEventListener('pageshow', recomputeTextScale);
+      }
+    }
+    return cachedTextScale;
   }
   function applyTone(node) {
     var tone = hostTone();
     Object.keys(tone).forEach(function (name) { node.style.setProperty('--trace-page-' + name, tone[name]); });
     var scale = systemTextScale();
     if (scale) node.style.setProperty('--trace-page-scale', scale);
+    node.setAttribute(SCALED_ATTR, '1');
     return node;
   }
 
@@ -464,9 +498,11 @@
     setTimeout(function () { if (n.parentNode) n.parentNode.removeChild(n); }, 220);
   }
 
-  // Dismisses `node` after `ms`, but never while the reader is on it: focus
-  // inside (keyboard, VoiceOver) or a pointer over it pauses the countdown,
-  // and leaving resumes it with what was left, at least RESUME_FLOOR_MS.
+  // Dismisses `node` after `ms`, but never while the reader is on it: keyboard
+  // focus on or inside it, or a pointer hovering over it, pauses the
+  // countdown, and leaving resumes it with what was left, at least
+  // RESUME_FLOOR_MS. Whether VoiceOver on iOS moves focus here (and so pauses
+  // it) still needs a check on a phone.
   var RESUME_FLOOR_MS = 3000;
   function dismissAfter(node, ms) {
     var remaining = ms;
@@ -494,8 +530,12 @@
     });
     node.addEventListener('pointerenter', function () { hovered = true; pause(); });
     node.addEventListener('pointerleave', function () { hovered = false; resume(); });
-    focused = !!document.activeElement && document.activeElement !== node && node.contains(document.activeElement);
-    if (!focused) {
+    // After Undo the card itself is focused, and the pointer may already be
+    // on it, so neither focusin nor pointerenter will fire.
+    var active = document.activeElement;
+    focused = !!active && (active === node || node.contains(active));
+    try { hovered = typeof node.matches === 'function' && node.matches(':hover'); } catch (_) { hovered = false; }
+    if (!focused && !hovered) {
       startedAt = Date.now();
       timer = setTimeout(function () { timer = null; removeNode(node); }, ms);
     }

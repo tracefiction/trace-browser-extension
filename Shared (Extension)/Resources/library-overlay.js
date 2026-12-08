@@ -435,7 +435,7 @@ function traceHostPageTokens() {
 // body (Safari resolves -apple-system-body to the Dynamic Type size). Page
 // panels multiply their font sizes by it, so the default draws exactly as
 // before and desktop, where this is null, never changes.
-function traceSystemTextScale() {
+function traceMeasureSystemTextScale() {
   try {
     var ua = navigator.userAgent || "";
     var ios = /iPhone|iPad|iPod/i.test(ua) ||
@@ -450,11 +450,48 @@ function traceSystemTextScale() {
     var size = parseFloat(window.getComputedStyle(probe).fontSize);
     probe.parentNode.removeChild(probe);
     // Smaller text sizes keep the default: AO3's own text doesn't shrink,
-    // and form fields under 16 px make Safari zoom.
-    return size > 0 ? String(Math.max(1, Math.round((size / 17) * 1000) / 1000)) : null;
+    // and form fields under 16 px make Safari zoom. The largest
+    // accessibility sizes stop at twice the default, so panel text stays
+    // readable without overflowing its sheet.
+    return size > 0 ? String(Math.min(2, Math.max(1, Math.round((size / 17) * 1000) / 1000))) : null;
   } catch (_) {
     return null;
   }
+}
+
+// Measured once per page (rows ask for it on every render), and again when
+// the page comes back, since the reader may have changed Text Size meanwhile.
+var traceCachedTextScale;
+var traceTextScaleWatching;
+
+function traceSystemTextScale() {
+  if (traceCachedTextScale === undefined) {
+    if (!document.body) return null;
+    traceCachedTextScale = traceMeasureSystemTextScale();
+    traceWatchTextScale();
+  }
+  return traceCachedTextScale;
+}
+
+function traceRecomputeTextScale() {
+  if (!document.body) return;
+  var next = traceMeasureSystemTextScale();
+  if (next === traceCachedTextScale) return;
+  traceCachedTextScale = next;
+  // Panels on screen read the scale from the page root, so they follow.
+  [document.documentElement, document.body].forEach(function (node) {
+    if (next) node.style.setProperty("--trace-page-scale", next);
+    else node.style.removeProperty("--trace-page-scale");
+  });
+}
+
+function traceWatchTextScale() {
+  if (traceTextScaleWatching) return;
+  traceTextScaleWatching = true;
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") traceRecomputeTextScale();
+  });
+  window.addEventListener("pageshow", traceRecomputeTextScale);
 }
 
 function traceRefreshPageTokens() {
