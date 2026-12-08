@@ -59,6 +59,12 @@ import {
 } from "./private-database.mjs";
 import { AccountDataRepository } from "./account-data-repository.mjs";
 import {
+  keepsProgressAfterFailure,
+  PendingProgressAlarm,
+  PendingProgressQueue,
+  retriesFailedProgress,
+} from "./pending-progress.mjs";
+import {
   archiveHostKindFromSender,
   isBlockedArchivePath,
   workKeyFromArchiveUrl,
@@ -308,6 +314,9 @@ export class SessionRuntimeController {
   readonly #storageMode: "callback" | "promise";
   readonly #webOrigin: string;
   readonly #retryClock: RetryClock;
+  readonly #pendingProgress: PendingProgressQueue;
+  readonly #pendingProgressAlarm: PendingProgressAlarm;
+  #pendingProgressFlight: Promise<void> | null = null;
   #initialization: Promise<void> | null = null;
   #storageFailure = false;
   #automaticVerificationRetry = false;
@@ -356,6 +365,14 @@ export class SessionRuntimeController {
       environment.databaseFactory,
     );
     this.#sessionStorage = new BrowserSessionStoragePort(this.#database);
+    this.#pendingProgress = new PendingProgressQueue(this.#database);
+    this.#pendingProgressAlarm = new PendingProgressAlarm(
+      environment.alarms,
+      environment.runtime,
+      environment.storageMode,
+    );
+    // Signing out or a change of account throws away saves that were waiting to be sent.
+    this.#accountCleanups.push(() => this.#dropPendingProgress());
     this.#legacy = new LegacyAccountState(storage);
     this.#alarms = new KernelAlarmState(
       environment.alarms,
@@ -978,13 +995,18 @@ export class SessionRuntimeController {
       }
       await this.#bootstrapNativeAuthorityForArchiveRead();
       const accountData = await this.#projection.read();
+      const waiting = await this.#progressWaiting(workKey);
+      // A story page opening is a chance to send saves that are waiting.
+      if (waiting || await this.#pendingProgress.any().catch(() => false)) void this.retryPendingProgress();
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
         state: publicWorkState(accountData, workKey),
+        ...(waiting ? { waitingToSave: true as const } : {}),
       });
     }
     if (!isPopupSender(sender, this.#runtime.id)) return null;
+    void this.retryPendingProgress();
     return this.#popupState();
   }
 
@@ -1283,11 +1305,117 @@ export class SessionRuntimeController {
         command,
       );
     }
-    return this.#commandResponse(
-      await this.#executeStoryCommand(command),
-      action,
-      command,
-    );
+    const scope = this.#service.publicationScope();
+    const result = await this.#executeStoryCommand(command);
+    const queued = await this.#queueFailedProgress(scope, command, result);
+    const response = await this.#commandResponse(result, action, command);
+    if (queued) return Object.freeze({ ...response, queued: true as const });
+    // Trace answered, so saves that were waiting for the connection can go now.
+    if (result.kind === "confirmed") void this.retryPendingProgress();
+    return response;
+  }
+
+  /**
+   * Sends automatic progress saves that failed because Trace couldn't be
+   * reached. Runs when the browser comes back online, when a story page or the
+   * popup opens, and on a backing-off alarm. Only one run at a time.
+   */
+  retryPendingProgress(): Promise<void> {
+    if (this.#mode !== "kernel") return Promise.resolve();
+    if (this.#pendingProgressFlight !== null) return this.#pendingProgressFlight;
+    const flight = this.#retryPendingProgressOnce()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.#pendingProgressFlight === flight) this.#pendingProgressFlight = null;
+      });
+    this.#pendingProgressFlight = flight;
+    return flight;
+  }
+
+  async #retryPendingProgressOnce(): Promise<void> {
+    await this.start();
+    if (!(await this.#pendingProgress.any())) {
+      await this.#pendingProgressAlarm.clear();
+      return;
+    }
+    if ((await this.automaticSaving()) === "off") {
+      await this.#dropPendingProgress();
+      return;
+    }
+    const preparation = await this.#prepareNativeAuthority();
+    const snapshot = this.snapshot();
+    const scope = this.#service.publicationScope();
+    if (snapshot.state === "signed_out") {
+      await this.#dropPendingProgress();
+      return;
+    }
+    if (!preparation.ready || snapshot.state !== "connected" || scope === null) {
+      await this.#schedulePendingProgress();
+      return;
+    }
+    await this.#pendingProgress.keepOnly(scope.accountId);
+    for (const { command, queuedAt } of await this.#pendingProgress.due(scope.accountId)) {
+      if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
+      const result = await this.#executeStoryCommand(command);
+      if (result.kind === "confirmed") {
+        await this.#commandResponse(result, undefined, command);
+        await this.#pendingProgress.remove(scope.accountId, command.workKey, queuedAt);
+        continue;
+      }
+      if (!keepsProgressAfterFailure(result.reason)) {
+        await this.#pendingProgress.remove(scope.accountId, command.workKey, queuedAt);
+        continue;
+      }
+      if (retriesFailedProgress(result.reason)) {
+        const minutes = await this.#pendingProgress.failedAttempt();
+        if (minutes !== null) await this.#pendingProgressAlarm.schedule(minutes);
+        return;
+      }
+      await this.#schedulePendingProgress();
+      return;
+    }
+    if (await this.#pendingProgress.any()) await this.#schedulePendingProgress();
+    else await this.#pendingProgressAlarm.clear();
+  }
+
+  async #queueFailedProgress(
+    scope: AccountScope | null,
+    command: StoryTrackCommand,
+    result: StoryCommandResult,
+  ): Promise<boolean> {
+    if (
+      scope === null ||
+      result.kind !== "failed" ||
+      command.intent !== "record_progress" ||
+      !retriesFailedProgress(result.reason) ||
+      !sameAccountScope(this.#service.publicationScope(), scope)
+    ) {
+      return false;
+    }
+    try {
+      const queued = await this.#pendingProgress.queue(scope.accountId, command);
+      if (queued) await this.#schedulePendingProgress();
+      return queued;
+    } catch {
+      return false;
+    }
+  }
+
+  async #schedulePendingProgress(): Promise<void> {
+    const minutes = await this.#pendingProgress.nextRetryMinutes().catch(() => null);
+    if (minutes !== null) await this.#pendingProgressAlarm.schedule(minutes);
+  }
+
+  async #dropPendingProgress(): Promise<void> {
+    await this.#pendingProgress.clear().catch(() => undefined);
+    await this.#pendingProgressAlarm.clear();
+  }
+
+  async #progressWaiting(workKey: string): Promise<boolean> {
+    if (this.snapshot().state !== "connected") return false;
+    const scope = this.#service.publicationScope();
+    if (scope === null) return false;
+    return this.#pendingProgress.waiting(scope.accountId, workKey).catch(() => false);
   }
 
   async #executeStoryCommand(command: StoryTrackCommand): Promise<StoryCommandResult> {
@@ -1737,6 +1865,10 @@ export class SessionRuntimeController {
       const result = await this.#accountData.clearCapacityRecovery(scope);
       if (result.kind === "published") accountData = result.value;
     }
+    if (command.kind === "confirmed" && scope !== null) {
+      // A save that reaches this chapter or later makes a waiting one for the story unnecessary.
+      await this.#pendingProgress.settled(scope.accountId, command.confirmation).catch(() => undefined);
+    }
     if (command.kind === "confirmed" && command.projection === "published") {
       await this.#publishAccountProjectionRevision();
     }
@@ -2174,6 +2306,8 @@ export class SessionRuntimeController {
       ao3SavedFiltersEnabled: preferences.prefAo3SavedFiltersEnabled !== false,
       metadataImproveEnabled: preferences.prefMetadataImproveEnabled !== false,
       activeWork,
+      activeWorkWaitingToSave: activeWorkKey !== null && connected &&
+        await this.#progressWaiting(activeWorkKey),
       activeStoryUnavailable,
       nativeImport,
     });
@@ -2266,6 +2400,15 @@ export interface StoryAdmissionHooks {
 export function installSessionRuntime(environment: RuntimeEnvironment): SessionRuntimeController {
   const controller = new SessionRuntimeController(environment);
   if (environment.mode === "kernel") {
+    new PendingProgressAlarm(environment.alarms, environment.runtime, environment.storageMode)
+      .listen(() => void controller.retryPendingProgress());
+    const online = globalThis as unknown as {
+      addEventListener?: (type: string, listener: () => void) => void;
+    };
+    try {
+      online.addEventListener?.("online", () => void controller.retryPendingProgress());
+    } catch {
+    }
     void SavedFilterSyncAlarm.install(
       environment.alarms,
       environment.runtime,

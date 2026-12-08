@@ -1393,6 +1393,60 @@ test("a failed automatic save yields to a later saved check", () => {
   );
 });
 
+test("an automatic save Trace keeps for later says so quietly and isn't sent again here", async () => {
+  const { sentMessages, bindings } = createScriptedAutoTrackHarness({
+    TRACE_AUTO_TRACK: [{ ok: false, error: "unavailable", queued: true }],
+    TRACE_WORK_STATE_GET: [
+      { ok: true, state: null, waitingToSave: true },
+      { ok: true, state: SCRIPTED_SAVED_STATE },
+    ],
+  });
+  bindings.sendAutoTrackForStory({ ...SCRIPTED_STORY });
+  const waiting = bindings.optimisticStoryPageEntries()["ao3:99100022"];
+  assert.equal(waiting.__traceAutoTrackWaiting, true);
+  assert.equal(waiting.__traceAutoTrackError, null, "a kept save isn't shown as a failure");
+  assert.equal(waiting.__traceAutoTrackPending, false);
+  await delay(1_700);
+  assert.equal(
+    sentMessages.filter((message) => message.type === "TRACE_AUTO_TRACK").length,
+    1,
+    "the page leaves the retry to Trace",
+  );
+
+  // A page opened later learns the save is still waiting.
+  bindings.queryBackgroundWorkStateForStory("ao3:99100022");
+  assert.equal(bindings.optimisticStoryPageEntries()["ao3:99100022"].__traceAutoTrackWaiting, true);
+  // Once Trace has sent it, the next check shows the saved story.
+  bindings.recheckAutoTrackFailureForStory("ao3:99100022");
+  const saved = bindings.optimisticStoryPageEntries()["ao3:99100022"];
+  assert.equal(saved.__traceAutoTrackWaiting, false);
+  assert.equal(saved.entryId, SCRIPTED_ENTRY_ID);
+});
+
+test("the story handle shows a waiting save as \"Will save when online\"", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100022",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const hooks = dom.window.__traceTestHooks;
+  const view = {
+    hasAuth: true,
+    entry: { status: "READING", readerStatus: "READING", chapters: { current: 2, total: 9 }, __traceAutoTrackWaiting: true },
+  };
+  const presentation = hooks.storyHandlePresentation(view);
+  assert.equal(presentation.kind, "waiting");
+  assert.equal(presentation.label, "Will save when online");
+  assert.equal(presentation.spinner, false);
+  assert.equal(hooks.handleDisplay(view), "Will save when online");
+  const handle = dom.window.document.createElement("button");
+  hooks.applyStoryInlineHandleState(handle, presentation);
+  assert.equal(handle.getAttribute("aria-label"), "Trace: Will save when online");
+  dom.window.close();
+});
+
 test("handle asks to reconnect only previously connected readers", () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
     url: "https://archiveofourown.org/works/99100022",

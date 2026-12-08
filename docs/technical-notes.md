@@ -22,6 +22,8 @@ If a save times out, it isn't sent again until the extension has checked your li
 
 Automatic tracking is sent separately from saving. Trace's server only moves your progress forward, and it has to confirm the chapter. If the answer is lost, the extension checks your library before it reports the story as saved. On iPhone and iPad it first takes up the Trace app's current account, so state left over from before can't write to an old account.
 
+If an automatic progress save can't reach Trace, the background keeps it and the page says "Will save when online". It keeps one per account and story, the one furthest through the story, and sends it when the browser is back online, when a story page or the popup opens, or on an alarm that waits longer after each failed try (1 minute up to an hour). A save of the same or a later chapter drops it, so progress can't go backwards. Signing out, a change of account or turning automatic saving off throws it away, and one that's still waiting after a week is dropped.
+
 Changing an entry (its status, rating, chapter progress or whether the story is complete) has to name the exact library entry the extension holds for that story on the page's own site. Hiding and unhiding a story work by story instead, because a hidden story needn't be in your library. The background refreshes its copy of your library before and after each change. A timeout or a reply that doesn't make sense is settled by checking your library.
 
 Marking a story finished has its own request, which is safe to repeat. The server has to send back the exact story and entry that were asked for. If the answer is lost, the same request may be sent once more.
@@ -50,7 +52,7 @@ Trace's website can only ask the extension for its status and to save a first st
 
 ## What's stored where
 
-- The extension's IndexedDB: your session, the extension's key, its copy of your library, and Keep a Copy's queue.
+- The extension's IndexedDB: your session, the extension's key, its copy of your library, automatic progress saves waiting to be sent, and Keep a Copy's queue.
 - Extension local storage: preferences that aren't private, records of whether the scripts on AO3 and FanFiction.net are set up and working (with addresses, titles and account details stripped out), and how long the API check below is still good for.
 - Extension storage also holds a waiting connect request, which is only an expiry time.
 - A tab's `sessionStorage`: on iPhone and iPad, the story key and times for a "saved" note, so a page that's replaced can finish showing it.
