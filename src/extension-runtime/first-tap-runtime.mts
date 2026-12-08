@@ -73,6 +73,7 @@ export interface FirstTapSession extends AuthenticatedStoryCommandPort {
     modeFor(tabId: number, workKey: string): Promise<StorySaveMode | null>;
     pageSaveAdmitted(tabId: number, workKey: string): void;
   }): void;
+  attachStoryAbsence?(check: (workKey: string) => Promise<boolean>): void;
   whenAccountLeaves?(cleanup: () => Promise<void>): void;
 }
 
@@ -152,6 +153,13 @@ export function installFirstTapSave(environment: Environment): () => Promise<voi
   };
 
   const membershipApi = new StoryMembershipApi(environment.fetch, environment.apiBase);
+  // An Add first asks whether the story is already saved. The one-story check answers
+  // "absent" without downloading the whole Library; anything else falls back to the full read.
+  session.attachStoryAbsence?.((workKey) =>
+    readStoryMembership(session, membershipApi, workKey).then(
+      (membership) => membership.kind === "absent",
+      () => false,
+    ));
 
   const firstTap = new FirstTapSave({
     saveOnOpen: environment.saveOnOpen === true,

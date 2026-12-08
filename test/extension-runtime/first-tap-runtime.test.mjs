@@ -56,6 +56,7 @@ function install({
   const worker = () => {
     let connect = null;
     let admission = null;
+    let absence = null;
     const messageListeners = [];
     const runtime = {
       id: "trace-test",
@@ -152,6 +153,7 @@ function install({
         },
         async storyPresence(workKey) { calls.presence.push(workKey); return { kind: "unknown" }; },
         attachStoryAdmission(hooks) { admission = hooks; },
+        attachStoryAbsence(check) { absence = check; },
         whenAccountLeaves(cleanup) { calls.accountCleanups.push(cleanup); },
       },
       async fetch(url, init) {
@@ -198,7 +200,7 @@ function install({
       const pending = messageListeners.map((listener) => listener(message, sender, respond));
       if (!pending.includes(true)) respond(undefined);
     });
-    return { openPort, fromPage, admission: () => admission, afterScriptsRegistered };
+    return { openPort, fromPage, admission: () => admission, absence: () => absence, afterScriptsRegistered };
   };
   return { state, calls, worker };
 }
@@ -273,6 +275,26 @@ test("a background woken by the tap still makes the one save", async () => {
   await turns();
   assert.equal(world.calls.saves.length, 1);
   assert.equal(woken.posted.at(-1).state, "confirmed");
+});
+
+test("an Add asks the one-story check, and only a clear absent skips the full Library read", async () => {
+  const h = harness();
+  const absent = h.absence();
+  assert.equal(typeof absent, "function");
+  assert.equal(await absent(WORK_KEY), true);
+  assert.deepEqual(h.calls.requests.map(({ url }) => url), [
+    `https://api.trace.test/api/extension/library-membership?work_key=${WORK_KEY}`,
+  ]);
+  for (const membership of [
+    { status: 200, body: { success: true, data: { work_key: WORK_KEY, membership: "present", entry_id: ENTRY_ID, entry: CONFIRMATION.entry } } },
+    { status: 503, body: { success: false } },
+    { status: 401, body: { success: false } },
+    { status: 200, body: { success: true, data: { work_key: "ffn:99800001", membership: "absent" } } },
+    new Error("offline"),
+  ]) {
+    h.state.membership = membership;
+    assert.equal(await absent(WORK_KEY), false);
+  }
 });
 
 test("only Trace's own sheet can open that port", async () => {

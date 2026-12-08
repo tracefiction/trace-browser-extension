@@ -3561,7 +3561,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       } catch {
       }
       if (!sameAccountScope(this.#ports.session.publicationScope(), scope2)) return failure3("stale");
-      if (command.intent === "ensure_saved") {
+      if (command.intent === "ensure_saved" && !await this.#knownAbsent(command.workKey)) {
         const lookup = await this.#lookup(command.workKey, true);
         if (lookup.kind !== "published") return executionFailure3(lookup);
         if (lookup.value.kind === "found" && confirmationSatisfiesStoryCommand(command, lookup.value.confirmation)) {
@@ -3630,6 +3630,15 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return failure3(
         reconciliation.value.kind === "unavailable" ? "unavailable" : "confirmation_missing"
       );
+    }
+    async #knownAbsent(workKey) {
+      const absence = this.#ports.absence;
+      if (absence === void 0) return false;
+      try {
+        return await absence.absent(workKey) === true;
+      } catch {
+        return false;
+      }
     }
     async #lookup(workKey, allowAuthRecovery) {
       let result = await this.#ports.session.executeAuthenticated(
@@ -7877,6 +7886,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     #capacityEvents;
     #storyCommands;
     #storyAdmission = null;
+    #storyAbsence = null;
     #libraryMutations;
     #finishQualification;
     #metadataContributions;
@@ -8096,7 +8106,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
           environment.runtime,
           environment.storageMode
         ),
-        clock: { now: () => Date.now() }
+        clock: { now: () => Date.now() },
+        absence: {
+          absent: (workKey) => this.#storyAbsence?.(workKey) ?? Promise.resolve(false)
+        }
       });
     }
     #summaryFillShared(environment, sessionArea, storage, source) {
@@ -8750,6 +8763,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     }
     attachStoryAdmission(hooks) {
       this.#storyAdmission = hooks;
+    }
+    /** Lets a build with a one-story Library check skip the full Library read before an Add. */
+    attachStoryAbsence(check) {
+      this.#storyAbsence = check;
     }
     pageBinding() {
       return this.#pageBinding();
@@ -11218,6 +11235,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return typeof owner === "string" && owner.length > 0 && session.pageBinding() === read.binding ? Object.freeze({ state: "verified", binding: read.binding, owner }) : Object.freeze({ state: "unknown" });
     };
     const membershipApi = new StoryMembershipApi(environment.fetch, environment.apiBase);
+    session.attachStoryAbsence?.((workKey) => readStoryMembership(session, membershipApi, workKey).then(
+      (membership) => membership.kind === "absent",
+      () => false
+    ));
     const firstTap = new FirstTapSave({
       saveOnOpen: environment.saveOnOpen === true,
       grantComplete,
