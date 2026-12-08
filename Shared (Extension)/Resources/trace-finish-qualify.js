@@ -73,9 +73,32 @@
     var lin = rgb.map(function (c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
     return lin[0] * 0.2126 + lin[1] * 0.7152 + lin[2] * 0.0722 < 0.18 ? TONES.dark : TONES.light;
   }
+  // iOS only: the reader's text size over the default 17 px system body.
+  // Font sizes here multiply by it; null (desktop, or no Dynamic Type font)
+  // keeps the default sizes.
+  function systemTextScale() {
+    try {
+      var ua = navigator.userAgent || '';
+      var ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+      if (!ios || !document.body || typeof window.getComputedStyle !== 'function') return null;
+      var probe = document.createElement('span');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'all:initial;position:absolute;visibility:hidden;font-size:0;font:-apple-system-body';
+      document.body.appendChild(probe);
+      var size = parseFloat(window.getComputedStyle(probe).fontSize);
+      probe.parentNode.removeChild(probe);
+      // Smaller text sizes keep the default: AO3's own text doesn't shrink,
+      // and form fields under 16 px make Safari zoom.
+      return size > 0 ? String(Math.max(1, Math.round((size / 17) * 1000) / 1000)) : null;
+    } catch (_) {
+      return null;
+    }
+  }
   function applyTone(node) {
     var tone = hostTone();
     Object.keys(tone).forEach(function (name) { node.style.setProperty('--trace-page-' + name, tone[name]); });
+    var scale = systemTextScale();
+    if (scale) node.style.setProperty('--trace-page-scale', scale);
     return node;
   }
 
@@ -89,7 +112,7 @@
   function textAction(label, color) {
     var b = el('button',
       'display:inline-flex;align-items:center;cursor:pointer;background:transparent;border:0;'
-      + 'min-height:44px;padding:0 8px;margin-left:-8px;font:500 14px/1.2 ' + T.sans + ';color:' + (color || T.teal) + ';',
+      + 'min-height:44px;padding:0 8px;margin-left:-8px;font:500 calc(14px*var(--trace-page-scale,1))/1.2 ' + T.sans + ';color:' + (color || T.teal) + ';',
       label);
     b.type = 'button';
     return b;
@@ -129,12 +152,12 @@
   }
 
   function statusLine(prefix, accent, label, suffix) {
-    var line = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;font:400 13px/1.4 ' + T.sans + ';color:' + T.secondary + ';margin-top:1px;');
+    var line = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;font:400 calc(13px*var(--trace-page-scale,1))/1.4 ' + T.sans + ';color:' + T.secondary + ';margin-top:1px;');
     line.setAttribute('data-trace-finish-status-line', '1');
     if (prefix) line.appendChild(el('span', 'font:inherit;color:inherit;', prefix));
     var status = el('span', 'display:inline-flex;align-items:center;gap:6px;font:inherit;color:inherit;');
     status.appendChild(statusDot(accent));
-    status.appendChild(el('span', 'font:500 13px/1.4 ' + T.sans + ';color:' + T.ink + ';', label));
+    status.appendChild(el('span', 'font:500 calc(13px*var(--trace-page-scale,1))/1.4 ' + T.sans + ';color:' + T.ink + ';', label));
     line.appendChild(status);
     if (suffix) line.appendChild(el('span', 'font:inherit;color:inherit;', suffix));
     return line;
@@ -153,10 +176,10 @@
     var pad = el('div', 'padding:10px 4px 12px 14px;');
     var headRow = el('div', 'display:flex;align-items:flex-start;gap:4px;');
     var headText = el('div', 'min-width:0;flex:1;padding-top:2px;');
-    var head = el('div', 'font:600 15px/1.3 ' + T.sans + ';color:' + T.ink + ';');
+    var head = el('div', 'font:600 calc(15px*var(--trace-page-scale,1))/1.3 ' + T.sans + ';color:' + T.ink + ';');
     head.textContent = 'You’ve reached the latest chapter';
     headText.appendChild(head);
-    var sub = el('div', 'font:400 13px/1.4 ' + T.sans + ';color:' + T.secondary + ';margin-top:1px;');
+    var sub = el('div', 'font:400 calc(13px*var(--trace-page-scale,1))/1.4 ' + T.sans + ';color:' + T.secondary + ';margin-top:1px;');
     sub.textContent = s.src ? 'Is this story complete on ' + s.src + '?' : 'Is this story complete?';
     headText.appendChild(sub);
     headRow.appendChild(headText);
@@ -183,7 +206,7 @@
       var b = el('button',
         'display:flex;align-items:center;justify-content:center;cursor:pointer;min-width:0;min-height:44px;'
         + 'background:' + T.surface + ';box-shadow:inset 0 0 0 1px ' + T.control + ';border-radius:12px;'
-        + 'padding:6px 12px;font:500 14px/1.2 ' + T.sans + ';color:' + T.ink + ';text-align:center;');
+        + 'padding:6px 12px;font:500 calc(14px*var(--trace-page-scale,1))/1.2 ' + T.sans + ';color:' + T.ink + ';text-align:center;');
       b.type = 'button';
       b.setAttribute('data-trace-work-choice', w[0]);
       b.textContent = w[1];
@@ -223,9 +246,9 @@
     pad.appendChild(glyph);
     var body = el('div', 'min-width:0;flex:1;');
     body.appendChild(el('div',
-      'font:600 15px/1.3 ' + T.sans + ';color:' + T.ink + ';',
+      'font:600 calc(15px*var(--trace-page-scale,1))/1.3 ' + T.sans + ';color:' + T.ink + ';',
       'Trace couldn’t save the update'));
-    var message = el('div', 'font:400 13px/1.4 ' + T.sans + ';color:' + T.secondary + ';margin-top:1px;',
+    var message = el('div', 'font:400 calc(13px*var(--trace-page-scale,1))/1.4 ' + T.sans + ';color:' + T.secondary + ';margin-top:1px;',
       opts.message || 'Your status wasn’t changed.');
     message.setAttribute('data-trace-finish-recovery-message', '1');
     body.appendChild(message);
@@ -282,7 +305,7 @@
   }
 
   function errorRow(message) {
-    var err = el('div', 'display:flex;gap:6px;align-items:flex-start;margin-top:4px;font:500 13px/1.35 ' + T.sans + ';color:' + T.ink + ';');
+    var err = el('div', 'display:flex;gap:6px;align-items:flex-start;margin-top:4px;font:500 calc(13px*var(--trace-page-scale,1))/1.35 ' + T.sans + ';color:' + T.ink + ';');
     var glyph = el('span', 'display:inline-flex;margin-top:1px;color:' + T.warning + ';');
     glyph.appendChild(alertGlyph(14));
     err.appendChild(glyph);
@@ -310,7 +333,7 @@
   function openInTraceAction(opts) {
     var link = el('a',
       'display:inline-flex;align-items:center;min-height:44px;padding:0 8px;margin-left:-8px;cursor:pointer;'
-      + 'font:500 14px/1.2 ' + T.sans + ';color:' + T.teal + ';text-decoration:none;');
+      + 'font:500 calc(14px*var(--trace-page-scale,1))/1.2 ' + T.sans + ';color:' + T.teal + ';text-decoration:none;');
     link.href = opts.traceHref || '#';
     link.textContent = 'Open in Trace';
     link.setAttribute('data-trace-finish-open', '1');
@@ -330,7 +353,7 @@
     var ic = el('span', 'display:inline-flex;color:' + T.ink + ';margin-top:2px;');
     ic.appendChild(checkGlyph(16));
     var txt = el('div', 'min-width:0;flex:1;');
-    var t1 = el('div', 'font:600 15px/1.3 ' + T.sans + ';color:' + T.ink + ';');
+    var t1 = el('div', 'font:600 calc(15px*var(--trace-page-scale,1))/1.3 ' + T.sans + ';color:' + T.ink + ';');
     t1.textContent = result.title;
     txt.appendChild(t1);
     txt.appendChild(statusLine('Your status is now', result.accent, result.reader));
@@ -345,7 +368,7 @@
     announce(result.title + '. Your status is now ' + result.reader + '.');
 
     if (opts.autoDismissMs !== 0) {
-      setTimeout(function () { removeNode(wrap); }, opts.autoDismissMs || CONFIRMATION_AUTO_DISMISS_MS);
+      dismissAfter(wrap, opts.autoDismissMs || CONFIRMATION_AUTO_DISMISS_MS);
     }
   }
 
@@ -373,7 +396,7 @@
     ic.appendChild(checkGlyph(16));
     lead.appendChild(ic);
     var txt = el('div', 'min-width:0;flex:1;');
-    var title = el('div', 'font:600 15px/1.3 ' + T.sans + ';color:' + T.ink + ';', copy.title);
+    var title = el('div', 'font:600 calc(15px*var(--trace-page-scale,1))/1.3 ' + T.sans + ';color:' + T.ink + ';', copy.title);
     title.setAttribute('data-trace-finish-done-title', '1');
     txt.appendChild(title);
     var line = statusLine('Marked', copy.accent, copy.reader, copy.suffix);
@@ -415,7 +438,7 @@
             wrap.style.outline = 'none';
             try { wrap.focus({ preventScroll: true }); } catch (_) { }
             announce('Undone. Your status is ' + label + '.');
-            setTimeout(function () { removeNode(wrap); }, opts.undoneDismissMs || 6000);
+            dismissAfter(wrap, opts.undoneDismissMs || 6000);
           },
           fail: function (message) {
             undo.disabled = false;
@@ -441,6 +464,44 @@
     setTimeout(function () { if (n.parentNode) n.parentNode.removeChild(n); }, 220);
   }
 
+  // Dismisses `node` after `ms`, but never while the reader is on it: focus
+  // inside (keyboard, VoiceOver) or a pointer over it pauses the countdown,
+  // and leaving resumes it with what was left, at least RESUME_FLOOR_MS.
+  var RESUME_FLOOR_MS = 3000;
+  function dismissAfter(node, ms) {
+    var remaining = ms;
+    var startedAt = 0;
+    var timer = null;
+    var focused = false;
+    var hovered = false;
+    function pause() {
+      if (!timer) return;
+      clearTimeout(timer);
+      timer = null;
+      remaining -= Date.now() - startedAt;
+    }
+    function resume() {
+      if (timer || focused || hovered || !node.parentNode) return;
+      remaining = Math.max(remaining, RESUME_FLOOR_MS);
+      startedAt = Date.now();
+      timer = setTimeout(function () { timer = null; removeNode(node); }, remaining);
+    }
+    node.addEventListener('focusin', function () { focused = true; pause(); });
+    node.addEventListener('focusout', function (e) {
+      if (e.relatedTarget && node.contains(e.relatedTarget)) return;
+      focused = false;
+      resume();
+    });
+    node.addEventListener('pointerenter', function () { hovered = true; pause(); });
+    node.addEventListener('pointerleave', function () { hovered = false; resume(); });
+    focused = !!document.activeElement && document.activeElement !== node && node.contains(document.activeElement);
+    if (!focused) {
+      startedAt = Date.now();
+      timer = setTimeout(function () { timer = null; removeNode(node); }, ms);
+    }
+    return { pause: pause, resume: resume };
+  }
+
   function toast(opts) {
     var s = opts.story || {};
     var finished = opts.kind === 'finished';
@@ -456,11 +517,11 @@
     var ic = el('span', 'display:inline-flex;color:' + T.ink + ';');
     ic.appendChild(checkGlyph(16));
     var txt = el('div', 'min-width:0;flex:1;');
-    var b = el('span', 'display:block;font:600 14px/1.3 ' + T.sans + ';color:' + T.ink + ';');
+    var b = el('span', 'display:block;font:600 calc(14px*var(--trace-page-scale,1))/1.3 ' + T.sans + ';color:' + T.ink + ';');
     b.textContent = finished ? 'Marked Finished' : 'Marked Caught up';
     txt.appendChild(b);
     if (s.title) {
-      txt.appendChild(el('span', 'display:block;font:400 12.5px/1.35 ' + T.sans + ';color:' + T.secondary + ';overflow-wrap:anywhere;', s.title));
+      txt.appendChild(el('span', 'display:block;font:400 calc(12.5px*var(--trace-page-scale,1))/1.35 ' + T.sans + ';color:' + T.secondary + ';overflow-wrap:anywhere;', s.title));
     }
     t.appendChild(ic); t.appendChild(txt);
     if (typeof opts.onOpenInTrace === 'function') {
@@ -472,7 +533,7 @@
     }
     document.body.appendChild(t);
     announce(b.textContent + (s.title ? '. ' + s.title + '.' : '.'));
-    setTimeout(function () { removeNode(t); }, opts.autoDismissMs || CONFIRMATION_AUTO_DISMISS_MS);
+    dismissAfter(t, opts.autoDismissMs || CONFIRMATION_AUTO_DISMISS_MS);
     return { remove: function () { removeNode(t); } };
   }
 

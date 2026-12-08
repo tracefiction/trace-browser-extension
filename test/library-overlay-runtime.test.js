@@ -2158,7 +2158,7 @@ test("library-overlay Add shows saved only once confirmed", async () => {
   assert.equal(messages.at(-1).type, "TRACE_QUICK_ADD");
   assert.match(button.textContent || "", /^Saved$/);
   assert.match(button.getAttribute("style") || "", /gap:\s*7px/i);
-  assert.match(button.getAttribute("style") || "", /font:\s*500 12\.5px/i);
+  assert.match(button.getAttribute("style") || "", /font:\s*500 calc\(12\.5px\*min\(var\(--trace-page-scale,1\),1\.647\)\)/i);
   assert.match(button.querySelector("span[aria-hidden='true']").getAttribute("style") || "", /width:\s*7px/i);
   assert.equal(window.document.querySelector("[data-trace-action-surface]"), null);
 });

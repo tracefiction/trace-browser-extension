@@ -359,10 +359,10 @@ function showCapacityRecoveryNotice(capacity, force) {
 
     var title = document.createElement("h2");
   title.textContent = "This story wasn’t added";
-  title.style.cssText = "margin:0;font:600 17px/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
+  title.style.cssText = "margin:0;font:600 calc(17px*var(--trace-page-scale,1))/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
   var copy = document.createElement("p");
   copy.textContent = "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.";
-  copy.style.cssText = "margin:4px 0 2px;font:400 13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
+  copy.style.cssText = "margin:4px 0 2px;font:400 calc(13px*var(--trace-page-scale,1))/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
   var actions = document.createElement("div");
   actions.style.cssText = "display:flex;align-items:center;gap:4px 16px";
   actions.style.flexWrap = "wrap";
@@ -370,7 +370,7 @@ function showCapacityRecoveryNotice(capacity, force) {
   upgrade.setAttribute("data-trace-open-trace", "1");
   configureCapacityLink(upgrade, "upgrade");
   upgrade.textContent = "See Trace Unlimited";
-  upgrade.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
+  upgrade.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 calc(14px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
   upgrade.addEventListener("click", function (event) {
     event.stopPropagation();
   });
@@ -378,14 +378,14 @@ function showCapacityRecoveryNotice(capacity, force) {
   manage.setAttribute("data-trace-open-trace", "1");
   configureCapacityLink(manage, "manage");
   manage.textContent = "Open Library";
-  manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
+  manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 calc(14px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
   manage.addEventListener("click", function (event) {
     event.stopPropagation();
   });
   var dismiss = document.createElement("button");
   dismiss.type = "button";
   dismiss.textContent = "Not now";
-  dismiss.style.cssText = "min-height:44px;padding:0 8px;margin-left:auto;border:0;background:transparent;color:var(--trace-page-secondary);font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;cursor:pointer";
+  dismiss.style.cssText = "min-height:44px;padding:0 8px;margin-left:auto;border:0;background:transparent;color:var(--trace-page-secondary);font:500 calc(14px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;cursor:pointer";
   dismiss.addEventListener("click", function () {
     acknowledgeCapacityRecovery("dismissed");
     notice.remove();
@@ -3604,9 +3604,37 @@ function traceHostPageTokens() {
   return luminance < 0.18 ? dark : light;
 }
 
+// iOS only: the reader's text size as a multiple of the default 17 px system
+// body (Safari resolves -apple-system-body to the Dynamic Type size). Page
+// panels multiply their font sizes by it, so the default draws exactly as
+// before and desktop, where this is null, never changes.
+function traceSystemTextScale() {
+  try {
+    var ua = navigator.userAgent || "";
+    var ios = /iPhone|iPad|iPod/i.test(ua) ||
+      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+    if (!ios || !document.body || typeof window.getComputedStyle !== "function") return null;
+    var probe = document.createElement("span");
+    probe.setAttribute("aria-hidden", "true");
+    // A browser without -apple-system-body drops the font declaration and
+    // leaves 0px, which reads as unknown.
+    probe.style.cssText = "all:initial;position:absolute;visibility:hidden;font-size:0;font:-apple-system-body";
+    document.body.appendChild(probe);
+    var size = parseFloat(window.getComputedStyle(probe).fontSize);
+    probe.parentNode.removeChild(probe);
+    // Smaller text sizes keep the default: AO3's own text doesn't shrink,
+    // and form fields under 16 px make Safari zoom.
+    return size > 0 ? String(Math.max(1, Math.round((size / 17) * 1000) / 1000)) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function traceRefreshPageTokens() {
   if (!document.body) return;
   var tokens = traceHostPageTokens();
+  var scale = traceSystemTextScale();
+  if (scale) tokens.scale = scale;
   Object.keys(tokens).forEach(function (name) {
     document.documentElement.style.setProperty("--trace-page-" + name, tokens[name]);
     document.body.style.setProperty("--trace-page-" + name, tokens[name]);
@@ -4261,7 +4289,7 @@ function traceInlineHandleCss(theme) {
     "border-radius:0",
     "background:transparent",
     "color:" + theme.fg,
-    "font:500 14px/1.3 " + TRACE_UI.font,
+    "font:500 calc(14px*min(var(--trace-page-scale,1),1.647))/1.3 " + TRACE_UI.font,
     "letter-spacing:0",
     "text-transform:none",
     "white-space:nowrap",
@@ -4297,7 +4325,7 @@ function traceStoryHandleProgressCss() {
   return [
     "display:inline-block",
     "color:var(--trace-page-secondary)",
-    "font:500 14px/1.3 -apple-system,system-ui,'Segoe UI',sans-serif",
+    "font:500 calc(14px*min(var(--trace-page-scale,1),1.647))/1.3 -apple-system,system-ui,'Segoe UI',sans-serif",
     "font-variant-numeric:tabular-nums",
   ].join(";");
 }
@@ -4761,7 +4789,7 @@ function applyStoryInlineHandleState(handle, presentation) {
     var mark = document.createElement("span");
     mark.setAttribute("data-trace-inline-work-mark", presentation.workMark.kind);
     mark.textContent = presentation.workMark.kind === "hiatus" ? "Hiatus" : "Abandoned";
-    mark.style.cssText = "padding-left:7px;border-left:1px solid var(--trace-page-rule);color:var(--trace-page-secondary);font:600 12px/1.2 " + TRACE_UI.font;
+    mark.style.cssText = "padding-left:7px;border-left:1px solid var(--trace-page-rule);color:var(--trace-page-secondary);font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.2 " + TRACE_UI.font;
     handle.appendChild(mark);
     if (presentation.workMark.challenge) {
       var challenge = document.createElement("span");
@@ -4769,7 +4797,7 @@ function applyStoryInlineHandleState(handle, presentation) {
       challenge.textContent = presentation.workMark.challenge.chapterDelta
         ? "+" + presentation.workMark.challenge.chapterDelta + " ch"
         : "Updated";
-      challenge.style.cssText = "color:var(--trace-page-ink);font:600 12px/1.2 " + TRACE_UI.font;
+      challenge.style.cssText = "color:var(--trace-page-ink);font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.2 " + TRACE_UI.font;
       handle.appendChild(challenge);
     }
   }
@@ -5260,7 +5288,7 @@ function storySheetCss(mobile) {
     "background:var(--trace-page-surface)",
     "color:var(--trace-page-ink)",
     "box-shadow:" + TRACE_PAGE_SHEET_SHADOW,
-    "font:500 13px/1.4 " + TRACE_UI.font,
+    "font:500 calc(13px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font,
     "-webkit-font-smoothing:antialiased",
   ];
   if (mobile) {
@@ -5397,7 +5425,7 @@ function storySheetCloseButton() {
 }
 
 function storySheetLabelCss() {
-  return "font:600 12px/1.3 -apple-system,system-ui,'Segoe UI',sans-serif;color:var(--trace-page-secondary)";
+  return "font:600 calc(12px*var(--trace-page-scale,1))/1.3 -apple-system,system-ui,'Segoe UI',sans-serif;color:var(--trace-page-secondary)";
 }
 
 function storySheetTextActionCss(color) {
@@ -5413,7 +5441,7 @@ function storySheetTextActionCss(color) {
     "border:0",
     "background:transparent",
     "color:" + (color || "var(--trace-page-teal)"),
-    "font:500 14px/1.2 " + TRACE_UI.font,
+    "font:500 calc(14px*var(--trace-page-scale,1))/1.2 " + TRACE_UI.font,
     "text-decoration:none",
     "white-space:nowrap",
     "cursor:pointer",
@@ -5480,7 +5508,7 @@ function storySheetNoteText(text) {
   var note = document.createElement("span");
   note.className = "note";
   note.textContent = text;
-  note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 14px/1.4 " + TRACE_UI.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
+  note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 calc(14px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
   return note;
 }
 
@@ -5494,7 +5522,7 @@ function storySheetTagPill(text, collectionTone) {
     "max-width:100%",
     "padding:2px 0",
     "border:0",
-    "font:500 13px/1.25 " + TRACE_UI.font,
+    "font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font,
     "overflow-wrap:anywhere",
     "background:transparent",
     "color:var(--trace-page-ink)",
@@ -5512,7 +5540,7 @@ function storySheetTagMore(text) {
   var more = document.createElement("span");
   more.className = "x-utag-more";
   more.textContent = text;
-  more.style.cssText = "display:inline-block;padding:2px 0;font:500 13px/1.25 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  more.style.cssText = "display:inline-block;padding:2px 0;font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
   return more;
 }
 
@@ -5524,7 +5552,7 @@ function traceRecordWell() {
   well.setAttribute("aria-label", "Your record, only you can see it");
   well.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--trace-page-record-well);box-shadow:inset 0 0 0 1px var(--trace-page-record-well-edge)";
   var head = document.createElement("div");
-  head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 12px/1.3 " + TRACE_UI.font + ";color:var(--trace-page-private-record)";
+  head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-private-record)";
   head.appendChild(traceLockSvg());
   var label = document.createElement("span");
   label.textContent = "Your record";
@@ -5540,7 +5568,7 @@ function traceRecordWell() {
 function traceStatedRating(rating) {
   var line = document.createElement("div");
   line.setAttribute("data-trace-rating-stated", String(rating));
-  line.style.cssText = "display:flex;align-items:center;gap:6px;font:500 14px/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
+  line.style.cssText = "display:flex;align-items:center;gap:6px;font:500 calc(14px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
   var star = document.createElement("span");
   star.setAttribute("aria-hidden", "true");
   star.style.cssText = "color:var(--trace-page-authored)";
@@ -5577,7 +5605,7 @@ function sheetRowEl(label, value, emphasis) {
   labelEl.style.cssText = storySheetLabelCss();
   var valueEl = document.createElement("span");
   valueEl.textContent = value;
-  valueEl.style.cssText = "font:600 12.5px/1.3 " + TRACE_UI.font + ";color:" + (emphasis ? "var(--trace-page-warning)" : "var(--trace-page-ink)") + ";text-align:right";
+  valueEl.style.cssText = "font:600 calc(12.5px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:" + (emphasis ? "var(--trace-page-warning)" : "var(--trace-page-ink)") + ";text-align:right";
   row.appendChild(labelEl);
   row.appendChild(valueEl);
   return row;
@@ -5714,7 +5742,7 @@ function traceAlertSvg(size) {
 function traceFailureLine(text, attrs) {
   var line = document.createElement("div");
   if (attrs) Object.keys(attrs).forEach(function (name) { line.setAttribute(name, attrs[name]); });
-  line.style.cssText = "display:flex;align-items:flex-start;gap:6px;font:500 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
+  line.style.cssText = "display:flex;align-items:flex-start;gap:6px;font:500 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
   var glyph = document.createElement("span");
   glyph.setAttribute("aria-hidden", "true");
   glyph.style.cssText = "display:inline-flex;margin-top:1px;color:var(--trace-page-warning)";
@@ -5855,7 +5883,7 @@ function appendStoryRatingControls(body, view, workKey) {
   row.style.cssText = "display:flex;align-items:center;gap:0;padding-left:6px";
   var message = document.createElement("span");
   message.setAttribute("data-trace-rating-message", "1");
-  message.style.cssText = "margin-left:14px;font:500 12px/1.3 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  message.style.cssText = "margin-left:14px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
 
   function renderStars(disabled) {
     clearElement(row);
@@ -5937,7 +5965,7 @@ function appendStoryCatchupAction(body, view, workKey) {
   wrap.setAttribute("data-trace-catchup-action", "1");
   wrap.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:-8px";
   var text = document.createElement("div");
-  text.style.cssText = "min-width:0;font:400 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  text.style.cssText = "min-width:0;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
   var count = Number(entry.newChapterCount);
   var title = document.createElement("span");
   title.textContent = count === 1 ? "1 more chapter" : count + " more chapters";
@@ -5949,7 +5977,7 @@ function appendStoryCatchupAction(body, view, workKey) {
   button.type = "button";
   button.textContent = "Catch up to " + patch.chapters.current;
   button.setAttribute("aria-label", "Catch up: set progress to chapter " + patch.chapters.current);
-  button.style.cssText = storySheetPrimaryButtonCss() + ";flex:0 0 auto;margin-right:-8px;font-size:13px";
+  button.style.cssText = storySheetPrimaryButtonCss() + ";flex:0 0 auto;margin-right:-8px;font-size:calc(13px*var(--trace-page-scale,1))";
   button.addEventListener("click", function (event) {
     event.preventDefault();
     event.stopPropagation();
@@ -6039,7 +6067,7 @@ function appendReaderStatusChoices(actions, view, workKey) {
       "border-radius:12px",
       "padding:6px 4px",
       "overflow:visible",
-      "font:" + (selected ? "600" : "500") + " 13px/1.15 " + TRACE_UI.font,
+      "font:" + (selected ? "600" : "500") + " calc(13px*var(--trace-page-scale,1))/1.15 " + TRACE_UI.font,
       "color:var(--trace-page-ink)",
       "cursor:pointer",
       "display:flex",
@@ -6870,7 +6898,7 @@ function appendStoryWorkMark(body, entry) {
   if (!copy) return;
   var block = document.createElement("section");
   block.setAttribute("data-trace-work-mark", entry.workMark.kind);
-  block.style.cssText = "display:block;margin-top:-6px;font:400 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  block.style.cssText = "display:block;margin-top:-6px;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
   var title = document.createElement("strong");
   title.textContent = copy.label;
   title.style.cssText = "font-weight:500;color:var(--trace-page-ink)";
@@ -6926,11 +6954,11 @@ function renderStorySheet(sheet, view, workKey) {
   title.className = "ti";
   title.id = "trace-story-sheet-title";
   title.textContent = (item && item.t) || storyHeadline(view);
-  title.style.cssText = "font:600 17px/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);overflow-wrap:anywhere";
+  title.style.cssText = "font:600 calc(17px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);overflow-wrap:anywhere";
   var author = document.createElement("div");
   author.className = "au";
   author.textContent = storySheetBylineText(item);
-  author.style.cssText = "margin-top:2px;font:400 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary);overflow-wrap:anywhere";
+  author.style.cssText = "margin-top:2px;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary);overflow-wrap:anywhere";
   headText.appendChild(title);
   if (author.textContent) headText.appendChild(author);
   var close = storySheetCloseButton();
@@ -6951,10 +6979,10 @@ function renderStorySheet(sheet, view, workKey) {
     connect.style.cssText = "padding:4px 16px 12px;display:flex;flex-direction:column;gap:4px";
     var connectTitle = document.createElement("h4");
     connectTitle.textContent = storyHeadline(view);
-    connectTitle.style.cssText = "margin:0;font:600 15px/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
+    connectTitle.style.cssText = "margin:0;font:600 calc(15px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
     var connectCopy = document.createElement("p");
     connectCopy.textContent = storyCaption(view);
-    connectCopy.style.cssText = "margin:0;font:400 13px/1.4 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    connectCopy.style.cssText = "margin:0;font:400 calc(13px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     var connectOpen = document.createElement("a");
     connectOpen.className = "x-pbtn x-pbtn-primary";
     connectOpen.setAttribute("data-trace-open-trace", "1");
@@ -7000,10 +7028,10 @@ function renderStorySheet(sheet, view, workKey) {
   if (view.entry && view.entry.__traceAutoTrackError === "free_limit_reached") {
     var capacityTitle = document.createElement("h4");
     capacityTitle.textContent = "This story wasn’t added";
-    capacityTitle.style.cssText = "margin:0;font:600 17px/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
+    capacityTitle.style.cssText = "margin:0;font:600 calc(17px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
     var capacityCopy = document.createElement("p");
     capacityCopy.textContent = "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.";
-    capacityCopy.style.cssText = "margin:0;font:400 13px/1.4 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    capacityCopy.style.cssText = "margin:0;font:400 calc(13px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     body.appendChild(capacityTitle);
     body.appendChild(capacityCopy);
     sheet.appendChild(body);
@@ -7049,7 +7077,7 @@ function renderStorySheet(sheet, view, workKey) {
     var pendingNotice = document.createElement("div");
     pendingNotice.setAttribute("data-trace-story-sheet-notice", "status-pending");
     pendingNotice.textContent = storyCaption(view) + "…";
-    pendingNotice.style.cssText = "font:400 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    pendingNotice.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     body.appendChild(pendingNotice);
   }
 
@@ -7072,13 +7100,13 @@ function renderStorySheet(sheet, view, workKey) {
   positionTop.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
   var positionValue = document.createElement("span");
   positionValue.className = "chap";
-  positionValue.style.cssText = "font:500 14px/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);font-variant-numeric:tabular-nums";
+  positionValue.style.cssText = "font:500 calc(14px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);font-variant-numeric:tabular-nums";
   var positionSmall = document.createElement("span");
   positionSmall.className = "sm";
   positionSmall.style.cssText = "font-weight:400;color:var(--trace-page-secondary)";
   var positionStatus = document.createElement("span");
   positionStatus.className = "pct";
-  positionStatus.style.cssText = "font:400 13px/1.2 " + TRACE_UI.font + ";color:var(--trace-page-secondary);text-align:right;font-variant-numeric:tabular-nums";
+  positionStatus.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.2 " + TRACE_UI.font + ";color:var(--trace-page-secondary);text-align:right;font-variant-numeric:tabular-nums";
   if (chapters && typeof chapters.current === "number") {
     var positionBig = document.createElement("span");
     positionBig.className = "big";
@@ -7100,7 +7128,7 @@ function renderStorySheet(sheet, view, workKey) {
     positionWhen.className = "when";
     positionWhen.setAttribute("data-trace-story-last-read", "1");
     positionWhen.textContent = lastRead;
-    positionWhen.style.cssText = "font:400 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    positionWhen.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     position.appendChild(positionWhen);
   }
   body.appendChild(position);
@@ -7140,7 +7168,7 @@ function renderStorySheet(sheet, view, workKey) {
   if (view.entry && view.entry.hidden) {
     var hiddenLine = document.createElement("span");
     hiddenLine.textContent = "Hidden from future listings";
-    hiddenLine.style.cssText = "font:400 13px/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    hiddenLine.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     meta.appendChild(hiddenLine);
   }
   if (meta.childNodes.length > wellHeaderCount) body.appendChild(meta);
