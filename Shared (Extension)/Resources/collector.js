@@ -2171,6 +2171,32 @@ function retryAutoTrackAfterLink() {
   setTimeout(scheduleAutoTrackForCurrentPage, 800);
 }
 
+function browserIsOffline() {
+  try {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  } catch (_) {
+    return false;
+  }
+}
+
+// Offline, the save waits for the connection; online, Trace itself couldn't be
+// reached (or asked to wait), so it only says the save is coming.
+function autoTrackWaitingLabel() {
+  return browserIsOffline() ? "Will save when online" : "Will save soon";
+}
+
+// Trace in the background sent a waiting save, or dropped it: the page shows
+// the story as the Library now holds it, without asking again.
+function applyWaitingSaveCleared(workKey, state) {
+  if (state && typeof state === "object" && state.workKey === workKey) {
+    return applyBackgroundWorkStateForStory(workKey, state, {
+      preservePendingIfUnacknowledged: true,
+      waitingToSave: false,
+    });
+  }
+  return applyAutoTrackWaitingForStory(workKey, false);
+}
+
 function updateAutoTrackWaitingForStory(item) {
   var workKey = overlayWorkKeyFromItem(item);
   if (!workKey) return;
@@ -3817,6 +3843,21 @@ function reuseOpenStoryTabForTraceLink() {
 reuseOpenStoryTabForTraceLink();
 
 function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
+  if (msg?.type === "TRACE_AUTO_TRACK_WAITING_CLEARED") {
+    // Only the background may say so, and only for this page's story.
+    if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) return false;
+    var clearedWorkKey = null;
+    try {
+      clearedWorkKey = getWorkKeyFromUrl();
+    } catch (_) {
+      clearedWorkKey = null;
+    }
+    if (!clearedWorkKey || clearedWorkKey !== msg.workKey) return false;
+    if (applyWaitingSaveCleared(clearedWorkKey, msg.state)) {
+      rerenderStoryHandleForWorkKey(clearedWorkKey);
+    }
+    return false;
+  }
   if (
     msg?.type === "TRACE_FIRST_TAP_COLLECT" ||
     msg?.type === "TRACE_FIRST_TAP_MARK" ||
@@ -4755,7 +4796,7 @@ function handleDisplay(view) {
     return "Reconnect";
   }
   if (view.entry && view.entry.__traceAutoTrackError) return "Not saved";
-  if (view.entry && view.entry.__traceAutoTrackWaiting) return "Will save when online";
+  if (view.entry && view.entry.__traceAutoTrackWaiting) return autoTrackWaitingLabel();
   if (view.entry && view.entry.__traceStatusPending) return "Saving…";
   if (view.entry && view.entry.__traceStatusError) return "Update failed";
   if (view.entry && view.entry.hidden) return "Hidden";
@@ -4819,7 +4860,7 @@ function storyHandlePresentation(view) {
     return { kind: "error", label: "Not saved", theme: TRACE_INLINE_THEMES.error, dot: false, spinner: false, status: null, progress: null };
   }
   if (entry && entry.__traceAutoTrackWaiting) {
-    return { kind: "waiting", label: "Will save when online", theme: TRACE_INLINE_THEMES.saving, dot: false, spinner: false, status: null, progress: null };
+    return { kind: "waiting", label: autoTrackWaitingLabel(), theme: TRACE_INLINE_THEMES.saving, dot: false, spinner: false, status: null, progress: null };
   }
   if (entry && entry.__traceStatusPending) {
     return { kind: "saving", label: "Saving…", theme: TRACE_INLINE_THEMES.saving, dot: false, spinner: true, status: null, progress: null };
@@ -8124,7 +8165,9 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
 
     applyStoryInlineHandleState(handle, storyHandlePresentation(view));
     handle.title = info && info.__traceAutoTrackWaiting && !info.__traceAutoTrackError
-      ? "Trace will save this chapter when you’re online."
+      ? (browserIsOffline()
+        ? "Trace will save this chapter when you’re online."
+        : "Trace will save this chapter soon.")
       : "Open Trace story sheet";
     handle.disabled = autoTrackHandleDisabled(info);
     var opensStorySheet = !!(

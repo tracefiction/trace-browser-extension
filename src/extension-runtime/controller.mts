@@ -8,6 +8,7 @@ import {
   SessionService,
   type AccountOverlay,
   type AccountScope,
+  type LibraryOverlayEntry,
   type AuthenticatedEffectResult,
   type AuthenticatedExecutionResult,
   type DiagnosticEvent,
@@ -17,6 +18,7 @@ import {
   MetadataContributionService,
   SavedFilterSyncService,
   type FinishQualificationResult,
+  type LibraryMutationCommand,
   type LibraryMutationResult,
   type MetadataContributionCommand,
   type MetadataContributionFailure,
@@ -61,12 +63,15 @@ import { AccountDataRepository } from "./account-data-repository.mjs";
 import {
   keepsProgressAfterFailure,
   PendingProgressAlarm,
+  pendingProgressLibraryState,
   PendingProgressQueue,
   retriesFailedProgress,
+  WAITING_SAVE_CLEARED_MESSAGE,
 } from "./pending-progress.mjs";
 import {
   archiveHostKindFromSender,
   isBlockedArchivePath,
+  isStorySitePattern,
   workKeyFromArchiveUrl,
 } from "./archive-sender.mjs";
 import {
@@ -310,6 +315,7 @@ export class SessionRuntimeController {
   readonly #storage: BrowserStorage;
   readonly #runtime: RuntimePort;
   readonly #tabs: TabsPort;
+  readonly #permissions: PermissionsPort | undefined;
   readonly #popupRelay: PopupPageRelay;
   readonly #storageMode: "callback" | "promise";
   readonly #webOrigin: string;
@@ -354,6 +360,7 @@ export class SessionRuntimeController {
       new BrowserArchiveReadinessStatus(storage);
     this.#runtime = environment.runtime;
     this.#tabs = environment.tabs;
+    this.#permissions = environment.permissions;
     this.#popupRelay = new PopupPageRelay({
       runtime: environment.runtime, tabs: environment.tabs, mode: environment.storageMode,
       scope: () => this.#service.publicationScope(),
@@ -995,7 +1002,7 @@ export class SessionRuntimeController {
       }
       await this.#bootstrapNativeAuthorityForArchiveRead();
       const accountData = await this.#projection.read();
-      const waiting = await this.#progressWaiting(workKey);
+      const waiting = await this.#progressWaiting(workKey, accountData);
       // A story page opening is a chance to send saves that are waiting.
       if (waiting || await this.#pendingProgress.any().catch(() => false)) void this.retryPendingProgress();
       return Object.freeze({
@@ -1159,7 +1166,9 @@ export class SessionRuntimeController {
       if (!isRecord(message) || !sameAccountScope(scope, this.#service.publicationScope())) return null;
       if (message.type === SESSION_MESSAGE_TYPES.setReaderStatus) {
         const command = libraryMutationCommandFromMessage(message, sender);
-        return command === null ? null : this.#libraryCommandResponse(await this.#libraryMutations.execute(command));
+        if (command === null) return null;
+        await this.#dropWaitingSaveForManualChange(command);
+        return this.#libraryCommandResponse(await this.#libraryMutations.execute(command));
       }
       if (message.type === SESSION_MESSAGE_TYPES.quickAdd) {
         const command = storyTrackCommandFromMessage(message, sender);
@@ -1197,6 +1206,7 @@ export class SessionRuntimeController {
             action,
           );
     }
+    if (libraryCommand !== null) await this.#dropWaitingSaveForManualChange(libraryCommand);
     if (finishCommand !== null && this.#pageBindingIsStale(message.binding)) {
       return this.#finishQualificationResponse(
         { kind: "failed", reason: "stale" },
@@ -1234,6 +1244,10 @@ export class SessionRuntimeController {
       : await this.#storyAdmission.modeFor(tabId, admitted.workKey).catch(() => null);
     if (typeof tabId === "number") this.#storyAdmission?.pageSaveAdmitted(tabId, admitted.workKey);
     const command = mode === null ? admitted : Object.freeze({ ...admitted, mode });
+    if (message.type !== SESSION_MESSAGE_TYPES.autoTrack && command.intent === "record_progress") {
+      // A manual save of the reader's place replaces an automatic one still waiting.
+      await this.#dropWaitingSave(command.workKey);
+    }
     if (message.type === SESSION_MESSAGE_TYPES.connectAndSave) {
       const preparation = await this.#prepareNativeAuthority();
       const action = preparation.action ??
@@ -1354,28 +1368,106 @@ export class SessionRuntimeController {
       return;
     }
     await this.#pendingProgress.keepOnly(scope.accountId);
-    for (const { command, queuedAt } of await this.#pendingProgress.due(scope.accountId)) {
-      if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
-      const result = await this.#executeStoryCommand(command);
-      if (result.kind === "confirmed") {
-        await this.#commandResponse(result, undefined, command);
-        await this.#pendingProgress.remove(scope.accountId, command.workKey, queuedAt);
-        continue;
-      }
-      if (!keepsProgressAfterFailure(result.reason)) {
-        await this.#pendingProgress.remove(scope.accountId, command.workKey, queuedAt);
-        continue;
-      }
-      if (retriesFailedProgress(result.reason)) {
-        const minutes = await this.#pendingProgress.failedAttempt();
-        if (minutes !== null) await this.#pendingProgressAlarm.schedule(minutes);
+    // Pages showing "Will save…" for a story whose save is no longer waiting.
+    const cleared = new Set<string>();
+    try {
+      // Before anything is sent again: a story removed from the Library, one
+      // whose progress or status changed since, or one Trace already has at
+      // this chapter or later is dropped, never sent.
+      for (const workKey of await this.#pendingProgress.prune(
+        scope.accountId,
+        await this.#overlayEntries(scope, true),
+      )) cleared.add(workKey);
+      for (const { command, queuedAt } of await this.#pendingProgress.due(scope.accountId)) {
+        if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
+        const result = await this.#executeStoryCommand(command);
+        if (result.kind === "confirmed") {
+          await this.#commandResponse(result, undefined, command);
+          await this.#pendingProgress.remove(scope.accountId, command.workKey, queuedAt);
+          cleared.add(command.workKey);
+          continue;
+        }
+        if (!keepsProgressAfterFailure(result.reason)) {
+          await this.#pendingProgress.remove(scope.accountId, command.workKey, queuedAt);
+          cleared.add(command.workKey);
+          continue;
+        }
+        if (retriesFailedProgress(result.reason)) {
+          const minutes = await this.#pendingProgress.failedAttempt();
+          if (minutes !== null) await this.#pendingProgressAlarm.schedule(minutes);
+          return;
+        }
+        await this.#schedulePendingProgress();
         return;
       }
-      await this.#schedulePendingProgress();
-      return;
+      if (await this.#pendingProgress.any()) await this.#schedulePendingProgress();
+      else await this.#pendingProgressAlarm.clear();
+    } finally {
+      if (cleared.size > 0) await this.#tellPagesWaitingCleared(scope, cleared);
     }
-    if (await this.#pendingProgress.any()) await this.#schedulePendingProgress();
-    else await this.#pendingProgressAlarm.clear();
+  }
+
+  /** The Library this extension holds for the account, or null when it doesn't know it. */
+  async #overlayEntries(
+    scope: AccountScope,
+    refresh: boolean,
+    known?: Awaited<ReturnType<AccountProjectionService["read"]>>,
+  ): Promise<Readonly<Record<string, LibraryOverlayEntry>> | null> {
+    const accountData = known !== undefined
+      ? known
+      : await this.#projection.read(refresh ? {} : { refresh: false }).catch(() => null);
+    if (!accountData?.overlay || !sameAccountScope(accountData.scope, scope)) return null;
+    return accountData.overlay.entries;
+  }
+
+  /** A manual change of a story's progress or status drops its waiting automatic save. */
+  async #dropWaitingSaveForManualChange(command: LibraryMutationCommand): Promise<void> {
+    if (command.kind !== "entry_patch") return;
+    if (command.patch.status === undefined && command.patch.progress === undefined) return;
+    await this.#dropWaitingSave(command.workKey);
+  }
+
+  async #dropWaitingSave(workKey: string): Promise<void> {
+    const scope = this.#service.publicationScope();
+    if (scope === null) return;
+    const dropped = await this.#pendingProgress.drop(scope.accountId, workKey).catch(() => false);
+    if (dropped) await this.#tellPagesWaitingCleared(scope, new Set([workKey]));
+  }
+
+  /**
+   * Tells open pages of these stories that their save is no longer waiting,
+   * with the story as the Library now holds it, so "Will save…" goes away
+   * without the page asking (which would start another retry).
+   */
+  async #tellPagesWaitingCleared(scope: AccountScope, workKeys: ReadonlySet<string>): Promise<void> {
+    try {
+      const accountData = await this.#projection.read({ refresh: false }).catch(() => null);
+      const known = accountData !== null && sameAccountScope(accountData.scope, scope) ? accountData : null;
+      // Only story pages on the sites Trace has been granted.
+      if (this.#permissions === undefined) return;
+      const grants = await extensionCall<{ origins?: string[] }>(
+        this.#permissions as unknown as Record<string, (...args: unknown[]) => unknown>,
+        "getAll",
+        [],
+        this.#runtime,
+        this.#storageMode,
+      ).catch(() => null);
+      const storySites = (grants?.origins ?? []).filter(isStorySitePattern);
+      if (storySites.length === 0) return;
+      const tabs = await this.#callTabsQuery({ url: storySites });
+      await Promise.all(tabs.map(async (tab) => {
+        const workKey = this.#storyWorkKey(tab.url);
+        if (typeof tab.id !== "number" || workKey === null || !workKeys.has(workKey)) return;
+        await extensionCall<unknown>(
+          this.#tabs as unknown as Record<string, (...args: unknown[]) => unknown>,
+          "sendMessage",
+          [tab.id, { type: WAITING_SAVE_CLEARED_MESSAGE, workKey, state: publicWorkState(known, workKey) }, { frameId: 0 }],
+          this.#runtime,
+          this.#storageMode,
+        ).catch(() => undefined);
+      }));
+    } catch {
+    }
   }
 
   async #queueFailedProgress(
@@ -1393,7 +1485,14 @@ export class SessionRuntimeController {
       return false;
     }
     try {
-      const queued = await this.#pendingProgress.queue(scope.accountId, command);
+      // What the Library holds for the story now: a later change made some
+      // other way (or a removal) drops this save before it's sent again.
+      const entries = await this.#overlayEntries(scope, false);
+      const queued = await this.#pendingProgress.queue(
+        scope.accountId,
+        command,
+        entries === null ? undefined : pendingProgressLibraryState(entries[command.workKey]),
+      );
       if (queued) await this.#schedulePendingProgress();
       return queued;
     } catch {
@@ -1411,10 +1510,16 @@ export class SessionRuntimeController {
     await this.#pendingProgressAlarm.clear();
   }
 
-  async #progressWaiting(workKey: string): Promise<boolean> {
+  async #progressWaiting(
+    workKey: string,
+    accountData?: Awaited<ReturnType<AccountProjectionService["read"]>>,
+  ): Promise<boolean> {
     if (this.snapshot().state !== "connected") return false;
     const scope = this.#service.publicationScope();
     if (scope === null) return false;
+    // The Library the extension already holds may have made the save unnecessary.
+    await this.#pendingProgress.prune(scope.accountId, await this.#overlayEntries(scope, false, accountData))
+      .catch(() => undefined);
     return this.#pendingProgress.waiting(scope.accountId, workKey).catch(() => false);
   }
 

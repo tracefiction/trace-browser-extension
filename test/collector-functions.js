@@ -117,6 +117,7 @@ function createCollectorBindings(dom, options = {}) {
     sendAutoTrackForStory: globalScope.sendAutoTrackForStory,
     recheckAutoTrackFailureForStory: globalScope.recheckAutoTrackFailureForStory,
     queryBackgroundWorkStateForStory: globalScope.queryBackgroundWorkStateForStory,
+    applyWaitingSaveCleared: globalScope.applyWaitingSaveCleared,
     optimisticStoryPageEntries: () => globalScope.optimisticStoryPageEntries,
     applyConfirmedOverlayUpdateForStory: globalScope.applyConfirmedOverlayUpdateForStory,
     clearStoryOverlayTransientState: globalScope.clearStoryOverlayTransientState,

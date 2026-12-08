@@ -4515,7 +4515,9 @@ async function renderReaderView(state) {
       const progressEl = document.getElementById("popup-earned-progress");
       if (progressEl) {
         // A later chapter couldn't reach Trace yet; the saved place would be out of date.
-        const place = state.activeWorkWaitingToSave === true ? "Will save when online" : line.place;
+        // Offline it waits for the connection; online, Trace couldn't be reached yet.
+        const waitingLine = navigator.onLine === false ? "Will save when online" : "Will save soon";
+        const place = state.activeWorkWaitingToSave === true ? waitingLine : line.place;
         progressEl.textContent = place || "";
         progressEl.hidden = !place;
       }

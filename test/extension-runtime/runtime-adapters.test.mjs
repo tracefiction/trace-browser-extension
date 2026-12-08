@@ -2964,11 +2964,14 @@ test("off iPhone, reading never retries a degraded session", async () => {
 
 function pendingProgressController({ popupTabUrl } = {}) {
   const databaseFactory = new IDBFactory();
-  const state = { online: true, chapters: 0, tracks: [], alarms: [], cleared: [] };
+  const state = {
+    online: true, chapters: 0, removed: false, status: "READING",
+    tracks: [], alarms: [], cleared: [], pageMessages: [],
+  };
   const entry = (current) => ({
-    status: "READING",
-    readerStatus: "READING",
-    canonicalReaderStatus: "READING",
+    status: state.status,
+    readerStatus: state.status,
+    canonicalReaderStatus: state.status,
     entryId: "00000000-0000-4000-8000-000000000321",
     chapters: { current, total: 12 },
   });
@@ -2995,7 +2998,11 @@ function pendingProgressController({ popupTabUrl } = {}) {
       runtime: { id: "trace-extension", onMessage: { addListener() {} }, async getPlatformInfo() { return { os: "mac" }; } },
       tabs: {
         async query() { return popupTabUrl ? [{ id: 7, url: popupTabUrl }] : []; },
-        async sendMessage() { return null; },
+        async sendMessage(tabId, message) { state.pageMessages.push([tabId, message]); return null; },
+      },
+      permissions: {
+        async getAll() { return { origins: ["https://www.fanfiction.net/*"] }; },
+        async contains() { return true; },
       },
       storageArea: new PromiseStorageArea(),
       storageMode: "promise",
@@ -3008,7 +3015,7 @@ function pendingProgressController({ popupTabUrl } = {}) {
           return new Response(JSON.stringify({
             success: true,
             data: {
-              entries: state.chapters > 0 ? { "ffn:99200022": entry(state.chapters) } : {},
+              entries: state.chapters > 0 && !state.removed ? { "ffn:99200022": entry(state.chapters) } : {},
               workPreferences: {},
               syncVersion: "2026-12-08T12:00:00.000Z",
             },
@@ -3133,3 +3140,93 @@ test("manual saves and refusals aren't kept for later", async () => {
   assert.equal(Object.hasOwn(quickAdd, "queued"), false);
   assert.equal(await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress), null);
 });
+
+/** Moves the clock past the Library's 30-second refresh, so the next check reads it again. */
+async function later(run) {
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000;
+  try {
+    return await run();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+async function queuedWhileInLibrary(options) {
+  const harness = await pendingProgressController(options);
+  const { controller, state } = harness;
+  await controller.start();
+  state.chapters = 2;
+  // The extension already holds the story at chapter 2.
+  await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, archiveSender);
+  state.online = false;
+  assert.equal((await controller.handle(autoTrackAt(5), archiveSender)).queued, true);
+  return harness;
+}
+
+test("the page hears when a waiting save is sent", async () => {
+  const { controller, state } = await queuedWhileInLibrary({ popupTabUrl: archiveSender.tab.url });
+  state.online = true;
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, [5]);
+  const [tabId, message] = state.pageMessages.at(-1);
+  assert.equal(tabId, 7);
+  assert.equal(message.type, "TRACE_AUTO_TRACK_WAITING_CLEARED");
+  assert.equal(message.workKey, "ffn:99200022");
+  assert.equal(message.state.entry.chapters.current, 5);
+});
+
+test("a story removed from the Library isn't saved again", async () => {
+  const { controller, privateDatabase, state } = await queuedWhileInLibrary({ popupTabUrl: archiveSender.tab.url });
+  state.online = true;
+  state.removed = true;
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, [], "a removed story is never added back");
+  assert.equal(await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress), null);
+  assert.equal(state.pageMessages.at(-1)[1].state, null, "the page stops saying it will save");
+});
+
+test("a waiting save Trace already has, or that a change elsewhere replaced, isn't sent", async () => {
+  const { controller, privateDatabase, state } = await queuedWhileInLibrary();
+  state.online = true;
+  state.chapters = 6;
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, [], "Trace is already past chapter 5");
+  assert.equal(await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress), null);
+
+  const second = await queuedWhileInLibrary();
+  second.state.online = true;
+  second.state.status = "PAUSED";
+  await later(() => second.controller.retryPendingProgress());
+  assert.deepEqual(second.state.tracks, [], "the status changed in Trace since, so chapter 5 isn't sent");
+  assert.equal(await second.privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress), null);
+});
+
+test("a manual status or progress change drops the story's waiting save", async () => {
+  const { controller, privateDatabase, state } = await queuedWhileInLibrary();
+  await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: {
+      workKey: "ffn:99200022",
+      entryId: "00000000-0000-4000-8000-000000000321",
+      status: "PAUSED",
+    },
+  }, { ...archiveSender, frameId: 0 });
+  assert.equal(await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress), null);
+  state.online = true;
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, []);
+});
+
+test("a save this extension confirmed isn't taken for a change elsewhere", async () => {
+  const { controller, privateDatabase, state } = await queuedWhileInLibrary();
+  // Back online, chapter 4 saves; chapter 5 still waits and is sent next.
+  state.online = true;
+  state.tracks.length = 0;
+  const saved = await controller.handle(autoTrackAt(4), archiveSender);
+  assert.equal(saved.ok, true);
+  assert.notEqual(await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress), null);
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, [4, 5]);
+});
+
