@@ -314,10 +314,10 @@
     ].join(";");
     var title = document.createElement("h2");
     title.textContent = "This story wasn’t added";
-    title.style.cssText = "margin:0;font:600 17px/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
+    title.style.cssText = "margin:0;font:600 calc(17px*var(--trace-page-scale,1))/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
     var copy = document.createElement("p");
     copy.textContent = "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.";
-    copy.style.cssText = "margin:4px 0 2px;font:400 13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
+    copy.style.cssText = "margin:4px 0 2px;font:400 calc(13px*var(--trace-page-scale,1))/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
     var actions = document.createElement("div");
     actions.style.cssText = "display:flex;align-items:center;gap:4px 16px";
     actions.style.flexWrap = "wrap";
@@ -325,18 +325,18 @@
     upgrade.setAttribute("data-trace-open-trace", "1");
     configureCapacityLink(upgrade, "upgrade");
     upgrade.textContent = "See Trace Unlimited";
-    upgrade.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
+    upgrade.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 calc(14px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
     bindTraceOpenLink(upgrade);
     var manage = document.createElement("a");
     manage.setAttribute("data-trace-open-trace", "1");
     configureCapacityLink(manage, "manage");
     manage.textContent = "Open Library";
-    manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
+    manage.style.cssText = "display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin-left:-8px;border-radius:8px;border:0;background:transparent;color:var(--trace-page-teal);text-decoration:none;font:500 calc(14px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif";
     bindTraceOpenLink(manage);
     var dismiss = document.createElement("button");
     dismiss.type = "button";
     dismiss.textContent = "Not now";
-    dismiss.style.cssText = "min-height:44px;padding:0 8px;margin-left:auto;border:0;background:transparent;color:var(--trace-page-secondary);font:500 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;cursor:pointer";
+    dismiss.style.cssText = "min-height:44px;padding:0 8px;margin-left:auto;border:0;background:transparent;color:var(--trace-page-secondary);font:500 calc(14px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;cursor:pointer";
     dismiss.addEventListener("click", function () {
       acknowledgeCapacityRecovery("dismissed");
       notice.remove();
@@ -431,9 +431,74 @@ function traceHostPageTokens() {
   return luminance < 0.18 ? dark : light;
 }
 
+// iOS only: the reader's text size as a multiple of the default 17 px system
+// body (Safari resolves -apple-system-body to the Dynamic Type size). Page
+// panels multiply their font sizes by it, so the default draws exactly as
+// before and desktop, where this is null, never changes.
+function traceMeasureSystemTextScale() {
+  try {
+    var ua = navigator.userAgent || "";
+    var ios = /iPhone|iPad|iPod/i.test(ua) ||
+      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+    if (!ios || !document.body || typeof window.getComputedStyle !== "function") return null;
+    var probe = document.createElement("span");
+    probe.setAttribute("aria-hidden", "true");
+    // A browser without -apple-system-body drops the font declaration and
+    // leaves 0px, which reads as unknown.
+    probe.style.cssText = "all:initial;position:absolute;visibility:hidden;font-size:0;font:-apple-system-body";
+    document.body.appendChild(probe);
+    var size = parseFloat(window.getComputedStyle(probe).fontSize);
+    probe.parentNode.removeChild(probe);
+    // Smaller text sizes keep the default: AO3's own text doesn't shrink,
+    // and form fields under 16 px make Safari zoom. The largest
+    // accessibility sizes stop at twice the default, so panel text stays
+    // readable without overflowing its sheet.
+    return size > 0 ? String(Math.min(2, Math.max(1, Math.round((size / 17) * 1000) / 1000))) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Measured once per page (rows ask for it on every render), and again when
+// the page comes back, since the reader may have changed Text Size meanwhile.
+var traceCachedTextScale;
+var traceTextScaleWatching;
+
+function traceSystemTextScale() {
+  if (traceCachedTextScale === undefined) {
+    if (!document.body) return null;
+    traceCachedTextScale = traceMeasureSystemTextScale();
+    traceWatchTextScale();
+  }
+  return traceCachedTextScale;
+}
+
+function traceRecomputeTextScale() {
+  if (!document.body) return;
+  var next = traceMeasureSystemTextScale();
+  if (next === traceCachedTextScale) return;
+  traceCachedTextScale = next;
+  // Panels on screen read the scale from the page root, so they follow.
+  [document.documentElement, document.body].forEach(function (node) {
+    if (next) node.style.setProperty("--trace-page-scale", next);
+    else node.style.removeProperty("--trace-page-scale");
+  });
+}
+
+function traceWatchTextScale() {
+  if (traceTextScaleWatching) return;
+  traceTextScaleWatching = true;
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") traceRecomputeTextScale();
+  });
+  window.addEventListener("pageshow", traceRecomputeTextScale);
+}
+
 function traceRefreshPageTokens() {
   if (!document.body) return;
   var tokens = traceHostPageTokens();
+  var scale = traceSystemTextScale();
+  if (scale) tokens.scale = scale;
   Object.keys(tokens).forEach(function (name) {
     document.documentElement.style.setProperty("--trace-page-" + name, tokens[name]);
     document.body.style.setProperty("--trace-page-" + name, tokens[name]);
@@ -722,7 +787,7 @@ function traceRefreshPageTokens() {
       "background:transparent",
       "color:" + color,
       "box-shadow:none",
-      "font:500 12.5px/1.3 " + OVERLAY_TONES.font,
+      "font:500 calc(12.5px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font,
       "letter-spacing:0",
       "text-transform:none",
       "text-decoration:none",
@@ -875,7 +940,7 @@ function traceRefreshPageTokens() {
       "border:0",
       "background:transparent",
       "color:" + color,
-      "font:500 14px/1.2 " + OVERLAY_TONES.font,
+      "font:500 calc(14px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font,
       "letter-spacing:0",
       "text-transform:none",
       "text-decoration:none",
@@ -1006,7 +1071,7 @@ function traceRefreshPageTokens() {
         "padding:14px 16px", "border-radius:14px", "border:0",
         "background:var(--trace-page-surface)", "color:var(--trace-page-ink)",
         "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
-        "font:400 13px/1.4 " + OVERLAY_TONES.font,
+        "font:400 calc(13px*var(--trace-page-scale,1))/1.4 " + OVERLAY_TONES.font,
       ].join(";");
       var label = location.hostname.indexOf("fanfiction.net") >= 0 ? "FanFiction.net" : "AO3";
       line.textContent = "Trace is only on for this page. Allow it on " + label + " to keep it on. Click the Trace icon.";
@@ -1046,6 +1111,126 @@ function traceRefreshPageTokens() {
       "[" + CONNECT_NOTICE_ATTR + "] :focus-visible,[" + CAPACITY_NOTICE_ATTR + "] :focus-visible{" +
         "outline:3px solid var(--trace-page-teal)!important;outline-offset:2px!important}";
     (document.head || document.documentElement).appendChild(style);
+  }
+
+  // List-row "+ Add to Trace" and "Hide" keep their look and get a pressed
+  // state. In AO3's own action row (margin 7px above, 10px below) their tap
+  // area also grows into that empty space: 7px up toward AO3's fandom links,
+  // 10px down toward its tags (about 37px tall in all), and 8px to each side
+  // so the two never overlap across the 16px gap between them. Other
+  // placements sit closer to titles and links, so they keep the button's own
+  // hit area.
+  var LISTING_ROW_ACTION_SELECTORS = [
+    "[" + WRAP_ATTR + "] > button[data-trace-quick-add]",
+    "[" + WRAP_ATTR + "] > button[data-trace-hidden-action]",
+  ];
+  var LISTING_ROW_HIT_AREA_SELECTORS = [
+    "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[data-trace-quick-add]",
+    "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[data-trace-hidden-action]",
+  ];
+
+  function listingRowActionRule(suffix, body, selectors) {
+    return (selectors || LISTING_ROW_ACTION_SELECTORS).map(function (selector) {
+      return selector + suffix;
+    }).join(",") + "{" + body + "}";
+  }
+
+  function ensureListingActionStyles() {
+    if (document.querySelector("style[data-trace-listing-action-styles]")) return;
+    var style = document.createElement("style");
+    style.setAttribute("data-trace-listing-action-styles", "1");
+    style.textContent =
+      listingRowActionRule("", "position:relative!important") +
+      listingRowActionRule(
+        "::before",
+        "content:\"\"!important;position:absolute!important;" +
+          "top:-7px!important;bottom:-10px!important;left:-8px!important;right:-8px!important;" +
+          "background:transparent!important;border:0!important;pointer-events:auto!important",
+        LISTING_ROW_HIT_AREA_SELECTORS,
+      ) +
+      listingRowActionRule(":active:not(:disabled)", "opacity:.55!important") +
+      listingRowActionRule("[data-trace-pressed=\"1\"]:not(:disabled)", "opacity:.55!important");
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  // iOS Safari applies :active only with touch listeners, so mark the press
+  // on pointerdown as well.
+  function bindPressedLook(btn, onPress) {
+    function release() {
+      btn.removeAttribute("data-trace-pressed");
+    }
+    btn.addEventListener("pointerdown", function () {
+      if (btn.disabled) return;
+      btn.setAttribute("data-trace-pressed", "1");
+      if (typeof onPress === "function") onPress();
+    });
+    btn.addEventListener("pointerup", release);
+    btn.addEventListener("pointercancel", release);
+    btn.addEventListener("pointerleave", release);
+    btn.addEventListener("click", release, true);
+  }
+
+  // Runs fn after the browser has painted the current state: rAF fires
+  // before the next paint, and a 0ms timeout queued from it runs after. A
+  // hidden tab may not run rAF at all, so a 50ms timeout races it and fn
+  // runs once, whichever comes first.
+  var AFTER_PAINT_FALLBACK_MS = 50;
+
+  function afterNextPaint(fn) {
+    var done = false;
+    function runOnce() {
+      if (done) return;
+      done = true;
+      fn();
+    }
+    var raf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame : null;
+    if (!raf) {
+      setTimeout(runOnce, 0);
+      return;
+    }
+    setTimeout(runOnce, AFTER_PAINT_FALLBACK_MS);
+    try {
+      raf.call(window, function () {
+        setTimeout(runOnce, 0);
+      });
+    } catch (_) {
+      setTimeout(runOnce, 0);
+    }
+  }
+
+  // Debug timing for list Add. Off unless the AO3 page's localStorage has
+  // traceDebugAddTiming = "1" (set it from Web Inspector's console). Marks:
+  // press, tap, painted, read, sent, answered; tap is measured from press and
+  // the rest from tap.
+  var QUICK_ADD_TIMING_FLAG = "traceDebugAddTiming";
+  var QUICK_ADD_TIMING_PREFIX = "trace-add:";
+
+  function quickAddTimingEnabled() {
+    try {
+      return !!(window.localStorage && window.localStorage.getItem(QUICK_ADD_TIMING_FLAG) === "1");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function quickAddTimingMark(name) {
+    if (!quickAddTimingEnabled()) return;
+    var perf = window.performance;
+    if (!perf || typeof perf.mark !== "function") return;
+    try {
+      perf.mark(QUICK_ADD_TIMING_PREFIX + name);
+      if (name === "press") return;
+      var from = name === "tap" ? "press" : "tap";
+      var measure = perf.measure(
+        QUICK_ADD_TIMING_PREFIX + from + "→" + name,
+        QUICK_ADD_TIMING_PREFIX + from,
+        QUICK_ADD_TIMING_PREFIX + name,
+      );
+      if (measure && typeof measure.duration === "number" && window.console) {
+        window.console.info("[Trace] Add " + from + "→" + name + ": " + Math.round(measure.duration) + " ms");
+      }
+    } catch (_) {
+    }
   }
 
   function renderConnectNotice(authState, hasAuth) {
@@ -1098,7 +1283,7 @@ function traceRefreshPageTokens() {
         "color:" + OVERLAY_TONES.ink,
         "border:0",
         "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
-        "font:400 13px/1.4 " + OVERLAY_TONES.font,
+        "font:400 calc(13px*var(--trace-page-scale,1))/1.4 " + OVERLAY_TONES.font,
       ].join(";");
 
       var closeBtn = document.createElement("button");
@@ -1133,7 +1318,7 @@ function traceRefreshPageTokens() {
       headingEl.setAttribute("data-trace-connect-notice-heading", "1");
       headingEl.style.cssText = [
         "margin:0 36px 4px 0",
-        "font:600 17px/1.3 " + OVERLAY_TONES.font,
+        "font:600 calc(17px*var(--trace-page-scale,1))/1.3 " + OVERLAY_TONES.font,
         "letter-spacing:0",
         "color:" + OVERLAY_TONES.ink,
       ].join(";");
@@ -1143,7 +1328,7 @@ function traceRefreshPageTokens() {
       messageEl.style.cssText = [
         "margin:0 0 2px 0",
         "color:" + OVERLAY_TONES.ink3,
-        "font:400 13px/1.4 " + OVERLAY_TONES.font,
+        "font:400 calc(13px*var(--trace-page-scale,1))/1.4 " + OVERLAY_TONES.font,
       ].join(";");
 
       var cta = document.createElement("a");
@@ -1161,7 +1346,7 @@ function traceRefreshPageTokens() {
         "color:var(--trace-page-teal)",
         "border:0",
         "text-decoration:none",
-        "font:500 14px/1.2 " + OVERLAY_TONES.font,
+        "font:500 calc(14px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font,
         "letter-spacing:0",
         "text-transform:none",
       ].join(";");
@@ -1437,7 +1622,28 @@ function traceRefreshPageTokens() {
     };
   }
 
-  function scrapeListingItem(platform, anchor) {
+  var AO3_SAVE_ROW_SELECTOR = 'li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb';
+
+  // AO3: read only the tapped row with the collector's own reader, which keeps
+  // series and History visit data. A full-page collect() walks every row and
+  // made a list Add feel slow on iPhone.
+  function readAO3ListingRowItem(anchor, workKey) {
+    var readRow = globalThis.__traceReadAo3ListingRow;
+    var workId = workKey ? String(workKey).split(":")[1] : null;
+    var row = anchor && anchor.closest ? anchor.closest(AO3_SAVE_ROW_SELECTOR) : null;
+    if (!row || !workId || typeof readRow !== "function") return null;
+    try {
+      var item = readRow(row, workId);
+      return item && item.u && item.t ? item : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function scrapeListingItem(platform, anchor, workKey) {
+    if (platform === "ao3") {
+      return readAO3ListingRowItem(anchor, workKey) || scrapeAO3ListingRow(anchor);
+    }
     var href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : null;
     if (href) {
       try {
@@ -2057,7 +2263,7 @@ function traceRefreshPageTokens() {
     var message = document.createElement("span");
     message.setAttribute("data-trace-rating-message", "1");
     message.textContent = current > 0 ? current + " of 5" : "Not rated";
-    message.style.cssText = "display:block;font:500 12px/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink4;
+    message.style.cssText = "display:block;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink4;
     labelWrap.appendChild(message);
 
     function renderStars(disabled) {
@@ -2137,12 +2343,12 @@ function traceRefreshPageTokens() {
     wrap.setAttribute("data-trace-catchup-action", "1");
     wrap.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px";
     var text = document.createElement("div");
-    text.style.cssText = "min-width:0;font:400 13px/1.35 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
+    text.style.cssText = "min-width:0;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
     text.textContent = "Set progress to chapter " + patch.chapters.current + ".";
     var button = document.createElement("button");
     button.type = "button";
     button.textContent = "Catch up to " + patch.chapters.current;
-    button.style.cssText = surfaceGhostButtonStyle(UPDATED_THEME) + ";flex:0 0 auto;margin-right:-8px;font-size:13px";
+    button.style.cssText = surfaceGhostButtonStyle(UPDATED_THEME) + ";flex:0 0 auto;margin-right:-8px;font-size:calc(13px*var(--trace-page-scale,1))";
     button.addEventListener("click", function (event) {
       event.preventDefault();
       event.stopPropagation();
@@ -2644,10 +2850,10 @@ function traceRefreshPageTokens() {
     ].join(";");
     var labelEl = document.createElement("span");
     labelEl.textContent = label;
-    labelEl.style.cssText = "font:500 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    labelEl.style.cssText = "font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
     var valueEl = document.createElement("span");
     valueEl.textContent = value;
-    valueEl.style.cssText = "font:" + (emphasis ? "500" : "400") + " 13px/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink2 + ";text-align:right";
+    valueEl.style.cssText = "font:" + (emphasis ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink2 + ";text-align:right";
     row.appendChild(labelEl);
     row.appendChild(valueEl);
     return row;
@@ -2696,7 +2902,7 @@ function traceRefreshPageTokens() {
     top.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
     var value = document.createElement("span");
     value.className = "chap";
-    value.style.cssText = "font:500 14px/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";font-variant-numeric:tabular-nums";
+    value.style.cssText = "font:500 calc(14px*var(--trace-page-scale,1))/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";font-variant-numeric:tabular-nums";
     var big = document.createElement("span");
     big.className = "big";
     big.textContent = "Chapter " + chapters.current;
@@ -2710,7 +2916,7 @@ function traceRefreshPageTokens() {
 
     var side = document.createElement("span");
     side.className = "pct";
-    side.style.cssText = "font:" + (entry && entry.catchupState === "BEHIND" ? "500" : "400") + " 13px/1.2 " + OVERLAY_TONES.font + ";color:" + (entry && entry.catchupState === "BEHIND" ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
+    side.style.cssText = "font:" + (entry && entry.catchupState === "BEHIND" ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entry && entry.catchupState === "BEHIND" ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
     var catchup = catchupLabel(entry);
     side.textContent = catchup || (percent == null ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
@@ -2753,7 +2959,7 @@ function traceRefreshPageTokens() {
   function traceFailureLine(text, attrs) {
     var line = document.createElement("div");
     if (attrs) Object.keys(attrs).forEach(function (name) { line.setAttribute(name, attrs[name]); });
-    line.style.cssText = "display:flex;align-items:flex-start;gap:6px;font:500 13px/1.35 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
+    line.style.cssText = "display:flex;align-items:flex-start;gap:6px;font:500 calc(13px*var(--trace-page-scale,1))/1.35 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
     var glyph = document.createElement("span");
     glyph.style.cssText = "display:inline-flex;margin-top:1px;color:var(--trace-page-warning)";
     var svg = traceSvgEl("0 0 16 16", { fill: "none", stroke: "currentColor", "stroke-width": "1.5",
@@ -2775,7 +2981,7 @@ function traceRefreshPageTokens() {
     well.setAttribute("aria-label", "Your record, only you can see it");
     well.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--trace-page-record-well);box-shadow:inset 0 0 0 1px var(--trace-page-record-well-edge)";
     var head = document.createElement("div");
-    head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-private-record)";
+    head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-private-record)";
     head.appendChild(traceLockSvg());
     var label = document.createElement("span");
     label.textContent = "Your record";
@@ -2792,7 +2998,7 @@ function traceRefreshPageTokens() {
     var note = document.createElement("span");
     note.className = "note";
     note.textContent = text;
-    note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 14px/1.4 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
+    note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 calc(14px*var(--trace-page-scale,1))/1.4 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
     return note;
   }
 
@@ -2807,7 +3013,7 @@ function traceRefreshPageTokens() {
       "vertical-align:middle",
       "padding:2px 0",
       "border:0",
-      "font:500 13px/1.25 " + OVERLAY_TONES.font,
+      "font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + OVERLAY_TONES.font,
       "overflow-wrap:anywhere",
       "background:transparent",
       "color:var(--trace-page-ink)",
@@ -2825,7 +3031,7 @@ function traceRefreshPageTokens() {
     var more = document.createElement("span");
     more.className = "x-utag-more";
     more.textContent = text;
-    more.style.cssText = "display:inline-block;padding:2px 0;font:500 13px/1.25 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    more.style.cssText = "display:inline-block;padding:2px 0;font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
     return more;
   }
 
@@ -2894,7 +3100,7 @@ function traceRefreshPageTokens() {
     if (!copy) return;
     var block = document.createElement("section");
     block.setAttribute("data-trace-work-mark", entry.workMark.kind);
-    block.style.cssText = "display:block;font:400 13px/1.35 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    block.style.cssText = "display:block;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
     var title = document.createElement("strong");
     title.textContent = copy.label;
     title.style.cssText = "font-weight:500;color:var(--trace-page-ink)";
@@ -2991,7 +3197,7 @@ function traceRefreshPageTokens() {
       "box-shadow:inset 0 0 0 " + (selected ? "2px " + OVERLAY_TONES.ink : "1px var(--trace-page-control)"),
       "background:" + (selected ? "var(--trace-page-raised)" : "var(--trace-page-surface)"),
       "color:var(--trace-page-ink)",
-      "font:" + (selected ? "600" : "500") + " 13px/1.15 " + OVERLAY_TONES.font,
+      "font:" + (selected ? "600" : "500") + " calc(13px*var(--trace-page-scale,1))/1.15 " + OVERLAY_TONES.font,
       "text-align:center",
       "letter-spacing:0",
       "text-transform:none",
@@ -3009,7 +3215,7 @@ function traceRefreshPageTokens() {
     label.className = "x-sheet-label";
     label.id = "trace-listing-status-label";
     label.textContent = "Reading status";
-    label.style.cssText = "font:600 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
+    label.style.cssText = "font:600 calc(12px*var(--trace-page-scale,1))/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-secondary)";
     var row = document.createElement("div");
     row.className = "x-seg";
     row.setAttribute("role", "radiogroup");
@@ -3103,7 +3309,7 @@ function traceRefreshPageTokens() {
       "background:" + OVERLAY_TONES.card,
       "color:" + OVERLAY_TONES.ink,
       "box-shadow:0 0 0 1px color-mix(in srgb,var(--trace-page-rule) 70%,transparent),0 14px 30px -12px rgba(0,0,0,.35)",
-      "font:500 13px/1.4 " + OVERLAY_TONES.font,
+      "font:500 calc(13px*var(--trace-page-scale,1))/1.4 " + OVERLAY_TONES.font,
       "overflow:auto",
       "overscroll-behavior:contain",
       "-webkit-font-smoothing:antialiased",
@@ -3147,13 +3353,13 @@ function traceRefreshPageTokens() {
     title.className = "ti";
     title.id = "trace-listing-sheet-title";
     title.textContent = listingMeta.title || lensHeadline(entry);
-    title.style.cssText = "font:600 17px/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";overflow-wrap:anywhere";
+    title.style.cssText = "font:600 calc(17px*var(--trace-page-scale,1))/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";overflow-wrap:anywhere";
     var caption = document.createElement("div");
     caption.className = "au";
     caption.textContent = listingMeta.author
       ? String(listingMeta.author).replace(/^by\s+/i, "") + " · " + siteName
       : siteName;
-    caption.style.cssText = "margin-top:2px;color:" + OVERLAY_TONES.ink3 + ";font:400 13px/1.35 " + OVERLAY_TONES.font + ";overflow-wrap:anywhere";
+    caption.style.cssText = "margin-top:2px;color:" + OVERLAY_TONES.ink3 + ";font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + OVERLAY_TONES.font + ";overflow-wrap:anywhere";
     text.appendChild(title);
     text.appendChild(caption);
     header.appendChild(text);
@@ -3305,7 +3511,7 @@ function traceRefreshPageTokens() {
       "background:transparent",
       "color:var(--trace-page-secondary)",
       "box-shadow:none",
-      "font:500 12.5px/1.3 " + OVERLAY_TONES.font,
+      "font:500 calc(12.5px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font,
       "letter-spacing:0",
       "cursor:pointer",
       "vertical-align:middle",
@@ -3334,7 +3540,7 @@ function traceRefreshPageTokens() {
     if (progress) {
       var progressEl = document.createElement("span");
       progressEl.textContent = progress;
-      progressEl.style.cssText = "flex:0 0 auto;font:500 12.5px/1.3 " + OVERLAY_TONES.font + ";font-variant-numeric:tabular-nums;color:var(--trace-page-secondary)";
+      progressEl.style.cssText = "flex:0 0 auto;font:500 calc(12.5px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";font-variant-numeric:tabular-nums;color:var(--trace-page-secondary)";
       btn.appendChild(progressEl);
     }
     var workMark = workMarkCopy(entry);
@@ -3342,13 +3548,13 @@ function traceRefreshPageTokens() {
       var markEl = document.createElement("span");
       markEl.textContent = entry.workMark.kind === "hiatus" ? "Hiatus" : "Abandoned";
       markEl.setAttribute("data-trace-inline-work-mark", entry.workMark.kind);
-      markEl.style.cssText = "flex:0 0 auto;padding-left:7px;border-left:1px solid " + OVERLAY_TONES.lineStrong + ";font:600 12px/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
+      markEl.style.cssText = "flex:0 0 auto;padding-left:7px;border-left:1px solid " + OVERLAY_TONES.lineStrong + ";font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
       btn.appendChild(markEl);
       if (entry.workMark.challenge) {
         var challengeEl = document.createElement("span");
         challengeEl.textContent = entry.workMark.challenge.chapterDelta ? "+" + entry.workMark.challenge.chapterDelta + " ch" : "Updated";
         challengeEl.setAttribute("data-trace-inline-work-mark-challenge", "1");
-        challengeEl.style.cssText = "flex:0 0 auto;font:600 12px/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
+        challengeEl.style.cssText = "flex:0 0 auto;font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
         btn.appendChild(challengeEl);
       }
     }
@@ -3416,6 +3622,10 @@ function traceRefreshPageTokens() {
     btn.type = "button";
     btn.dataset.traceWorkTitle = title || "this story";
     resetPreferenceBtn(btn, hidden);
+    if (!surfaceAction) {
+      ensureListingActionStyles();
+      bindPressedLook(btn);
+    }
 
     btn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -3647,7 +3857,7 @@ function traceRefreshPageTokens() {
       "border:0",
       "background:transparent",
       "color:" + OVERLAY_TONES.ink4,
-      "font:500 12px/1.3 " + OVERLAY_TONES.font,
+      "font:500 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font,
       "letter-spacing:0",
       "white-space:nowrap",
     ].join(";");
@@ -3669,7 +3879,7 @@ function traceRefreshPageTokens() {
       "background:transparent",
       "color:" + OVERLAY_TONES.forest,
       "padding:2px 0",
-      "font:500 12px/1.3 " + OVERLAY_TONES.font,
+      "font:500 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font,
       "cursor:pointer",
     ].join(";");
     undo.addEventListener("click", function (e) {
@@ -3756,6 +3966,10 @@ function traceRefreshPageTokens() {
     btn.title = "Add to your Library";
     btn.setAttribute("aria-label", "Add " + ((anchor && anchor.textContent || "").trim() || "this story") + " to Trace");
     btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+    ensureListingActionStyles();
+    bindPressedLook(btn, function () {
+      quickAddTimingMark("press");
+    });
 
     btn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -3787,17 +4001,36 @@ function traceRefreshPageTokens() {
         return;
       }
 
-      var item = scrapeListingItem(platform, anchor);
-      var readWork = globalThis.__traceReadAo3WorkForSave;
-      var workId = platform === "ao3" && workKey ? workKey.split(":")[1] : null;
-      if (!item && !(workId && typeof readWork === "function")) return;
-
+      quickAddTimingMark("tap");
       btn.style.cssText = quickAddStyle("busy") + ";cursor:wait";
       setButtonInlineContent(btn, "spin", "Adding…");
       btn.disabled = true;
 
+      // Let "Adding…" paint before reading the story, so the tap answers at once.
+      afterNextPaint(function () {
+        quickAddTimingMark("painted");
+        readAndSendQuickAdd();
+      });
+    });
+
+    function restoreQuickAddButton() {
+      btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
+      btn.textContent = "+ Add to Trace";
+      btn.title = "Add to your Library";
+      btn.disabled = false;
+    }
+
+    function readAndSendQuickAdd() {
+      var item = scrapeListingItem(platform, anchor, workKey);
+      quickAddTimingMark("read");
+      var readWork = globalThis.__traceReadAo3WorkForSave;
+      var workId = platform === "ao3" && workKey ? workKey.split(":")[1] : null;
       if (item) {
         sendQuickAdd(item);
+        return;
+      }
+      if (!(workId && typeof readWork === "function")) {
+        restoreQuickAddButton();
         return;
       }
       readWork(workId, function (read, reason) {
@@ -3810,20 +4043,17 @@ function traceRefreshPageTokens() {
         btn.title = reason === "unavailable"
           ? "AO3 didn’t answer. Try again in a moment."
           : "Trace couldn’t find this story on AO3. Open the story to add it.";
-        setTimeout(function () {
-          btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
-          btn.textContent = "+ Add to Trace";
-          btn.title = "Add to your Library";
-          btn.disabled = false;
-        }, 2500);
+        setTimeout(restoreQuickAddButton, 2500);
       });
-    });
+    }
 
     function sendQuickAdd(item) {
       var payload = { s: item.src, at: new Date().toISOString(), item: item };
+      quickAddTimingMark("sent");
       ext.runtime.sendMessage(
         { type: "TRACE_QUICK_ADD", payload: payload },
         function (response) {
+          quickAddTimingMark("answered");
           if (ext.runtime.lastError || !response) {
             btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
             btn.textContent = "Couldn’t add";
@@ -3863,7 +4093,7 @@ function traceRefreshPageTokens() {
               "background:transparent",
               "color:" + OVERLAY_TONES.ink2,
               "box-shadow:none",
-              "font:500 12.5px/1.3 " + OVERLAY_TONES.font,
+              "font:500 calc(12.5px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font,
               "letter-spacing:0",
               "white-space:nowrap",
               "vertical-align:middle",
