@@ -449,7 +449,10 @@ test("summary backfill searches AO3 once and doesn't open the work", async () =>
 test("packaged scripts never open a work with the reader's session", () => {
   const read = (name) => fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", name), "utf8");
   assert.doesNotMatch(read("collector.js"), /view_adult=true/);
-  const background = read("background.js");
+  // background.js is minified, so read the runtime sources it is bundled from.
+  const runtimeDir = path.join(__dirname, "..", "src", "extension-runtime");
+  const background = fs.readdirSync(runtimeDir).filter((name) => name.endsWith(".mts"))
+    .map((name) => fs.readFileSync(path.join(runtimeDir, name), "utf8")).join("\n");
   const opened = background.split("\n").filter((line) => line.includes("view_adult=true"));
   for (const line of opened) assert.match(line, /\?view_adult=true`, "page", "omit"\)/, line.trim());
   if (opened.length > 0) assert.match(background, /if \(credentials === "include" && !mayUseSession\(url\)\) credentials = "omit";/);

@@ -6,11 +6,12 @@ This file is in the source code zip submitted to addons.mozilla.org (AMO). It gi
 
 The Trace browser extension (Manifest V3). Most shipped files under `Shared (Extension)/Resources/` are hand-written JavaScript, HTML and CSS, committed as they are and copied into the package unchanged.
 
-The build generates four shipped files:
+The build generates these shipped files:
 
 | Shipped file | How it is produced |
 |--------------|--------------------|
-| `background.js` | Bundled. `scripts/build.mjs` uses esbuild to bundle the TypeScript sources in `src/extension-runtime/` and `src/extension-core/` (entry: `src/extension-runtime/index.mts`) into one unminified IIFE. It also prepends the two configured Trace origins. There is no minification, obfuscation or remote code. |
+| `background.js` | Bundled. `scripts/build.mjs` uses esbuild to bundle the TypeScript sources in `src/extension-runtime/` and `src/extension-core/` (entry: `src/extension-runtime/index.mts`) into one IIFE, minified by esbuild (no source map). It also prepends readable lines recording the configured Trace origins and build flags, and the list of source files bundled. There is no obfuscation or remote code. |
+| `*.min.js` (`collector.min.js`, `library-overlay.min.js`, `library-overlay-keys.min.js`, `trace-finish-qualify.min.js`, `ao3-saved-filters.min.js`, `sync.min.js`, `trace-open-veil.min.js`) | `scripts/build.mjs` minifies the hand-written page script of the same name in `Shared (Extension)/Resources/` with esbuild's `transform` (`minify: true`). The manifest loads these copies; the readable files ship too. |
 | `manifest.json` | `scripts/build.mjs` sets `version` from `package.json`, and the permissions, optional permissions (`downloads`, asked for only when you turn on Keep a Copy), host permissions and content scripts for the release origins. The Firefox package adds `browser_specific_settings`. |
 | `popup-config.js`, `content-config.js` | Small generated configuration files holding the Trace origins and build flags. |
 
@@ -71,7 +72,7 @@ npm run build:release
 
 This runs `npm run build:core` (the `tsc` compile described above), then `TRACE_BUILD_MODE=release TRACE_AO3_HISTORY_IMPORT=${TRACE_AO3_HISTORY_IMPORT:-1} node scripts/build.mjs`. That step:
 
-1. Bundles `src/extension-runtime/index.mts` with esbuild into `Shared (Extension)/Resources/background.js`. The bundle is unminified.
+1. Bundles `src/extension-runtime/index.mts` with esbuild into `Shared (Extension)/Resources/background.js`, minified, and writes a minified `name.min.js` next to each hand-written page script.
 2. Writes `Shared (Extension)/Resources/manifest.json`, `popup-config.js` and `content-config.js`. The version comes from `package.json`, and the origins come from the environment.
 3. Writes `dist/chrome` and `dist/firefox`. The Firefox manifest includes `browser_specific_settings` for AMO.
 

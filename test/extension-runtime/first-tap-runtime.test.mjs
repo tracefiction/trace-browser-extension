@@ -223,7 +223,7 @@ test("sheet port saves the tapped story once and marks it on close", async () =>
 
   assert.deepEqual(h.calls.injections, [{ target: { tabId: 7, frameIds: [0] }, files: [...FIRST_TAP_PAGE_FILES] }]);
   assert.equal(FIRST_TAP_PAGE_FILES[0], "page-manual-mode.js", "the mode is set before the page script runs");
-  assert.deepEqual(FIRST_TAP_PAGE_FILES.slice(1), ["content-config.js", "trace-finish-qualify.js", "collector.js"]);
+  assert.deepEqual(FIRST_TAP_PAGE_FILES.slice(1), ["content-config.js", "trace-finish-qualify.min.js", "collector.min.js"]);
   assert.deepEqual(h.calls.tabMessages.map(({ message }) => message.type), ["TRACE_FIRST_TAP_COLLECT"]);
   assert.deepEqual(h.calls.tabMessages[0].options, { frameId: 0 });
   assert.equal(h.calls.saves.length, 1);

@@ -219,10 +219,10 @@ test("manifest loads AO3 saved filters with archive scripts", () => {
     );
   }
   const archiveEntry = pageScripts.find((entry) =>
-    (entry.js || []).includes("collector.js"),
+    (entry.js || []).includes("collector.min.js"),
   );
   const savedFiltersEntry = pageScripts.find((entry) =>
-    (entry.js || []).includes("ao3-saved-filters.js"),
+    (entry.js || []).includes("ao3-saved-filters.min.js"),
   );
   assert.ok(archiveEntry, "expected archive content script entry");
   assert.ok(savedFiltersEntry, "expected AO3 saved filters content script entry");
@@ -231,12 +231,12 @@ test("manifest loads AO3 saved filters with archive scripts", () => {
     "expected the archive bundle's generated config owner",
   );
   assert.deepEqual(archiveEntry.js.slice(1), [
-    "trace-finish-qualify.js",
-    "collector.js",
-    "library-overlay-keys.js",
-    "library-overlay.js",
+    "trace-finish-qualify.min.js",
+    "collector.min.js",
+    "library-overlay-keys.min.js",
+    "library-overlay.min.js",
   ]);
-  assert.deepEqual(savedFiltersEntry.js, ["ao3-saved-filters.js"]);
+  assert.deepEqual(savedFiltersEntry.js, ["ao3-saved-filters.min.js"]);
   assert.ok(
     savedFiltersEntry.matches.every((pattern) => /archiveofourown|transformativeworks|ao3/.test(pattern)),
     "saved filters should only inject on AO3-family hosts",
@@ -244,6 +244,65 @@ test("manifest loads AO3 saved filters with archive scripts", () => {
   assert.ok(
     !savedFiltersEntry.matches.some((pattern) => /fanfiction\.net/.test(pattern)),
     "saved filters should not inject on FFN hosts",
+  );
+  assertSavedFilterMatchesOnlyStoryLists(savedFiltersEntry.matches);
+});
+
+// A match pattern's path is a glob where * matches anything. Chrome and Firefox
+// match it against the path and the query; a browser that matched the path
+// alone must give the same answers, so both readings are checked.
+function matchPatternMatches(pattern, href, { pathOnly = false } = {}) {
+  const parsed = /^(https):\/\/(\*\.)?([^/]+)(\/.*)$/.exec(pattern);
+  assert.ok(parsed, `unreadable match pattern ${pattern}`);
+  const url = new URL(href);
+  if (url.protocol !== `${parsed[1]}:`) return false;
+  if (url.hostname !== parsed[3] && !(parsed[2] && url.hostname.endsWith(`.${parsed[3]}`))) return false;
+  const glob = parsed[4].split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return new RegExp(`^${glob}$`).test(pathOnly ? url.pathname : url.pathname + url.search);
+}
+
+function assertSavedFilterMatchesOnlyStoryLists(matches) {
+  const lists = [
+    "https://archiveofourown.org/works",
+    "https://archiveofourown.org/works?page=2",
+    "https://archiveofourown.org/works/",
+    "https://archiveofourown.org/works?commit=Sort+and+Filter&work_search%5Bsort_column%5D=revised_at&tag_id=Hurt%2FComfort",
+    "https://archiveofourown.org/works/search?work_search%5Bquery%5D=coffee",
+    "https://archiveofourown.org/works/search",
+    "https://archiveofourown.org/tags/Hurt*s*Comfort/works",
+    "https://archiveofourown.org/tags/Hurt*s*Comfort/works?page=3",
+    "https://archive.transformativeworks.org/tags/Fluff/works",
+  ];
+  const elsewhere = [
+    "https://archiveofourown.org/works/12345",
+    "https://archiveofourown.org/works/12345?view_adult=true",
+    "https://archiveofourown.org/works/12345/chapters/678",
+    "https://archiveofourown.org/works/12345/chapters/678?view_full_work=true",
+    "https://archiveofourown.org/collections/fluff/works/12345",
+    "https://archiveofourown.org/users/someone/works",
+    "https://archiveofourown.org/users/someone/bookmarks",
+    "https://archiveofourown.org/tags/Fluff",
+    "https://archiveofourown.org/",
+    "https://www.fanfiction.net/s/123/1/",
+  ];
+  for (const pathOnly of [false, true]) {
+    for (const href of lists) {
+      assert.ok(matches.some((pattern) => matchPatternMatches(pattern, href, { pathOnly })), `saved filters load on ${href}`);
+    }
+    for (const href of elsewhere) {
+      const hit = matches.find((pattern) => matchPatternMatches(pattern, href, { pathOnly }));
+      assert.equal(hit, undefined, `saved filters stay off ${href} (${hit})`);
+    }
+  }
+}
+
+test("saved filters load only on story lists, in every build", async () => {
+  const { AO3_HOST_MATCHES, MINIMIZED_SITE_HOST_MATCHES, ao3SavedFilterMatches } = await import(
+    "../scripts/build-origin-permissions.mjs"
+  );
+  assertSavedFilterMatchesOnlyStoryLists(ao3SavedFilterMatches(AO3_HOST_MATCHES));
+  assertSavedFilterMatchesOnlyStoryLists(
+    ao3SavedFilterMatches(MINIMIZED_SITE_HOST_MATCHES.filter((match) => !/fanfiction/.test(match))),
   );
 });
 
