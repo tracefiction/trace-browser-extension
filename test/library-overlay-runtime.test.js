@@ -3264,6 +3264,46 @@ test("library-overlay Add paints Adding… before reading the tapped row only", 
   assert.equal(quickAdd.payload.item.vc, 3);
 });
 
+test("library-overlay Add still reads the row when no animation frame comes", async () => {
+  const messages = [];
+  let frames = 0;
+  const window = await renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol>" +
+      "<li class='work blurb group' id='work_99877794'><h4 class='heading'><a href='/works/99877794'>Hidden Tab</a></h4></li>" +
+      "</ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-hidden-tab" },
+    beforeEval(win) {
+      // A hidden tab may never run rAF callbacks.
+      win.requestAnimationFrame = () => {
+        frames += 1;
+        return 1;
+      };
+      win.__traceReadAo3ListingRow = (row, workId) => ({
+        src: "ao3",
+        ctx: "listing",
+        u: `https://archiveofourown.org/works/${workId}`,
+        t: "Hidden Tab",
+      });
+    },
+    sendMessage(msg) {
+      messages.push(msg);
+    },
+  });
+
+  const button = window.document.querySelector("button[data-trace-quick-add='ao3:99877794']");
+  assert.ok(button);
+  button.click();
+  assert.match(button.textContent || "", /Adding…/);
+  await sleep(20);
+  assert.equal(frames, 1);
+  assert.equal(messages.filter((m) => m.type === "TRACE_QUICK_ADD").length, 0, "waits a moment for a frame");
+  await sleep(80);
+  const adds = messages.filter((m) => m.type === "TRACE_QUICK_ADD");
+  assert.equal(adds.length, 1, "Add goes ahead without a frame");
+  assert.equal(adds[0].payload.item.t, "Hidden Tab");
+});
+
 test("library-overlay Add resets when the story can't be read", async () => {
   const { window, sent } = ao3SubscriptionsOverlay(undefined);
   await sleep(220);
@@ -3293,13 +3333,24 @@ test("library-overlay list actions grow their tap area without moving layout", a
   const styles = window.document.querySelectorAll("style[data-trace-listing-action-styles]");
   assert.equal(styles.length, 1);
   const css = styles[0].textContent || "";
+  assert.equal(wrap.getAttribute("data-trace-placement"), "ao3-action-row");
   for (const selector of [
     "[data-trace-library-overlay-wrap] > button[data-trace-quick-add]",
     "[data-trace-library-overlay-wrap] > button[data-trace-hidden-action]",
   ]) {
-    assert.ok(css.includes(selector + "::before"), `${selector} has a hit-area pseudo-element`);
+    assert.ok(!css.includes(selector + "::before"), `${selector} has no hit area outside AO3's action row`);
     assert.ok(css.includes(selector + ":active:not(:disabled)"), `${selector} has a pressed look`);
   }
+  for (const selector of [
+    '[data-trace-library-overlay-wrap][data-trace-placement="ao3-action-row"] > button[data-trace-quick-add]',
+    '[data-trace-library-overlay-wrap][data-trace-placement="ao3-action-row"] > button[data-trace-hidden-action]',
+  ]) {
+    assert.ok(css.includes(selector + "::before"), `${selector} has a hit-area pseudo-element`);
+  }
+  for (const kind of ["ao3-heading-fallback", "ffn-meta-row", "ffn-row-end", "ffn-title-fallback"]) {
+    assert.ok(!css.includes(kind), `${kind} keeps the button's own hit area`);
+  }
+  assert.equal((css.match(/::before/g) || []).length, 2, "only the AO3 action row grows its tap area");
   const hitArea = css.match(/::before\{([^}]*)\}/);
   assert.ok(hitArea);
   assert.match(hitArea[1], /content:""/);

@@ -1048,17 +1048,24 @@ function traceRefreshPageTokens() {
     (document.head || document.documentElement).appendChild(style);
   }
 
-  // List-row "+ Add to Trace" and "Hide" keep their look, but their tap area
-  // grows into the empty space around them: 7px up toward AO3's fandom links,
+  // List-row "+ Add to Trace" and "Hide" keep their look and get a pressed
+  // state. In AO3's own action row (margin 7px above, 10px below) their tap
+  // area also grows into that empty space: 7px up toward AO3's fandom links,
   // 10px down toward its tags (about 37px tall in all), and 8px to each side
-  // so the two never overlap across the 16px gap between them.
+  // so the two never overlap across the 16px gap between them. Other
+  // placements sit closer to titles and links, so they keep the button's own
+  // hit area.
   var LISTING_ROW_ACTION_SELECTORS = [
     "[" + WRAP_ATTR + "] > button[data-trace-quick-add]",
     "[" + WRAP_ATTR + "] > button[data-trace-hidden-action]",
   ];
+  var LISTING_ROW_HIT_AREA_SELECTORS = [
+    "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[data-trace-quick-add]",
+    "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[data-trace-hidden-action]",
+  ];
 
-  function listingRowActionRule(suffix, body) {
-    return LISTING_ROW_ACTION_SELECTORS.map(function (selector) {
+  function listingRowActionRule(suffix, body, selectors) {
+    return (selectors || LISTING_ROW_ACTION_SELECTORS).map(function (selector) {
       return selector + suffix;
     }).join(",") + "{" + body + "}";
   }
@@ -1074,6 +1081,7 @@ function traceRefreshPageTokens() {
         "content:\"\"!important;position:absolute!important;" +
           "top:-7px!important;bottom:-10px!important;left:-8px!important;right:-8px!important;" +
           "background:transparent!important;border:0!important;pointer-events:auto!important",
+        LISTING_ROW_HIT_AREA_SELECTORS,
       ) +
       listingRowActionRule(":active:not(:disabled)", "opacity:.55!important") +
       listingRowActionRule("[data-trace-pressed=\"1\"]:not(:disabled)", "opacity:.55!important");
@@ -1098,16 +1106,31 @@ function traceRefreshPageTokens() {
   }
 
   // Runs fn after the browser has painted the current state: rAF fires
-  // before the next paint, and a 0ms timeout queued from it runs after.
+  // before the next paint, and a 0ms timeout queued from it runs after. A
+  // hidden tab may not run rAF at all, so a 50ms timeout races it and fn
+  // runs once, whichever comes first.
+  var AFTER_PAINT_FALLBACK_MS = 50;
+
   function afterNextPaint(fn) {
+    var done = false;
+    function runOnce() {
+      if (done) return;
+      done = true;
+      fn();
+    }
     var raf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame : null;
     if (!raf) {
-      setTimeout(fn, 0);
+      setTimeout(runOnce, 0);
       return;
     }
-    raf.call(window, function () {
-      setTimeout(fn, 0);
-    });
+    setTimeout(runOnce, AFTER_PAINT_FALLBACK_MS);
+    try {
+      raf.call(window, function () {
+        setTimeout(runOnce, 0);
+      });
+    } catch (_) {
+      setTimeout(runOnce, 0);
+    }
   }
 
   // Debug timing for list Add. Off unless the AO3 page's localStorage has

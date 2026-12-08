@@ -2848,6 +2848,9 @@ function readAO3ListingRowForSave(row, workId) {
   const id = String(workId || "");
   if (!/^\d+$/.test(id)) return null;
   if (row.matches("li.bookmark.blurb")) {
+    // A bookmark's summary or notes can link another story; only read the
+    // row for the story it bookmarks, as collectAO3Bookmarks() does.
+    if (ao3BookmarkRowWorkId(row) !== id) return null;
     return extractAO3BlurbData(row, id, "bookmark");
   }
   const idm = (row.id || "").match(/work_(\d+)/);
@@ -2859,20 +2862,20 @@ function readAO3ListingRowForSave(row, workId) {
 }
 globalThis.__traceReadAo3ListingRow = readAO3ListingRowForSave;
 
+function ao3BookmarkRowWorkId(row) {
+  const classMatch = (row.className || "").match(/\bwork-(\d+)\b/);
+  if (classMatch) return classMatch[1];
+  const titleA = one(row, 'h4.heading a[href*="/works/"]');
+  const hrefMatch = titleA && (titleA.getAttribute("href") || "").match(/\/works\/(\d+)/);
+  return hrefMatch ? hrefMatch[1] : null;
+}
+
 function collectAO3Bookmarks() {
   const rows = qsa(document, "li.bookmark.blurb");
   if (!rows.length) return [];
   const items = [];
   for (const row of rows) {
-    let id = null;
-    const classMatch = (row.className || "").match(/\bwork-(\d+)\b/);
-    if (classMatch) {
-      id = classMatch[1];
-    } else {
-      const titleA = one(row, 'h4.heading a[href*="/works/"]');
-      const hrefMatch = titleA && (titleA.getAttribute("href") || "").match(/\/works\/(\d+)/);
-      if (hrefMatch) id = hrefMatch[1];
-    }
+    const id = ao3BookmarkRowWorkId(row);
     if (!id) continue;
     items.push(extractAO3BlurbData(row, id, "bookmark"));
   }

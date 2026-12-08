@@ -10097,3 +10097,32 @@ test("one AO3 row read refuses a row for another story", () => {
   assert.equal(readAO3ListingRow(row, "99000002"), null);
   assert.equal(readAO3ListingRow(null, "99000001"), null);
 });
+
+test("one AO3 bookmark row read refuses a story linked from its summary", () => {
+  const html = `<!doctype html><html><body><ol class="bookmark index group">
+    <li id="bookmark_5001" class="bookmark blurb group work-11110001 user-1" role="article">
+      <div class="header module"><h4 class="heading"><a href="/works/11110001">Bookmarked Story</a> by <a rel="author" href="/users/a/pseuds/a">a</a></h4></div>
+      <blockquote class="userstuff summary"><p>Sequel to <a href="/works/22220002">Earlier Story</a>.</p></blockquote>
+    </li>
+    <li id="bookmark_5002" class="bookmark blurb group user-1" role="article">
+      <div class="header module"><h4 class="heading"><a href="/works/33330003">Untagged Row</a> by <a rel="author" href="/users/b/pseuds/b">b</a></h4></div>
+      <blockquote class="userstuff summary"><p>See also <a href="/works/44440004">Another Story</a>.</p></blockquote>
+    </li>
+  </ol></body></html>`;
+  const dom = new JSDOM(html, {
+    url: "https://archiveofourown.org/users/someone/bookmarks",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  const { readAO3ListingRow } = createCollectorBindings(dom);
+  const doc = dom.window.document;
+  const classRow = doc.querySelector('a[href="/works/22220002"]').closest("li.bookmark.blurb");
+  assert.equal(readAO3ListingRow(classRow, "22220002"), null);
+  const own = plainJson(readAO3ListingRow(classRow, "11110001"));
+  assert.match(own.u, /\/works\/11110001$/);
+  assert.equal(own.t, "Bookmarked Story");
+
+  const headingRow = doc.querySelector('a[href="/works/44440004"]').closest("li.bookmark.blurb");
+  assert.equal(readAO3ListingRow(headingRow, "44440004"), null);
+  assert.match(plainJson(readAO3ListingRow(headingRow, "33330003")).u, /\/works\/33330003$/);
+});
