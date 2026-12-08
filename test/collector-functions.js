@@ -100,6 +100,7 @@ function createCollectorBindings(dom, options = {}) {
     readAo3WorkForSave: globalScope.readAo3WorkForSave,
     exportedReadAo3WorkForSave: globalScope.__traceReadAo3WorkForSave,
     collectAO3Listings: globalScope.collectAO3Listings,
+    readAO3ListingRow: globalScope.__traceReadAo3ListingRow,
     parseAO3HistoryDate: globalScope.parseAO3HistoryDate,
     detectAo3CurrentChapterNumber: globalScope.detectAo3CurrentChapterNumber,
     hasStableAo3ChapterSignal: globalScope.hasStableAo3ChapterSignal,
