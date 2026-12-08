@@ -42,7 +42,7 @@ test("dark popup palette avoids the old forest colour names", () => {
     /^@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([^}]*)\}\s*\}/,
   )?.[1];
   assert.ok(darkRoot, "dark mode should define the Story Ink palette");
-  assert.match(darkRoot, /--action:\s*#ff8458;/);
+  assert.match(darkRoot, /--action:\s*#fc6a38;/);
   assert.doesNotMatch(darkRoot, /--(?:paper|card|ink|line|forest|rust|honey)(?:-[\w-]+)?:/);
   assert.match(css, /--paper:\s*var\(--surface\);/);
   assert.match(css, /--forest-deep:\s*var\(--action\);/);
