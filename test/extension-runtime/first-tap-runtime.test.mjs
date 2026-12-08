@@ -163,6 +163,9 @@ function install({
         }
         calls.requests.push({ url: String(url), method: init.method, authorization: init.headers.Authorization });
         if (state.membership instanceof Error) throw state.membership;
+        if (state.membership === "hang") {
+          return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+        }
         return new Response(JSON.stringify(state.membership.body), { status: state.membership.status });
       },
       apiBase: "https://api.trace.test",
@@ -295,6 +298,23 @@ test("an Add asks the one-story check, and only a clear absent skips the full Li
     h.state.membership = membership;
     assert.equal(await absent(WORK_KEY), false);
   }
+});
+
+test("a hung one-story check gives up after 3 s and the Add falls back to the full read", async (t) => {
+  const h = harness();
+  const absent = h.absence();
+  h.state.membership = "hang";
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let answer = "pending";
+  absent(WORK_KEY).then((value) => { answer = value; });
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.calls.requests.length, 1);
+  t.mock.timers.tick(2_999);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, "pending");
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, false, "a timeout is never taken as absent");
 });
 
 test("only Trace's own sheet can open that port", async () => {

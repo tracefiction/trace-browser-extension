@@ -275,6 +275,9 @@ export class StoryCommandService {
       if (lookup.value.kind === "invalid_response") return failure("invalid_response");
       if (lookup.value.kind === "unavailable") return failure("unavailable");
     }
+    // The absence check and the Library read both wait on the network; the account may have
+    // changed meanwhile, so never save into a scope that is no longer the one this Add began in.
+    if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) return failure("stale");
 
     const { mode: stampedMode, ...unstamped } = command;
     void stampedMode;

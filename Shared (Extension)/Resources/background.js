@@ -3570,6 +3570,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
         if (lookup.value.kind === "invalid_response") return failure3("invalid_response");
         if (lookup.value.kind === "unavailable") return failure3("unavailable");
       }
+      if (!sameAccountScope(this.#ports.session.publicationScope(), scope2)) return failure3("stale");
       const { mode: stampedMode, ...unstamped } = command;
       void stampedMode;
       const trackCommand = { ...unstamped };
@@ -10840,10 +10841,10 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       this.#fetch = fetchImpl;
       this.#endpoint = `${apiBase.replace(/\/$/, "")}/api/extension/library-membership`;
     }
-    async read(credential, workKey) {
+    async read(credential, workKey, timeoutMs = REQUEST_TIMEOUT_MS7) {
       if (!WORK_KEY_PATTERN6.test(workKey)) return { kind: "success", value: { kind: "unavailable" } };
       const abort = new AbortController();
-      const timer = globalThis.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS7);
+      const timer = globalThis.setTimeout(() => abort.abort(), timeoutMs);
       let response;
       try {
         response = await this.#fetch(`${this.#endpoint}?work_key=${workKey}`, {
@@ -10871,11 +10872,11 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       };
     }
   };
-  async function readStoryMembership(session, api, workKey) {
+  async function readStoryMembership(session, api, workKey, timeoutMs) {
     const unknown = Object.freeze({ kind: "unknown" });
     const scope2 = session.publicationScope();
     if (scope2 === null) return unknown;
-    const ask = () => session.executeAuthenticated((credential) => api.read(credential, workKey));
+    const ask = () => session.executeAuthenticated((credential) => api.read(credential, workKey, timeoutMs));
     let result;
     try {
       result = await ask();
@@ -11189,6 +11190,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
     "trace-finish-qualify.js",
     "collector.js"
   ]);
+  var ADD_ABSENCE_TIMEOUT_MS = 3e3;
   var hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   function installFirstTapSave(environment) {
     const { runtime, tabs, permissions, scripting, storage, mode, origins, session } = environment;
@@ -11235,7 +11237,7 @@ const TRACE_WEB_ORIGIN = "https://www.tracefiction.com";
       return typeof owner === "string" && owner.length > 0 && session.pageBinding() === read.binding ? Object.freeze({ state: "verified", binding: read.binding, owner }) : Object.freeze({ state: "unknown" });
     };
     const membershipApi = new StoryMembershipApi(environment.fetch, environment.apiBase);
-    session.attachStoryAbsence?.((workKey) => readStoryMembership(session, membershipApi, workKey).then(
+    session.attachStoryAbsence?.((workKey) => readStoryMembership(session, membershipApi, workKey, ADD_ABSENCE_TIMEOUT_MS).then(
       (membership) => membership.kind === "absent",
       () => false
     ));

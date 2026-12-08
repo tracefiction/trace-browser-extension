@@ -214,6 +214,46 @@ test("an absence check that cannot say absent keeps the already-saved check", as
   }
 });
 
+test("an Add whose account changes during the already-saved check is not saved", async () => {
+  for (const viaAbsence of [true, false]) {
+    const asked = [];
+    let current = scope;
+    const service = new StoryCommandService({
+      session: {
+        publicationScope: () => current,
+        async executeAuthenticated(effect) {
+          const result = await effect("private-token");
+          return { kind: "published", value: result.value };
+        },
+      },
+      api: {
+        async lookup() {
+          asked.push("lookup");
+          current = { accountId: "account-b", epoch: 2 };
+          return { kind: "success", value: { kind: "absent" } };
+        },
+        async track() {
+          asked.push("track");
+          return { kind: "success", value: { kind: "confirmed", confirmation } };
+        },
+      },
+      projection: { async publishConfirmed() { asked.push("projection"); return { kind: "published" }; } },
+      receipt: { async publishSaveReceipt() { return true; } },
+      handoff: { async clearExpected() { return true; } },
+      clock: { now: () => 1 },
+      absence: {
+        async absent() {
+          asked.push("absent");
+          if (viaAbsence) current = { accountId: "account-b", epoch: 2 };
+          return viaAbsence;
+        },
+      },
+    });
+    assert.deepEqual(await service.execute(command), { kind: "failed", reason: "stale" });
+    assert.deepEqual(asked, viaAbsence ? ["absent"] : ["absent", "lookup"], "track never runs");
+  }
+});
+
 test("confirmed save updates the local library before the receipt", async () => {
   const order = [];
   const h = createHarness();

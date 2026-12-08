@@ -193,3 +193,27 @@ test("no account or a changed account means unknown", async () => {
   }, WORK_KEY);
   assert.deepEqual(answer, { kind: "unknown" }, "another account's Library says nothing of this one");
 });
+
+test("a caller can shorten the wait, and the default stays 12 s", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hang = () => apiAnswering((_, init) =>
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted")))));
+  const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const short = hang();
+  let shortAnswer = null;
+  short.api.read("credential", WORK_KEY, 3_000).then((value) => { shortAnswer = value; });
+  await settle();
+  t.mock.timers.tick(3_000);
+  await settle();
+  assert.deepEqual(shortAnswer, UNAVAILABLE);
+  const full = hang();
+  let fullAnswer = null;
+  full.api.read("credential", WORK_KEY).then((value) => { fullAnswer = value; });
+  await settle();
+  t.mock.timers.tick(11_999);
+  await settle();
+  assert.equal(fullAnswer, null);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(fullAnswer, UNAVAILABLE);
+});

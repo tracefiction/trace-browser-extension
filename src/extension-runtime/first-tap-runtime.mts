@@ -97,6 +97,9 @@ type Environment = Readonly<{
   setupAttempt?: (accountId: string) => Promise<Readonly<Record<string, unknown>> | undefined>;
 }>;
 
+// An Add's one-story absence check gives up quickly and falls back to the full Library read.
+const ADD_ABSENCE_TIMEOUT_MS = 3_000;
+
 const hex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -155,8 +158,9 @@ export function installFirstTapSave(environment: Environment): () => Promise<voi
   const membershipApi = new StoryMembershipApi(environment.fetch, environment.apiBase);
   // An Add first asks whether the story is already saved. The one-story check answers
   // "absent" without downloading the whole Library; anything else falls back to the full read.
+  // It gets a short timeout so a hung request cannot hold up the Add: a timeout is not "absent".
   session.attachStoryAbsence?.((workKey) =>
-    readStoryMembership(session, membershipApi, workKey).then(
+    readStoryMembership(session, membershipApi, workKey, ADD_ABSENCE_TIMEOUT_MS).then(
       (membership) => membership.kind === "absent",
       () => false,
     ));
