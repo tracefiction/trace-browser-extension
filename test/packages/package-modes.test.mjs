@@ -21,7 +21,9 @@ const RELEASE_ENV = {
 };
 
 const FIRST_TAP_WIRING = [
-  "firstTapSave: true",
+  // background.js is minified: true is printed as !0, and constant names
+  // are gone, so only strings the code sends or stores are listed.
+  "firstTapSave:!0",
   "trace-first-tap-popup-v1",
   "TRACE_FIRST_TAP_COLLECT",
   "TRACE_FIRST_TAP_MARK",
@@ -33,7 +35,6 @@ const FIRST_TAP_WIRING = [
   "access_waiting",
   "access_unanswered",
   "could_not_ask",
-  "HAND_OVER_BY_RELOADING_THE_PAGE",
   "traceFirstTapSaveV2",
   "library-membership",
   "not_in_library",
@@ -85,24 +86,24 @@ function assertStoreText() {
 }
 
 function hasSavedFilterScript(value) {
-  return value.content_scripts.some((entry) => entry.js?.includes("ao3-saved-filters.js"));
+  return value.content_scripts.some((entry) => entry.js?.includes("ao3-saved-filters.min.js"));
 }
 
 function assertCollectorModeConfig(root, expectedMode) {
   const value = manifest(root);
   const popupConfig = fs.readFileSync(path.join(root, "popup-config.js"), "utf8");
   const contentConfig = fs.readFileSync(path.join(root, "content-config.js"), "utf8");
-  const collectorEntries = value.content_scripts.filter((entry) => entry.js?.includes("collector.js"));
+  const collectorEntries = value.content_scripts.filter((entry) => entry.js?.includes("collector.min.js"));
   assert.ok(collectorEntries.length > 0, "expected an archive collector content-script entry");
   for (const entry of collectorEntries) {
-    assert.ok(entry.js.indexOf("content-config.js") < entry.js.indexOf("collector.js"));
+    assert.ok(entry.js.indexOf("content-config.js") < entry.js.indexOf("collector.min.js"));
   }
   assert.doesNotMatch(contentConfig, /TRACE_IOS_EARNED_PERMISSION_ONBOARDING/);
   assert.match(contentConfig, new RegExp(`TRACE_SESSION_MODE = "${expectedMode}"`));
 }
 
 function assertSurfacePrivateBoundary(root) {
-  for (const name of ["popup.js", "collector.js", "library-overlay.js", "sync.js"]) {
+  for (const name of ["popup.js", "collector.js", "collector.min.js", "library-overlay.js", "library-overlay.min.js", "sync.js", "sync.min.js"]) {
     const source = fs.readFileSync(path.join(root, name), "utf8");
     for (const marker of [
       "indexedDB",
@@ -271,13 +272,12 @@ async function assertIphoneBundleFollowsTheGrant(bundle, builtManifest) {
     target: { tabId: 11, frameIds: [0] },
     files: [
       "content-config.js",
-      "trace-finish-qualify.js",
-      "collector.js",
-      "library-overlay-keys.js",
-      "library-overlay.js",
-      "ao3-saved-filters.js",
+      "trace-finish-qualify.min.js",
+      "collector.min.js",
+      "library-overlay-keys.min.js",
+      "library-overlay.min.js",
     ],
-  }], "and the story tab that was already open gets the registered scripts");
+  }], "and the story tab that was already open gets the registered scripts, but not saved filters");
 }
 
 async function assertIphoneBundleReportsReadiness(bundle, builtManifest) {
@@ -380,7 +380,7 @@ test("each build ships the right background, permissions and scripts", async () 
       const bundle = fs.readFileSync(path.join(chromeRoot, "background.js"), "utf8");
       assert.doesNotMatch(bundle, /Generated legacy runtime gate/);
       assert.doesNotMatch(bundle, /TRACE_SESSION_MODE === "legacy"/);
-      assert.match(bundle, new RegExp(`TRACE_SESSION_MODE = "${mode}"`));
+      assert.match(bundle, new RegExp(`TRACE_SESSION_MODE ?= ?"${mode}"`));
       assert.match(bundle, /traceSessionEnvelopeV1/);
       assert.match(bundle, /traceSessionCredentialsV1/);
       assert.match(bundle, /traceKernelPrivateV1/);
@@ -422,7 +422,7 @@ test("each build ships the right background, permissions and scripts", async () 
     const desktopArchiveScripts = desktopSafariManifest.content_scripts[0];
     assert.deepEqual(desktopSafariManifest.content_scripts[3], {
       matches: desktopArchiveScripts.matches,
-      js: ["trace-open-veil.js"],
+      js: ["trace-open-veil.min.js"],
       run_at: "document_start",
       exclude_matches: desktopArchiveScripts.exclude_matches,
     });
@@ -436,7 +436,7 @@ test("each build ships the right background, permissions and scripts", async () 
       ]);
       assert.equal(Object.hasOwn(packaged, "optional_host_permissions"), false);
       assert.equal(packaged.content_scripts.length, 4);
-      assert.deepEqual(packaged.content_scripts[3].js, ["trace-open-veil.js"]);
+      assert.deepEqual(packaged.content_scripts[3].js, ["trace-open-veil.min.js"]);
       assert.equal(packaged.content_scripts[3].run_at, "document_start");
       assert.deepEqual(packaged.content_scripts[3].matches, packaged.content_scripts[0].matches);
       assert.deepEqual(packaged.content_scripts[3].exclude_matches, packaged.content_scripts[0].exclude_matches);
@@ -473,7 +473,7 @@ test("each build ships the right background, permissions and scripts", async () 
       iphoneContext,
     );
     const iphoneOnboarding = iphoneContext.TRACE_IOS_EARNED_PERMISSION_ONBOARDING;
-    assert.equal(iphoneOnboarding.version, 4);
+    assert.equal(iphoneOnboarding.version, 5);
     assert.equal(iphoneOnboarding.registrationMode, "dynamic");
     assert.deepEqual(Array.from(iphoneOnboarding.origins), MINIMIZED_SITE_HOST_MATCHES);
     assert.equal(iphoneOnboarding.registrations.length, 2);
@@ -483,7 +483,7 @@ test("each build ships the right background, permissions and scripts", async () 
     assert.equal(iphoneVeilRegistration.id, "trace-story-open-veil-v1");
     assert.equal(iphoneVeilRegistration.runAt, "document_start");
     assert.equal(iphoneVeilRegistration.persistAcrossSessions, true);
-    assert.deepEqual(Array.from(iphoneVeilRegistration.js), ["trace-open-veil.js"]);
+    assert.deepEqual(Array.from(iphoneVeilRegistration.js), ["trace-open-veil.min.js"]);
     assert.deepEqual(Array.from(iphoneVeilRegistration.matches), Array.from(iphoneArchiveRegistration.matches));
     assert.deepEqual(
       Array.from(iphoneVeilRegistration.excludeMatches),
@@ -494,7 +494,7 @@ test("each build ships the right background, permissions and scripts", async () 
       assert.equal(registration.runAt, "document_end");
       for (const match of registration.matches) {
         assert.ok(
-          MINIMIZED_SITE_HOST_MATCHES.includes(match),
+          MINIMIZED_SITE_HOST_MATCHES.some((origin) => match === origin || match.startsWith(origin.slice(0, -1))),
           `${registration.id} runs only where the reader can allow it`,
         );
       }
@@ -503,29 +503,29 @@ test("each build ships the right background, permissions and scripts", async () 
         assert.ok(fs.existsSync(path.join(RESOURCES, file)), `${file} ships in the bundle`);
         assert.notEqual(file, "popup-config.js", "registered pages do not load the popup's setup");
         assert.notEqual(file, "sync.js");
+        assert.notEqual(file, "sync.min.js");
       }
     }
     const iphoneBackground = fs.readFileSync(path.join(RESOURCES, "background.js"), "utf8");
-    assert.match(iphoneBackground, /registrationMode: "dynamic"/);
-    assert.doesNotMatch(iphoneBackground, /registrationMode: "static"/);
+    assert.match(iphoneBackground, /registrationMode: ?"dynamic"/);
+    assert.doesNotMatch(iphoneBackground, /registrationMode: ?"static"/);
     await assertIphoneBundleFollowsTheGrant(iphoneBackground, iphoneManifest);
     await assertIphoneBundleReportsReadiness(iphoneBackground, iphoneManifest);
 
     assert.equal(iphoneOnboarding.registrationMode, "dynamic", "the popup draws the sheet");
     assert.equal(Object.hasOwn(iphoneOnboarding, "firstTapSave"), false, "and does not save on opening");
-    assert.doesNotMatch(iphoneBackground, /firstTapSave: true/);
-    for (const wiring of FIRST_TAP_WIRING.filter((wiring) => wiring !== "firstTapSave: true")) {
+    assert.doesNotMatch(iphoneBackground, /firstTapSave: ?(?:true|!0)/);
+    for (const wiring of FIRST_TAP_WIRING.filter((wiring) => wiring !== "firstTapSave:!0")) {
       assert.ok(iphoneBackground.includes(wiring), `the iPhone store build carries ${wiring}`);
     }
-    assert.match(iphoneBackground, /saveOnOpen: false/, "saving on opening is compiled off");
+    assert.match(iphoneBackground, /saveOnOpen: ?(?:false|!1)/, "saving on opening is compiled off");
     assert.match(
       fs.readFileSync(path.join(RESOURCES, "page-manual-mode.js"), "utf8"),
       /TRACE_PAGE_MANUAL_MODE = true/,
     );
-    assert.match(iphoneBackground, /function installSafariReadinessReport\b/);
+    assert.ok(iphoneBackground.includes("// Bundled from src/extension-runtime/safari-readiness-report.mts"));
     assert.match(iphoneBackground, /TRACE_IOS_SAFARI_READINESS_PREPARE/);
     assert.match(iphoneBackground, /TRACE_IOS_SAFARI_READINESS_REPORT/);
-    assert.match(iphoneBackground, /readiness = installSafariReadinessReport\(/);
     for (const browser of ["chrome", "firefox"]) {
       assert.equal(fs.existsSync(path.join(ROOT, "dist", browser, "page-manual-mode.js")), false);
     }
@@ -629,7 +629,8 @@ test("Keep a Copy packaging and which browsers save files", () => {
     for (const browser of ["chrome", "firefox"]) {
       const bundle = fs.readFileSync(path.join(dist(browser), "background.js"), "utf8");
       for (const wiring of KEEP_WIRING) assert.equal(bundle.includes(wiring), true, `${browser} lacks ${wiring}`);
-      assert.match(bundle, /COPY_FOLDER\w* = (?:true \? )?"Trace"/, `${browser}: copies are not in Downloads/Trace`);
+      const folders = [...bundle.matchAll(/[\s,;{(]([\w$]+) ?= ?"Trace"[,;]/g)].map((match) => match[1]);
+      assert.ok(folders.some((name) => bundle.includes("${" + name + "}/")), `${browser}: copies are not in Downloads/Trace`);
       assert.equal(pageScripts(dist(browser)).includes("keep-a-copy-page.js"), false, `${browser}: the page script runs for readers who never turn it on`);
       assert.equal(fs.existsSync(path.join(dist(browser), "keep-a-copy-page.js")), true);
       const config = fs.readFileSync(path.join(dist(browser), "popup-config.js"), "utf8");

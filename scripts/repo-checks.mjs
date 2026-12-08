@@ -28,6 +28,9 @@ const PRIVATE_SURFACE_PATHS = [
   "Shared (Extension)/Resources/collector.js",
   "Shared (Extension)/Resources/library-overlay.js",
   "Shared (Extension)/Resources/sync.js",
+  "Shared (Extension)/Resources/collector.min.js",
+  "Shared (Extension)/Resources/library-overlay.min.js",
+  "Shared (Extension)/Resources/sync.min.js",
 ];
 const PRIVATE_DATABASE_MARKERS = [
   "indexedDB",
@@ -242,8 +245,15 @@ function checkGeneratedBackgroundParity() {
     return;
   }
 
+  // The bundle is minified, so the scope variable has a short name.
+  if (!new RegExp(`[\\w$]\\.TRACE_SESSION_MODE ?= ?"${configuredMode}"`).test(generated)) {
+    addError(
+      GENERATED_BACKGROUND_PATH,
+      1,
+      `generated Safari background does not set TRACE_SESSION_MODE to "${configuredMode}".`,
+    );
+  }
   for (const marker of [
-    `scope.TRACE_SESSION_MODE = "${configuredMode}"`,
     "traceSessionEnvelopeV1",
     "traceSessionCredentialsV1",
     "traceKernelPrivateV1",
