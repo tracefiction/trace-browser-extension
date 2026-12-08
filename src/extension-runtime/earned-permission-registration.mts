@@ -20,6 +20,9 @@ export const EARNED_PERMISSION_ENDED_KEY = "traceEarnedPermissionEndedV1";
 export const EARNED_PERMISSION_OPTIONAL_ATTEMPT_KEY =
   "traceEarnedPermissionOptionalAttemptV1";
 const OPTIONAL_REGISTRATION_TIMEOUT_MS = 5_000;
+// Marks an optional script that was registered before and was lost while being renewed.
+// This browser has taken it once, so a failure is not a refusal and the next start retries.
+const OPTIONAL_RENEWAL_PENDING = "renew|";
 
 export type EarnedPermissionRegistration = Readonly<{
   id: string;
@@ -182,12 +185,13 @@ export class EarnedPermissionRegistrationController {
     currentIds: ReadonlySet<string>,
     afterFullRegistration: boolean,
     generation: number,
+    renewedIds: readonly string[] = [],
   ): void {
     const missing = (this.#environment.config.optionalRegistrations ?? []).filter(
       ({ id }) => !currentIds.has(id),
     );
     if (missing.length === 0) return;
-    const attempt = this.#attemptOptional(missing, afterFullRegistration, generation)
+    const attempt = this.#attemptOptional(missing, afterFullRegistration, generation, renewedIds)
       .catch(() => undefined);
     this.#optional = this.#optional.then(() => attempt);
   }
@@ -196,6 +200,7 @@ export class EarnedPermissionRegistrationController {
     missing: readonly EarnedPermissionRegistration[],
     afterFullRegistration: boolean,
     generation: number,
+    renewedIds: readonly string[],
   ): Promise<void> {
     const { runtime, scripting, storage, storageMode } = this.#environment;
     if (!scripting) return;
@@ -206,16 +211,21 @@ export class EarnedPermissionRegistrationController {
       extensionVersion = "";
     }
     const stamp = `${extensionVersion}|${missing.map(({ id }) => id).join(",")}`;
+    const renewalStamp = `${OPTIONAL_RENEWAL_PENDING}${stamp}`;
+    let renewal = missing.some(({ id }) => renewedIds.includes(id));
     if (!afterFullRegistration) {
       const tried = await storage
         .get(EARNED_PERMISSION_OPTIONAL_ATTEMPT_KEY)
         .then((value) => value[EARNED_PERMISSION_OPTIONAL_ATTEMPT_KEY])
         .catch(() => null);
       if (tried === stamp) return;
+      if (typeof tried === "string" && tried.startsWith(OPTIONAL_RENEWAL_PENDING)) renewal = true;
     }
     if (this.#generation !== generation) return;
+    // A first offer is recorded before it runs, so a browser that refuses the script is asked
+    // once per version. A renewal is recorded as still pending until it succeeds.
     await storage
-      .set({ [EARNED_PERMISSION_OPTIONAL_ATTEMPT_KEY]: stamp })
+      .set({ [EARNED_PERMISSION_OPTIONAL_ATTEMPT_KEY]: renewal ? renewalStamp : stamp })
       .catch(() => undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -235,6 +245,11 @@ export class EarnedPermissionRegistrationController {
           );
         }),
       ]);
+      if (renewal) {
+        await storage
+          .set({ [EARNED_PERMISSION_OPTIONAL_ATTEMPT_KEY]: stamp })
+          .catch(() => undefined);
+      }
     } catch (error) {
       console.warn(
         "[Trace] An optional page script was not registered; the others are unaffected:",
@@ -554,7 +569,7 @@ export class EarnedPermissionRegistrationController {
           completedAt,
         },
       });
-      this.#addOptional(keptIds, true, generation);
+      this.#addOptional(keptIds, true, generation, renewedOptionalIds);
       return Object.freeze({
         ok: true,
         completeGrant: true,
