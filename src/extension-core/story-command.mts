@@ -143,6 +143,15 @@ export interface PendingStoryHandoffPort {
   clearExpected(handoffId: string): Promise<boolean>;
 }
 
+/**
+ * A cheap check that a story is not in the Library. It answers true only when
+ * the server says the story is absent; any other answer means "ask the full
+ * Library", so a save never skips the already-saved check on a guess.
+ */
+export interface StoryAbsencePort {
+  absent(workKey: string): Promise<boolean>;
+}
+
 export interface StoryCommandClock {
   now(): number;
 }
@@ -154,6 +163,7 @@ interface StoryCommandPorts {
   readonly receipt: StorySaveReceiptPort;
   readonly handoff: PendingStoryHandoffPort;
   readonly clock: StoryCommandClock;
+  readonly absence?: StoryAbsencePort;
 }
 
 function failure(reason: StoryCommandFailure): StoryCommandResult {
@@ -253,7 +263,7 @@ export class StoryCommandService {
     try { context = await this.#ports.receipt.prepareSaveReceipt?.(scope.accountId); }
     catch { }
     if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) return failure("stale");
-    if (command.intent === "ensure_saved") {
+    if (command.intent === "ensure_saved" && !(await this.#knownAbsent(command.workKey))) {
       const lookup = await this.#lookup(command.workKey, true);
       if (lookup.kind !== "published") return executionFailure(lookup);
       if (
@@ -265,6 +275,9 @@ export class StoryCommandService {
       if (lookup.value.kind === "invalid_response") return failure("invalid_response");
       if (lookup.value.kind === "unavailable") return failure("unavailable");
     }
+    // The absence check and the Library read both wait on the network; the account may have
+    // changed meanwhile, so never save into a scope that is no longer the one this Add began in.
+    if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) return failure("stale");
 
     const { mode: stampedMode, ...unstamped } = command;
     void stampedMode;
@@ -342,6 +355,16 @@ export class StoryCommandService {
         ? "unavailable"
         : "confirmation_missing",
     );
+  }
+
+  async #knownAbsent(workKey: string): Promise<boolean> {
+    const absence = this.#ports.absence;
+    if (absence === undefined) return false;
+    try {
+      return (await absence.absent(workKey)) === true;
+    } catch {
+      return false;
+    }
   }
 
   async #lookup(

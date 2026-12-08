@@ -148,6 +148,112 @@ test("a story already in the Library is not saved again", async () => {
   assert.deepEqual(h.calls.clear, ["handoff_99200022"]);
 });
 
+test("a story the server reports absent is saved without reading the whole Library", async () => {
+  const asked = [];
+  const service = new StoryCommandService({
+    session: {
+      publicationScope: () => scope,
+      async executeAuthenticated(effect) {
+        const result = await effect("private-token");
+        return { kind: "published", value: result.value };
+      },
+    },
+    api: {
+      async lookup() {
+        asked.push("lookup");
+        return { kind: "success", value: { kind: "absent" } };
+      },
+      async track() {
+        asked.push("track");
+        return { kind: "success", value: { kind: "confirmed", confirmation } };
+      },
+    },
+    projection: { async publishConfirmed() { asked.push("projection"); return { kind: "published" }; } },
+    receipt: { async publishSaveReceipt() { return true; } },
+    handoff: { async clearExpected() { return true; } },
+    clock: { now: () => 1 },
+    absence: { async absent(workKey) { asked.push(`absent:${workKey}`); return true; } },
+  });
+  const result = await service.execute(command);
+  assert.equal(result.kind, "confirmed");
+  assert.equal(result.source, "mutation");
+  assert.deepEqual(asked, [`absent:${command.workKey}`, "track", "projection"]);
+});
+
+test("an absence check that cannot say absent keeps the already-saved check", async () => {
+  for (const absent of [async () => false, async () => { throw new Error("offline"); }]) {
+    const asked = [];
+    const service = new StoryCommandService({
+      session: {
+        publicationScope: () => scope,
+        async executeAuthenticated(effect) {
+          const result = await effect("private-token");
+          return { kind: "published", value: result.value };
+        },
+      },
+      api: {
+        async lookup() {
+          asked.push("lookup");
+          return { kind: "success", value: { kind: "found", confirmation } };
+        },
+        async track() {
+          asked.push("track");
+          return { kind: "success", value: { kind: "confirmed", confirmation } };
+        },
+      },
+      projection: { async publishConfirmed() { return { kind: "published" }; } },
+      receipt: { async publishSaveReceipt() { return true; } },
+      handoff: { async clearExpected() { return true; } },
+      clock: { now: () => 1 },
+      absence: { absent },
+    });
+    const result = await service.execute(command);
+    assert.equal(result.kind, "confirmed");
+    assert.equal(result.source, "preflight");
+    assert.deepEqual(asked, ["lookup"]);
+  }
+});
+
+test("an Add whose account changes during the already-saved check is not saved", async () => {
+  for (const viaAbsence of [true, false]) {
+    const asked = [];
+    let current = scope;
+    const service = new StoryCommandService({
+      session: {
+        publicationScope: () => current,
+        async executeAuthenticated(effect) {
+          const result = await effect("private-token");
+          return { kind: "published", value: result.value };
+        },
+      },
+      api: {
+        async lookup() {
+          asked.push("lookup");
+          current = { accountId: "account-b", epoch: 2 };
+          return { kind: "success", value: { kind: "absent" } };
+        },
+        async track() {
+          asked.push("track");
+          return { kind: "success", value: { kind: "confirmed", confirmation } };
+        },
+      },
+      projection: { async publishConfirmed() { asked.push("projection"); return { kind: "published" }; } },
+      receipt: { async publishSaveReceipt() { return true; } },
+      handoff: { async clearExpected() { return true; } },
+      clock: { now: () => 1 },
+      absence: {
+        async absent() {
+          asked.push("absent");
+          if (viaAbsence) current = { accountId: "account-b", epoch: 2 };
+          return viaAbsence;
+        },
+      },
+    });
+    assert.deepEqual(await service.execute(command), { kind: "failed", reason: "stale" });
+    assert.deepEqual(asked, viaAbsence ? ["absent"] : ["absent", "lookup"], "track never runs");
+  }
+});
+
 test("confirmed save updates the local library before the receipt", async () => {
   const order = [];
   const h = createHarness();
