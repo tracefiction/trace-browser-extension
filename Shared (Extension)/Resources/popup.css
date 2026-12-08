@@ -12,6 +12,7 @@
     --action-ink: #ffffff;
     --warning: #9b4146;
     --switch-thumb: #ffffff;
+    --thumb-shadow: rgba(0, 0, 0, 0.16);
     --status-saved: #666e68;
     --status-reading: #246dcc;
     --status-caught-up: #4c6f88;
@@ -62,7 +63,7 @@
         --text: #f2f5f8;
         --text-2: #b4bcc6;
         --text-3: #9aa3ae;
-        --action: #ff8458;
+        --action: #fc6a38;
         --action-ink: #07090c;
         --warning: #e7a19f;
         --status-saved: #b5b9c0;
@@ -72,6 +73,22 @@
         --status-finished: #8acdb2;
         --status-dropped: #bba6cb;
         --lift: 0 1px 0 rgba(0,0,0,.3), 0 14px 32px -14px rgba(0,0,0,.7);
+        --thumb-shadow: rgba(0, 0, 0, 0.4);
+    }
+}
+
+/* Higher contrast darkens control edges only. --rule (the dividers) shares
+   the light edge colour and stays as it is. */
+@media (prefers-contrast: more) {
+    :root {
+        --control-edge: #6b7681;
+    }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root {
+        --control-edge: #9aa3ae;
+        --thumb-shadow: rgba(0, 0, 0, 0.5);
     }
 }
 
@@ -393,7 +410,10 @@ body[data-trace-popup-state="connected_saved"] .popup-sheet {
     border: 0;
     border-radius: 13px;
     background-color: var(--raised);
-    background-image: radial-gradient(circle at 13px 50%, var(--switch-thumb) 0 10.5px, transparent 11px);
+    /* The thumb, then its soft iOS-style shadow just below it. */
+    background-image:
+        radial-gradient(circle at 13px 50%, var(--switch-thumb) 0 10.5px, transparent 11px),
+        radial-gradient(circle at 13px calc(50% + 1.5px), var(--thumb-shadow) 0 9.5px, transparent 13px);
     box-shadow: inset 0 0 0 1px var(--control-edge);
     cursor: pointer;
 }
@@ -420,7 +440,9 @@ body[data-trace-popup-state="connected_saved"] .popup-sheet {
 
 .popup-switch-row input:checked {
     background-color: var(--action);
-    background-image: radial-gradient(circle at calc(100% - 13px) 50%, var(--switch-thumb) 0 10.5px, transparent 11px);
+    background-image:
+        radial-gradient(circle at calc(100% - 13px) 50%, var(--switch-thumb) 0 10.5px, transparent 11px),
+        radial-gradient(circle at calc(100% - 13px) calc(50% + 1.5px), var(--thumb-shadow) 0 9.5px, transparent 13px);
     box-shadow: none;
 }
 
