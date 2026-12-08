@@ -486,8 +486,23 @@ export class EarnedPermissionRegistrationController {
       });
     }
 
+    // A new registration version renews every script registered under the
+    // old one, the optional ones included, so they pick up the new files and
+    // matches. An optional script that was never registered is left to
+    // #addOptional, as before.
+    const renewedOptionalIds = versionCurrent
+      ? []
+      : (config.optionalRegistrations ?? [])
+          .map(({ id }) => id)
+          .filter((id) => currentIds.has(id));
+    const keptIds = new Set(
+      [...currentIds].filter((id) => !renewedOptionalIds.includes(id)),
+    );
     try {
-      const staleIds = configuredIds.filter((id) => currentIds.has(id));
+      const staleIds = [
+        ...configuredIds.filter((id) => currentIds.has(id)),
+        ...renewedOptionalIds,
+      ];
       if (staleIds.length > 0) {
         this.#assertCurrent(generation);
         await callExtensionApi<void>(
@@ -539,7 +554,7 @@ export class EarnedPermissionRegistrationController {
           completedAt,
         },
       });
-      this.#addOptional(currentIds, true, generation);
+      this.#addOptional(keptIds, true, generation);
       return Object.freeze({
         ok: true,
         completeGrant: true,

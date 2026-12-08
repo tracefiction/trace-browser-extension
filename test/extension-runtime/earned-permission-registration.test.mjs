@@ -854,6 +854,37 @@ test("a hung optional script does not hold back the others", async () => {
   assert.equal(warnings.length, 1);
 });
 
+test("a registration version change renews a registered optional script", async () => {
+  const oldVeil = { ...VEIL, js: ["trace-open-veil.js"] };
+  const newVeil = Object.freeze({ ...VEIL, js: Object.freeze(["trace-open-veil.min.js"]) });
+  const config = Object.freeze({ ...VEIL_CONFIG, version: 5, optionalRegistrations: Object.freeze([newVeil]) });
+  const h = upgradeHarness({
+    origins: [...ORIGINS],
+    registrations: [...REGISTRATIONS, oldVeil],
+    config,
+    state: { ...STORE_BUILD_STATE, registrationVersion: 4 },
+  });
+  const controller = new EarnedPermissionRegistrationController(h.environment);
+  const first = await controller.reconcile();
+  await controller.optionalSettled();
+
+  assert.equal(first.ok, true);
+  assert.equal(first.changed, true);
+  assert.deepEqual(h.unregistered, [[...REGISTRATIONS.map(({ id }) => id), VEIL.id]]);
+  assert.deepEqual(h.registered.map((scripts) => scripts.map(({ id }) => id)), [
+    REGISTRATIONS.map(({ id }) => id),
+    [VEIL.id],
+  ]);
+  assert.deepEqual(h.registrations.find(({ id }) => id === VEIL.id).js, ["trace-open-veil.min.js"]);
+  assert.equal(h.store[EARNED_PERMISSION_STATE_KEY].registrationVersion, 5);
+
+  const again = new EarnedPermissionRegistrationController(h.environment);
+  assert.equal((await again.reconcile()).changed, false);
+  await again.optionalSettled();
+  assert.equal(h.unregistered.length, 1, "renewed once, not on every start");
+  assert.equal(h.registered.length, 2);
+});
+
 test("an ended grant removes the optional script with the others", async () => {
   const h = createHarness({ registrations: [...REGISTRATIONS, VEIL], config: VEIL_CONFIG });
   const result = await new EarnedPermissionRegistrationController(h.environment).reconcile();
