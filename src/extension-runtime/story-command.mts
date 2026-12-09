@@ -62,15 +62,64 @@ export class StoryCommandApi implements StoryCommandApiPort {
   readonly #fetch: typeof fetch;
   readonly #trackEndpoint: string;
   readonly #overlayEndpoint: string;
+  readonly #entriesEndpoint: string;
 
   constructor(fetchImpl: typeof fetch, apiBase: string) {
     this.#fetch = fetchImpl;
     const base = apiBase.replace(/\/$/, "");
     this.#trackEndpoint = `${base}/api/extension/track`;
     this.#overlayEndpoint = `${base}/api/extension/library-overlay`;
+    this.#entriesEndpoint = `${base}/api/extension/library-overlay/entries`;
   }
 
+  /**
+   * Whether this story is already saved. Asks about the one story first; if
+   * the API has no such read, or its reply cannot be read, it reads the whole
+   * overlay as before, which a large Library may not fit in. When the read
+   * times out it does not wait on a second one.
+   */
   async lookup(
+    credential: string,
+    workKey: string,
+  ): Promise<AuthenticatedEffectResult<StoryLookupOutcome>> {
+    if (WORK_KEY_PATTERN.test(workKey)) {
+      const named = await this.#lookupByName(credential, workKey);
+      if (named !== null) return named;
+    }
+    return this.#lookupInOverlay(credential, workKey);
+  }
+
+  async #lookupByName(
+    credential: string,
+    workKey: string,
+  ): Promise<AuthenticatedEffectResult<StoryLookupOutcome> | null> {
+    const timedOut = { value: false };
+    const response = await this.#request(
+      `${this.#entriesEndpoint}?work_keys=${workKey}`,
+      credential,
+      { method: "GET", cache: "no-store" },
+      timedOut,
+    );
+    if (response === null) {
+      return timedOut.value ? { kind: "success", value: { kind: "unavailable" } } : null;
+    }
+    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if (!response.ok) return null;
+    const body = await this.#json(response);
+    const data = isRecord(body) && body.success === true && isRecord(body.data) ? body.data : null;
+    if (
+      data === null ||
+      !isRecord(data.entries) ||
+      !isIsoTimestamp(data.syncVersion) ||
+      Object.keys(data.entries).some((key) => key !== workKey)
+    ) {
+      return null;
+    }
+    const outcome = this.#outcome(workKey, data.entries[workKey], data.syncVersion);
+    return outcome.kind === "success" && outcome.value.kind === "invalid_response" ? null : outcome;
+  }
+
+  async #lookupInOverlay(
     credential: string,
     workKey: string,
   ): Promise<AuthenticatedEffectResult<StoryLookupOutcome>> {
@@ -91,7 +140,14 @@ export class StoryCommandApi implements StoryCommandApiPort {
     ) {
       return { kind: "success", value: { kind: "invalid_response" } };
     }
-    const rawEntry = data.entries[workKey];
+    return this.#outcome(workKey, data.entries[workKey], data.syncVersion);
+  }
+
+  #outcome(
+    workKey: string,
+    rawEntry: unknown,
+    syncVersion: string,
+  ): AuthenticatedEffectResult<StoryLookupOutcome> {
     if (rawEntry === undefined) return { kind: "success", value: { kind: "absent" } };
     const entry = copyLibraryOverlayEntry(rawEntry);
     const entryId = entry?.entryId;
@@ -106,7 +162,7 @@ export class StoryCommandApi implements StoryCommandApiPort {
           workKey,
           entryId,
           entry,
-          syncVersion: data.syncVersion,
+          syncVersion,
         }),
       },
     };
@@ -152,9 +208,13 @@ export class StoryCommandApi implements StoryCommandApiPort {
     url: string,
     credential: string,
     init: RequestInit,
+    timedOut?: { value: boolean },
   ): Promise<Response | null> {
     const abort = new AbortController();
-    const timer = globalThis.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+    const timer = globalThis.setTimeout(() => {
+      if (timedOut) timedOut.value = true;
+      abort.abort();
+    }, REQUEST_TIMEOUT_MS);
     try {
       return await this.#fetch(url, {
         ...init,
