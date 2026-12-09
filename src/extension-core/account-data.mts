@@ -3,7 +3,10 @@ import { type AccountScope } from "./session-model.mjs";
 const WORK_KEY_PATTERN = /^(ao3|ffn):[1-9][0-9]{0,19}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const MAX_OVERLAY_RECORDS = 10_000;
+// The server's overlay holds at most 10,000 entries. The stored copy also keeps
+// the stories saved since the last refresh, so it is allowed more: at exactly
+// 10,000 a confirmed save would otherwise be refused as an invalid model.
+const MAX_OVERLAY_RECORDS = 20_000;
 
 const LEGACY_STATUSES = Object.freeze([
   "PLANNING",
@@ -452,4 +455,10 @@ export function copyAccountOverlay(value: unknown): AccountOverlay | null {
 
 export function copyLibraryOverlayEntry(value: unknown): LibraryOverlayEntry | null {
   return copyEntry(value);
+}
+
+export function copyLibraryWorkPreferences(
+  value: unknown,
+): Readonly<Record<string, LibraryWorkPreference>> | null {
+  return copyPreferenceMap(value);
 }

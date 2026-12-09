@@ -395,3 +395,59 @@ test("the Keep a Copy switch reads back from a stored summary", async () => {
   await database.put(PRIVATE_RECORD_KEYS.accountData, { version: 1, scope: accountA1, summary: { ...summary, keepACopy: "yes" }, overlay: null });
   assert.equal(await repository.read(), null);
 });
+
+function fullOverlay(count) {
+  const entries = {};
+  for (let index = 1; index <= count; index += 1) {
+    entries[`ao3:${10_000_000 + index}`] = { status: "READING" };
+  }
+  return { entries, workPreferences: {}, syncVersion: "2026-07-15T12:00:00.000Z" };
+}
+
+test("a confirmed save is kept when the stored overlay already holds the server's 10,000", async () => {
+  const { repository, state } = createHarness();
+  state.display = accountA1;
+  state.publication = accountA1;
+  assert.equal((await repository.publishOverlay(accountA1, fullOverlay(10_000))).kind, "published");
+  const entryId = "00000000-0000-4000-8000-000000000124";
+  const result = await repository.publishConfirmedStory(accountA1, {
+    workKey: "ao3:99200023",
+    entryId,
+    entry: { status: "PLANNING", readerStatus: "PLANNING", canonicalReaderStatus: "SAVED", entryId },
+    syncVersion: "2026-07-19T12:00:00.000Z",
+  });
+  assert.equal(result.kind, "published", "the server saved it, so the extension must not call it failed");
+  const stored = (await repository.read()).overlay;
+  assert.equal(Object.keys(stored.entries).length, 10_001);
+  assert.equal(stored.entries["ao3:99200023"].entryId, entryId);
+});
+
+test("a story's revision moves on with each save or removal, even of a story the overlay does not hold", async () => {
+  const { repository, state } = createHarness();
+  state.display = accountA1;
+  state.publication = accountA1;
+  await repository.publishSummary(accountA1, summary);
+  await repository.publishOverlay(accountA1, overlay());
+  const start = repository.overlayRevision();
+  assert.equal(repository.storyRevision("ao3:99200024"), 0);
+  const entryId = "00000000-0000-4000-8000-000000000125";
+  await repository.publishConfirmedStory(accountA1, {
+    workKey: "ao3:99200024",
+    entryId,
+    entry: { status: "PLANNING", readerStatus: "PLANNING", canonicalReaderStatus: "SAVED", entryId },
+    syncVersion: "2026-07-19T12:00:00.000Z",
+  });
+  const afterSave = repository.storyRevision("ao3:99200024");
+  assert.ok(afterSave > 0, "a save");
+  assert.equal(repository.storyRevision("ao3:99800123"), 0, "other stories keep their answers");
+
+  const outside = "ao3:99200099";
+  const outsideId = "00000000-0000-4000-8000-000000000126";
+  await repository.removeAuthoritativeStory(accountA1, { workKey: outside, entryId: outsideId });
+  assert.ok(repository.storyRevision(outside) > afterSave, "a removal of a story the overlay never held");
+
+  await repository.publishOverlay(accountA1, overlay("2026-07-20T12:00:00.000Z"));
+  assert.equal(repository.overlayRevision(), start, "a refresh leaves answers standing");
+  await repository.clear();
+  assert.ok(repository.overlayRevision() > start, "a clear drops them all");
+});
