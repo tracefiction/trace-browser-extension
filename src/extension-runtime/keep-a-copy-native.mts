@@ -42,6 +42,7 @@ export const KEEP_COPY_NATIVE = {
   /** A whole read of them, in parts. */
   subscriptionsRead: "KEEP_COPY_AO3_SUBSCRIPTIONS_READ",
 } as const;
+const SUBSCRIPTIONS_PAGE = /^https:\/\/archiveofourown\.org\/users\/[^/?#]+\/subscriptions(?:[?#]|$)/;
 /** The most work ids in one part of a subscriptions read. */
 export const SUBSCRIPTION_PART_WORKS = 20_000;
 export const PART_BYTES = 256 * 1_024;
@@ -338,6 +339,8 @@ export class NativeCopyHandoff {
         const tab = await deps.tabs.find();
         this.#stepTab = tab;
         if (tab === null) return { kind: "failed", code: "busy" };
+        // The reader's subscriptions are read in their own tab, never a private one, which may be someone else's AO3.
+        if (tab.incognito && SUBSCRIPTIONS_PAGE.test(url)) return { kind: "failed", code: "busy" };
         return leased(REQUEST_TIMEOUT_MS + 5_000, async () =>
           fromTab(await deps.tabs.run<TabAnswer>(tab.id, keepCopyFetchInTab, [url, "text", REQUEST_TIMEOUT_MS, MAX_PAGE_CHARS * 2, "", credentials], REQUEST_TIMEOUT_MS + 5_000)));
       },
@@ -416,6 +419,17 @@ export class NativeCopyHandoff {
       if (user) await this.engine.noteUser(user);
     }
     await this.engine.readSubscriptions();
+  }
+
+  /**
+   * Before each step of a read under way: the app still says yes. A no, or
+   * no answer, ends the read at once, not with the next queue.
+   */
+  async stillReading(): Promise<void> {
+    const run = (await this.engine.view()).run;
+    if (run?.purpose !== "subscriptions" || run.status !== "running") return;
+    const answer = await this.#send({ type: KEEP_COPY_NATIVE.subscriptions });
+    if (!isRecord(answer) || answer.ok !== true || answer.read !== true) await this.engine.stopSubscriptions();
   }
 
   /** Hands the app the whole read waiting, if any; true if there was one. */
@@ -713,6 +727,7 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
     try {
       if ((await tabs.find()) === null) return void (await alarm(false));
       await handoff.askQueue(force);
+      await handoff.stillReading();
       const wait = await handoff.engine.tick();
       if (wait === null) return void (await alarm(false));
       await alarm(true);

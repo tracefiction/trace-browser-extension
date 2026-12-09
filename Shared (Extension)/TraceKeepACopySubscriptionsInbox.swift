@@ -6,9 +6,10 @@ import Foundation
 /// app the work ids of a whole read. Both sides use the app group's
 /// `KeepACopy/` folder:
 ///
-/// - `AO3SubscriptionsReading.json`, written by the app: `{"read": true}` while
-///   the reader has said yes. With no file, Safari reads nothing and nothing
-///   is kept here.
+/// - `AO3SubscriptionsReading.json`, written by the app: `{"read": true,
+///   "since": "<ISO 8601>"}` while the reader has said yes, `since` being when
+///   they did. With no file, Safari reads nothing and nothing is kept here; a
+///   read begun before `since` is never handed over.
 /// - `AO3Subscriptions.json`, written here once a read is whole:
 ///   `{"readAt": "<ISO 8601>", "workIds": ["123", ...]}`. A newer read
 ///   replaces it; the app takes it from there.
@@ -27,7 +28,7 @@ struct TraceKeepACopySubscriptionsInbox {
     static let maxPartWorks = 20_000
     static var maxParts: Int { (maxWorks + maxPartWorks - 1) / maxPartWorks }
 
-    private struct Reading: Decodable { let read: Bool }
+    private struct Reading: Decodable { let read: Bool; let since: String? }
     struct Read: Codable, Equatable { let readAt: String; let workIds: [String] }
     private struct Parts: Codable { let readAt: String; let parts: Int; var workIds: [String] }
 
@@ -49,9 +50,13 @@ struct TraceKeepACopySubscriptionsInbox {
     private var partsFile: URL { folder.appendingPathComponent(Self.partsName) }
 
     /// Whether the app says Safari may read the subscriptions now.
-    var reading: Bool {
-        guard let data = try? Data(contentsOf: readingFile) else { return false }
-        return (try? JSONDecoder().decode(Reading.self, from: data))?.read == true
+    var reading: Bool { yes != nil }
+
+    /// The app's yes, and when it was given (nil if it didn't say).
+    private var yes: Date?? {
+        guard let data = try? Data(contentsOf: readingFile),
+              let reading = try? JSONDecoder().decode(Reading.self, from: data), reading.read else { return nil }
+        return .some(reading.since.flatMap(Self.instant))
     }
 
     /// The whole read waiting for the app, if any.
@@ -60,11 +65,11 @@ struct TraceKeepACopySubscriptionsInbox {
         return try? JSONDecoder().decode(Read.self, from: data)
     }
 
-    static func validInstant(_ value: String) -> Bool {
-        guard value.count <= 40 else { return false }
+    static func instant(_ value: String) -> Date? {
+        guard value.count <= 40 else { return nil }
         let precise = ISO8601DateFormatter()
         precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return precise.date(from: value) != nil || ISO8601DateFormatter().date(from: value) != nil
+        return precise.date(from: value) ?? ISO8601DateFormatter().date(from: value)
     }
 
     /// A whole number sent as one, not a flag or a fraction.
@@ -92,16 +97,21 @@ struct TraceKeepACopySubscriptionsInbox {
     /// One part of a whole read. Kept only while the app says yes; the last
     /// part writes the read for the app.
     private func take(_ payload: [String: Any]) -> [String: Any] {
-        guard reading else {
+        guard let yes else {
             try? FileManager.default.removeItem(at: partsFile)
             return ["ok": false, "error": "off"]
         }
-        guard let readAt = payload["readAt"] as? String, Self.validInstant(readAt),
+        guard let readAt = payload["readAt"] as? String, let readTime = Self.instant(readAt),
               let part = Self.whole(payload["part"]), let parts = Self.whole(payload["parts"]),
               (1...Self.maxParts).contains(parts), (0..<parts).contains(part),
               let ids = payload["workIds"] as? [String], ids.count <= Self.maxPartWorks,
               ids.allSatisfy({ TraceKeepACopyMailbox.validWork($0) }) else {
             return ["ok": false, "error": "invalid_request"]
+        }
+        // Read before the reader's latest yes (a no came between): never handed over.
+        if let since = yes, readTime < since {
+            try? FileManager.default.removeItem(at: partsFile)
+            return ["ok": false, "error": "off"]
         }
         var read: Parts
         if part == 0 {
@@ -125,12 +135,21 @@ struct TraceKeepACopySubscriptionsInbox {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if part + 1 < parts {
                 try JSONEncoder().encode(read).write(to: partsFile, options: Self.writeOptions)
+                guard reading else {
+                    try? FileManager.default.removeItem(at: partsFile)
+                    return ["ok": false, "error": "off"]
+                }
                 return ["ok": true, "nextPart": part + 1]
             }
             var seen: Set<String> = []
             let whole = Read(readAt: readAt, workIds: read.workIds.filter { seen.insert($0).inserted })
             try JSONEncoder().encode(whole).write(to: readFile, options: Self.writeOptions)
             try? FileManager.default.removeItem(at: partsFile)
+            // The app may have said no (or signed out) while this was written: then it isn't left behind.
+            guard reading else {
+                try? FileManager.default.removeItem(at: readFile)
+                return ["ok": false, "error": "off"]
+            }
             return ["ok": true, "saved": true]
         } catch {
             return ["ok": false, "error": "storage_unavailable"]

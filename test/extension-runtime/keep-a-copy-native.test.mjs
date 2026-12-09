@@ -1408,6 +1408,42 @@ test("no greeting in the tab starts no read, and the app's no ends one under way
   assert.equal(await box.handoff.engine.subscriptionsRead(), null, "or kept");
 });
 
+test("the app's no stops a read at its next step, not with the next queue", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"], { next: true }), [subsURL(2)]: subscriptionsPage(2, ["6"], { next: true }), [subsURL(3)]: subscriptionsPage(3, ["7"]) });
+  const app = fakeApp({ works: [] });
+  app.reading = true;
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+  await box.handoff.askQueue(true);
+  box.now += (await box.handoff.engine.tick()) ?? 0;
+  await box.handoff.stillReading();
+  box.now += (await box.handoff.engine.tick()) ?? 0;
+  assert.deepEqual(subscriptionRequests(site), [subsURL(1), subsURL(2)], "read while the app says yes");
+  app.reading = false;
+  await box.handoff.stillReading();
+  await box.drain();
+  assert.deepEqual(subscriptionRequests(site), [subsURL(1), subsURL(2)], "the next step asks the app, and stops");
+  assert.equal((await box.handoff.engine.view()).run, null);
+  app.reading = undefined;
+  await box.handoff.stillReading();
+  assert.equal(app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.subscriptions).length, 3, "nothing is asked with no read under way");
+});
+
+test("subscriptions are never read in a private tab", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"]) });
+  const app = fakeApp({ works: [] });
+  app.reading = true;
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+  await box.handoff.askQueue(true);
+  box.tab = { ...TAB, incognito: true };
+  for (let i = 0; i < 5; i += 1) box.now += (await box.handoff.engine.tick()) ?? 1_000;
+  assert.deepEqual(subscriptionRequests(site), [], "it waits for the reader's own tab");
+  box.tab = TAB;
+  await box.drain();
+  await until(() => (app.subscriptionReads ?? []).length === 1, "read there");
+});
+
 test("Keep a Copy off in the app reads no subscriptions", async () => {
   const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"]) });
   const app = fakeApp({ works: [], enabled: false });

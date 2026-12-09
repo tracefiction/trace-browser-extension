@@ -368,6 +368,11 @@ private func epub(_ size: Int = 4_096) -> Data {
         require(read(1, of: 2, ["8"])["error"] as? String == "off", "the reader said no meanwhile")
         appSays(true)
         require(read(1, of: 2, ["8"])["error"] as? String == "out_of_order", "and the held part went")
+        // A yes given after a read began (a no between): the read is never handed over.
+        try! Data(#"{"read":true,"since":"2026-12-09T18:30:00Z"}"#.utf8).write(to: place.appendingPathComponent(Inbox.readingName))
+        require(send(status)["read"] as? Bool == true, "still a yes")
+        require(read(0, of: 1, ["5"])["error"] as? String == "off", "read before the latest yes")
+        require(read(0, of: 1, ["5"], at: "2026-12-09T18:30:00.001Z")["saved"] as? Bool == true, "read after it")
         let raw = try! JSONSerialization.jsonObject(with: Data(contentsOf: place.appendingPathComponent(Inbox.readName))) as! [String: Any]
         require(Set(raw.keys) == ["readAt", "workIds"], "the app's file holds the time and ids, nothing else")
     }

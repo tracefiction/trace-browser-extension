@@ -86,9 +86,10 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
 - **When.** With each queue the app sends with `enabled: true`, the extension sends `KEEP_COPY_AO3_SUBSCRIPTIONS`.
   - The answer's `read` is `true` only while the app's `AO3SubscriptionsReading.json` says `{"read": true}`.
   - With `read: false`, a read under way ends, and anything held from one goes.
+  - While a read is under way, it is asked again before each page. A no, or no answer, ends the read there.
   - An app without this message answers `unknown_message_type`, and nothing is read.
 - **What it reads.** A read is due a day after the last whole one, or an hour after one cut short. It reads `/users/<name>/subscriptions?type=works`, every page, signed in, in the reader's own AO3 tab.
-  - `<name>` is the reader AO3 greets in that tab's header.
+  - `<name>` is the reader AO3 greets in that tab's header. A private tab is never used for it.
   - Each page takes a turn at AO3 (LOCK and UNLOCK) and keeps Keep a Copy's reader pace, the same as the History import's.
   - Only work ids are kept.
   - A read that doesn't reach the last page is never handed over: AO3 busy or refusing, signed out, a page that isn't the Subscriptions page three times, or more than 50,000 works.
@@ -96,7 +97,7 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
   - `readAt` is when the first page was asked, as an ISO 8601 instant. Every part carries the same `readAt` and `parts`.
   - The handler holds the parts in `AO3Subscriptions-parts.json`. With the last part, it writes `AO3Subscriptions.json`, `{"readAt", "workIds"}`, each id once, for the app to send to Trace.
   - A part out of turn is `out_of_order`, and the handler drops what it held; the extension sends the read again from part 0 with the next queue.
-  - `off` means the reader said no meanwhile: the extension drops the read.
+  - `off` means the reader said no meanwhile, or the read began before the app's latest yes (its `since`): the extension drops the read.
   - `invalid_request` drops the read. Any other answer, or none, keeps it for the next queue.
 
 ### Where files go
@@ -112,7 +113,7 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
 | `Received/<workId>-<updatedAt>.<format>` | handler | whole files for the app, `.epub` or `.html`; both may be there for one work |
 | `Skipped/` | handler | `KEEP_COPY_SKIPPED`, one file per report |
 | `AO3Lease.json` | both | who may ask AO3 now, and until when; kept when Keep a Copy is switched off, until it ends |
-| `AO3SubscriptionsReading.json` | app | `{"read": true}` while the reader has said yes to Read my AO3 subscriptions |
+| `AO3SubscriptionsReading.json` | app | `{"read": true, "since"}` while the reader has said yes to Read my AO3 subscriptions; `since` (ISO 8601) is when they did |
 | `AO3Subscriptions-parts.json` | handler | a read's parts until its last arrives |
 | `AO3Subscriptions.json` | handler | the last whole read, for the app (`TraceKeepACopySubscriptionsInbox.swift`) |
 
