@@ -19,6 +19,7 @@ import { installAo3HistoryImport, worksSince } from "./ao3-history-import-runtim
 import { historyParts, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
 import { storySaveActivity } from "./story-save-activity.mjs";
 import { installTraceKeepACopy, type TraceKeepACopyOptions } from "./keep-a-copy-library.mjs";
+import { KeepACopyFilters, KeepACopyFiltersApi } from "./keep-a-copy-filters.mjs";
 import { BackgroundTurns } from "./keep-a-copy-turns.mjs";
 import { Ao3Turns, NATIVE_TIMEOUT_MS, historyTurn, installAo3TurnMessages, installNativeKeepACopy, type NativeKeepEnvironment } from "./keep-a-copy-native.mjs";
 export * from "./account-summary.mjs";
@@ -313,7 +314,14 @@ try {
     __TRACE_SESSION_MODE__ === "kernel"
   ) {
     if (__TRACE_KEEP_A_COPY_DOWNLOADS__ !== null) {
-      if (keep.storage.onChanged !== undefined) installTraceKeepACopy(keep, session, { ...__TRACE_KEEP_A_COPY_DOWNLOADS__, turn: deskTurns?.of("copies") ?? null });
+      if (keep.storage.onChanged !== undefined) {
+        const filters = new KeepACopyFilters({
+          session,
+          api: new KeepACopyFiltersApi(apiFetch, __TRACE_API_BASE__),
+          storage: keep.storage.local,
+        });
+        installTraceKeepACopy(keep, session, { ...__TRACE_KEEP_A_COPY_DOWNLOADS__, turn: deskTurns?.of("copies") ?? null, filters });
+      }
     } else if (ao3Turns) {
       installNativeKeepACopy({
         tabs: extension.tabs as unknown as NativeKeepEnvironment["tabs"],

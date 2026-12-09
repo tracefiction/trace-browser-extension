@@ -122,6 +122,9 @@ export class AccountProjectionApi implements AccountProjectionApiPort {
       ...(isRecord(body.features) && body.features.keep_a_copy === true
         ? { keepACopy: true }
         : {}),
+      ...(isRecord(body.features) && body.features.keep_a_copy_filters === true
+        ? { keepACopyFilters: true }
+        : {}),
     });
     return summary === null
       ? { kind: "invalid_response" }
