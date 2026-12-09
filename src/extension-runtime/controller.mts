@@ -58,6 +58,7 @@ import {
   type PrivateRecordDatabase,
 } from "./private-database.mjs";
 import { AccountDataRepository } from "./account-data-repository.mjs";
+import { OverlayLookup, OverlayLookupApi } from "./overlay-lookup.mjs";
 import {
   archiveHostKindFromSender,
   isBlockedArchivePath,
@@ -301,6 +302,7 @@ export class SessionRuntimeController {
   readonly #traceWebStatus: TraceWebStatusNotification;
   readonly #archiveReadinessStatus: BrowserArchiveReadinessStatus;
   readonly #projection: AccountProjectionService;
+  readonly #overlayLookup: OverlayLookup;
   readonly #storage: BrowserStorage;
   readonly #runtime: RuntimePort;
   readonly #tabs: TabsPort;
@@ -412,6 +414,13 @@ export class SessionRuntimeController {
       session: this.#service,
       api: new AccountProjectionApi(environment.fetch, environment.apiBase),
       repository: this.#accountData,
+      clock: { now: () => Date.now() },
+    });
+    this.#overlayLookup = new OverlayLookup({
+      session: this.#service,
+      api: new OverlayLookupApi(environment.fetch, environment.apiBase),
+      revision: () => this.#accountData.overlayRevision(),
+      storyRevision: (workKey) => this.#accountData.storyRevision(workKey),
       clock: { now: () => Date.now() },
     });
     this.#metadataContributions = new MetadataContributionService({
@@ -957,7 +966,7 @@ export class SessionRuntimeController {
       const workKeys = boundedProjectionWorkKeys(message.workKeys, sender);
       if (workKeys === null) return null;
       await this.#bootstrapNativeAuthorityForArchiveRead();
-      const accountData = await this.#projection.read();
+      const accountData = await this.#overlayLookup.fill(await this.#projection.read(), workKeys);
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
@@ -977,7 +986,7 @@ export class SessionRuntimeController {
         return null;
       }
       await this.#bootstrapNativeAuthorityForArchiveRead();
-      const accountData = await this.#projection.read();
+      const accountData = await this.#overlayLookup.fill(await this.#projection.read(), [workKey]);
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
@@ -1334,7 +1343,8 @@ export class SessionRuntimeController {
     const ffn = this.#ffnSummaries;
     if (ffn === null) return this.#storyCommands.executeWithEvidence(command, observer);
     const alreadyInLibrary =
-      accountData?.overlay?.entries[command.workKey] !== undefined;
+      (await this.#overlayLookup.fill(accountData, [command.workKey]))
+        ?.overlay?.entries[command.workKey] !== undefined;
     ffn.saveStarted();
     let evidence: StoryCommandEvidence;
     try {
@@ -2136,7 +2146,7 @@ export class SessionRuntimeController {
     const connected = this.snapshot().state === "connected";
     const activeWork = activeWorkKey === null || !connected
       ? null
-      : publicWorkState(accountData, activeWorkKey);
+      : publicWorkState(await this.#overlayLookup.fill(accountData, [activeWorkKey]), activeWorkKey);
     let activeStoryUnavailable = false;
     const activeTabId = activeBrowserTab?.id;
     if (
