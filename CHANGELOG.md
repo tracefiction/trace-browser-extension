@@ -2,6 +2,17 @@
 
 This file lists the changes that matter to people using the Chrome, Edge and Firefox extension. The Safari extension ships inside the Trace iPhone app, and its notes go with each app release.
 
+## 1.0.12
+
+- If your Library has more than 10,000 stories, every story in it now shows as saved on AO3 and FanFiction.net, on the story page and in the popup. Trace only kept your 10,000 most recently changed stories in the browser, so older ones showed as not saved.
+- Saving a story into a Library of 10,000 or more no longer says it failed. The story was saved; Trace just couldn't keep it in the browser's copy.
+- **+ Add to Trace** on AO3 lists says **Adding…** as soon as you press it, and reads only that story. It also has a bigger tap area and looks pressed while you press it.
+- Before an Add, Trace checks just that story instead of downloading your whole Library.
+- AO3 story pages load less of Trace: the saved-filters sheet now loads only on story lists, and Trace's page scripts are smaller.
+- Plainer wording: **Open Library** in place of **Manage library**, FanFiction.net named in full, story statuses **Complete**, **Ongoing** and **Abandoned** as in the app, and **Continue** in the History import.
+- The "Marked …" note after you finish a story stays on screen while your pointer or keyboard focus is on it.
+- In dark mode, buttons use a slightly deeper orange, matching the Trace app.
+
 ## 1.0.11
 
 - Keep a Copy: turn it on in the popup and Trace saves AO3's own EPUB of each AO3 story in your Library to Downloads › Trace, and saves it again when the story updates. Stories you've marked Dropped aren't copied. It's off until you turn it on, and it isn't offered on Firefox for Android yet.
