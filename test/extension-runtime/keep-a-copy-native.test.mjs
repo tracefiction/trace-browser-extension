@@ -13,6 +13,7 @@ import {
   NativeCopyHandoff,
   PART_BYTES,
   SIGNED_IN_EVERY_MS,
+  SUBSCRIPTION_PART_WORKS,
   TRANSFER_KEY,
   ackedIndex,
   partCount,
@@ -22,7 +23,7 @@ import {
   readerTab,
   tabRunner,
 } from "../../.trace-build/extension-runtime/keep-a-copy-native.mjs";
-import { ao3HtmlDownloadOf, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, signedInInTab } from "../../.trace-build/extension-runtime/keep-a-copy-tab.mjs";
+import { ao3HeaderInTab, ao3HtmlDownloadOf, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, signedInInTab } from "../../.trace-build/extension-runtime/keep-a-copy-tab.mjs";
 import { IndexedDbKeepStore } from "../../.trace-build/extension-runtime/keep-a-copy-store.mjs";
 import { SETTLE_MAX_MS, WANT_MEMORY_MS } from "../../.trace-build/extension-runtime/keep-a-copy.mjs";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -157,6 +158,21 @@ function fakeApp({ works = [], enabled = true, drop = () => false, refuseBegin =
         return { ok: true };
       case KEEP_COPY_NATIVE.signedIn:
         return app.ignoresSignedIn ? null : { ok: true };
+      // As the app's Safari handler does (TraceKeepACopySubscriptionsInbox): an older app knows neither.
+      case KEEP_COPY_NATIVE.subscriptions:
+        return app.reading === undefined ? { type: "error", status: "error", error: "unknown_message_type" } : { ok: true, read: app.reading };
+      case KEEP_COPY_NATIVE.subscriptionsRead: {
+        if (app.reading === undefined) return { type: "error", status: "error", error: "unknown_message_type" };
+        if (!app.reading) return { ok: false, error: "off" };
+        if (app.loseParts > 0) { app.loseParts -= 1; return null; }
+        const held = message.part === 0 ? { readAt: message.readAt, parts: message.parts, workIds: [] } : app.held;
+        if (!held || held.readAt !== message.readAt || held.parts !== message.parts) { app.held = null; return { ok: false, error: "out_of_order" }; }
+        held.workIds.push(...message.workIds);
+        if (message.part + 1 < message.parts) { app.held = held; return { ok: true, nextPart: message.part + 1 }; }
+        app.held = null;
+        app.subscriptionReads = [...(app.subscriptionReads ?? []), { readAt: held.readAt, workIds: [...new Set(held.workIds)] }];
+        return { ok: true, saved: true };
+      }
       default:
         return null;
     }
@@ -185,6 +201,7 @@ function harness({ app, site, store = new IndexedDbKeepStore(new IDBFactory(), I
         box.ran = [...(box.ran ?? []), tabId];
         if (box.scriptFails) return undefined;
         if (func === keepCopyPartInTab) box.partReads.push(args[1]);
+        if (func === ao3HeaderInTab) return box.header ?? null;
         globalThis.fetch = site.fetchImpl;
         try {
           const result = structuredClone(await func(...args));
@@ -956,9 +973,10 @@ test("a refused work is read in the tab and handed over in parts", async () => {
   assert.equal(app.saved[0].bytes.equals(Buffer.from(file)), true);
   assert.equal(app.saved[0].updatedAt, "1761700000");
   assert.equal(app.saved[0].fileName, `${COPY_FOLDER}/Invented Lanterns/Invented work 99800021 – Sample_Quill (99800021).epub`);
-  const types = app.messages.map((message) => message.type);
+  // The app is asked about AO3 subscriptions alongside its queue; the transfer is the rest.
+  const types = app.messages.map((message) => message.type).filter((type) => type !== KEEP_COPY_NATIVE.subscriptions);
   assert.deepEqual(types, [KEEP_COPY_NATIVE.queue, KEEP_COPY_NATIVE.begin, KEEP_COPY_NATIVE.part, KEEP_COPY_NATIVE.part, KEEP_COPY_NATIVE.part, KEEP_COPY_NATIVE.end]);
-  const begin = app.messages[1];
+  const begin = app.messages.find((message) => message.type === KEEP_COPY_NATIVE.begin);
   assert.equal(begin.byteLength, file.length);
   assert.equal(begin.sha256, sha(file));
   assert.equal(begin.partBytes, PART_BYTES);
@@ -1304,4 +1322,148 @@ test("the tab's running hash matches SHA-256 at each block", async (t) => {
     assert.equal(back.equals(Buffer.from(bytes.subarray(0, PART_BYTES))), true);
     assert.equal(keepCopyReleaseInTab(`keep-copy:7:${size}`), true);
   }
+});
+
+const SUBSCRIBER = "Sample_Reader";
+const subsURL = (page) => `${AO3_ORIGIN}/users/${SUBSCRIBER}/subscriptions?type=works&page=${page}`;
+const greetingHeader = (user) => `<header id="header" class="region"><ul class="primary navigation actions"></ul>` +
+  `<div id="greeting"><ul class="user navigation actions"><li class="dropdown"><a href="/users/${user}">Hi, ${user}!</a></li></ul></div></header>`;
+function subscriptionsPage(page, ids, { next = false } = {}) {
+  const rows = ids.map((id) => `<dt><a href="/works/${id}">Invented work ${id}</a> (Work) by <a rel="author" href="/users/Quill/pseuds/Quill">Quill</a></dt>` +
+    `<dd><form action="/users/${SUBSCRIBER}/subscriptions/${id}" method="post"></form></dd>`).join("");
+  const more = next ? `<ol class="pagination actions"><li class="next" title="next"><a href="/users/${SUBSCRIBER}/subscriptions?page=${page + 1}&amp;type=works">Next</a></li></ol>` : "";
+  return `<html><body class="logged-in">${greetingHeader(SUBSCRIBER)}<div id="main"><h2 class="heading">My Subscriptions</h2>` +
+    `<dl class="subscription index group">${rows}</dl>${more}</div></body></html>`;
+}
+const subscriptionRequests = (site) => site.requests.filter((url) => url.includes("/subscriptions"));
+
+test("the tab's AO3 header names the reader it greets", () => {
+  const saved = globalThis.document;
+  try {
+    globalThis.document = { getElementById: (id) => (id === "header" ? { outerHTML: greetingHeader(SUBSCRIBER) } : null) };
+    assert.equal(ao3HeaderInTab(), greetingHeader(SUBSCRIBER));
+    globalThis.document = { getElementById: () => null };
+    assert.equal(ao3HeaderInTab(), null);
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test("Safari reads the AO3 work subscriptions only while the app says yes, and hands the app a whole read", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["99800021", "1000"], { next: true }), [subsURL(2)]: subscriptionsPage(2, ["5", "1000"]) });
+  const app = fakeApp({ works: [] });
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+
+  // An app without "Read my AO3 subscriptions" says nothing: nothing is read.
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(subscriptionRequests(site), []);
+
+  // The reader said no in Trace.
+  app.reading = false;
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(subscriptionRequests(site), []);
+
+  app.reading = true;
+  await box.handoff.askQueue(true);
+  await box.drain();
+  await until(() => (app.subscriptionReads ?? []).length === 1, "the whole read handed over");
+  assert.deepEqual(subscriptionRequests(site), [subsURL(1), subsURL(2)], "every page, as the reader greeted in the tab");
+  assert.ok(site.modes.every((mode) => mode === "include"), "read signed in");
+  assert.ok(app.leases.length >= 2, "each page takes its turn at AO3");
+  const [read] = app.subscriptionReads;
+  assert.deepEqual(read.workIds, ["5", "1000", "99800021"], "work ids only, each once");
+  assert.equal(read.readAt, new Date(NOW).toISOString());
+
+  // Not due again for a day.
+  box.now += 60 * 60_000;
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.equal(subscriptionRequests(site).length, 2);
+  assert.equal(app.subscriptionReads.length, 1, "handed over once");
+});
+
+test("no greeting in the tab starts no read, and the app's no ends one under way", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"], { next: true }), [subsURL(2)]: subscriptionsPage(2, ["6"]) });
+  const app = fakeApp({ works: [] });
+  app.reading = true;
+  const box = harness({ app, site });
+  box.header = null;
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(subscriptionRequests(site), [], "no one signed in to AO3 in the tab");
+
+  box.header = greetingHeader(SUBSCRIBER);
+  await box.handoff.askQueue(true);
+  const wait = await box.handoff.engine.tick();
+  assert.deepEqual(subscriptionRequests(site), [subsURL(1)]);
+  box.now += wait ?? 0;
+  app.reading = false;
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(subscriptionRequests(site), [subsURL(1)], "the read stopped");
+  assert.equal(app.subscriptionReads, undefined, "and nothing of it was handed over");
+  assert.equal(await box.handoff.engine.subscriptionsRead(), null, "or kept");
+});
+
+test("Keep a Copy off in the app reads no subscriptions", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"]) });
+  const app = fakeApp({ works: [], enabled: false });
+  app.reading = true;
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+  await box.handoff.askQueue(true);
+  await box.drain();
+  assert.deepEqual(subscriptionRequests(site), []);
+  assert.ok(!app.messages.some((message) => message.type === KEEP_COPY_NATIVE.subscriptions), "the app isn't asked");
+});
+
+test("a large read goes over in parts, and one lost on the way is sent again whole", async () => {
+  const perPage = 2_500;
+  const pages = 9;
+  const routes = {};
+  for (let page = 1; page <= pages; page += 1) {
+    routes[subsURL(page)] = subscriptionsPage(page, Array.from({ length: perPage }, (_, i) => String((page - 1) * perPage + i + 1)), { next: page < pages });
+  }
+  const site = ao3(routes);
+  const app = fakeApp({ works: [] });
+  app.reading = true;
+  app.loseParts = 1;
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+  await box.handoff.askQueue(true);
+  await box.drain(400);
+  const sent = () => app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.subscriptionsRead);
+  await until(() => sent().length >= 1, "the first try");
+  assert.equal(app.subscriptionReads, undefined, "a lost part: nothing handed over yet");
+  assert.ok(await box.handoff.engine.subscriptionsRead(), "the read is kept to send again");
+
+  box.now += 6 * 60_000;
+  await box.handoff.askQueue(true);
+  await until(() => (app.subscriptionReads ?? []).length === 1, "sent again");
+  const parts = sent().slice(1);
+  assert.deepEqual(parts.map((message) => [message.part, message.parts, message.workIds.length]),
+    [[0, 2, SUBSCRIPTION_PART_WORKS], [1, 2, perPage * pages - SUBSCRIPTION_PART_WORKS]], "from its first part");
+  assert.equal(app.subscriptionReads[0].workIds.length, perPage * pages);
+  assert.equal(subscriptionRequests(site).length, pages, "AO3 isn't read again to send it again");
+  assert.equal(await box.handoff.engine.subscriptionsRead(), null);
+});
+
+test("the reader saying no while a read waits drops it", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"]) });
+  const app = fakeApp({ works: [] });
+  app.reading = true;
+  app.loseParts = 1;
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+  await box.handoff.askQueue(true);
+  await box.drain();
+  await until(async () => (await box.handoff.engine.subscriptionsRead()) !== null && app.loseParts === 0, "a read waiting");
+  app.reading = false;
+  box.now += 6 * 60_000;
+  await box.handoff.askQueue(true);
+  assert.equal(await box.handoff.engine.subscriptionsRead(), null);
+  assert.equal(app.subscriptionReads, undefined);
 });

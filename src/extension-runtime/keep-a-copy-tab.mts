@@ -249,6 +249,12 @@ export function signedInInTab(): boolean | null {
   return classes?.contains("logged-in") ? true : classes?.contains("logged-out") ? false : null;
 }
 
+/** AO3's header in the reader's tab, where it greets the signed-in reader by name. */
+export function ao3HeaderInTab(): string | null {
+  const header = document.getElementById("header");
+  return header ? header.outerHTML.slice(0, 64_000) : null;
+}
+
 export function keepCopyReleaseInTab(handle: string): boolean {
   const scope = globalThis as unknown as { __traceKeepCopyFilesV1?: Map<string, { blob: Blob; timer: ReturnType<typeof setTimeout> }> };
   const kept = scope.__traceKeepCopyFilesV1?.get(handle);

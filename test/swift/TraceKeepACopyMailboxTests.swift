@@ -18,6 +18,7 @@ private func epub(_ size: Int = 4_096) -> Data {
         defer { try? FileManager.default.removeItem(at: folder) }
         mailbox(folder)
         signedIn(folder)
+        subscriptions(folder)
         print("Keep a Copy mailbox tests passed")
     }
 
@@ -310,4 +311,64 @@ private func epub(_ size: Int = 4_096) -> Data {
                 "but not Safari's turn at AO3, which still ends when it was due")
     }
 
+
+    /// "Read my AO3 subscriptions": a whole read is kept only while the app says yes.
+    static func subscriptions(_ folder: URL) {
+        typealias Inbox = TraceKeepACopySubscriptionsInbox
+        let place = folder.appendingPathComponent("subscriptions-\(UUID().uuidString)")
+        let inbox = Inbox(folder: place)
+        let readAt = "2026-12-09T18:00:00.000Z"
+        func send(_ fields: [String: Any]) -> [String: Any] {
+            inbox.handle(fields.merging(["protocolVersion": 2]) { $1 })
+        }
+        func read(_ part: Int, of parts: Int, _ ids: [String], at: String = readAt) -> [String: Any] {
+            send(["type": Inbox.readMessage, "readAt": at, "part": part, "parts": parts, "workIds": ids])
+        }
+        func appSays(_ yes: Bool?) {
+            let file = place.appendingPathComponent(Inbox.readingName)
+            try? FileManager.default.removeItem(at: file)
+            guard let yes else { return }
+            try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            try! Data(#"{"read":\#(yes)}"#.utf8).write(to: file)
+        }
+        let status = ["type": Inbox.statusMessage]
+        require(send(status)["read"] as? Bool == false, "no word from the app is a no")
+        require(read(0, of: 1, ["5"])["error"] as? String == "off", "a read is refused until the app says yes")
+        appSays(false)
+        require(send(status)["read"] as? Bool == false, "the app said no")
+        appSays(true)
+        require(send(status)["ok"] as? Bool == true && send(status)["read"] as? Bool == true, "the app said yes")
+        require(inbox.handle(["type": Inbox.statusMessage, "protocolVersion": 1])["error"] as? String == "unsupported", "another protocol is refused")
+        for bad: [String: Any] in [
+            ["readAt": "yesterday", "part": 0, "parts": 1, "workIds": ["5"]],
+            ["readAt": readAt, "part": 0, "parts": 1, "workIds": ["0"]],
+            ["readAt": readAt, "part": 0, "parts": 1, "workIds": [5]],
+            ["readAt": readAt, "part": 1, "parts": 1, "workIds": ["5"]],
+            ["readAt": readAt, "part": 0, "parts": 0, "workIds": []],
+            ["readAt": readAt, "part": 0, "parts": Inbox.maxParts + 1, "workIds": ["5"]],
+            ["readAt": readAt, "part": true, "parts": 1, "workIds": ["5"]],
+            ["readAt": readAt, "part": 0, "parts": 1.5, "workIds": ["5"]],
+            ["readAt": readAt, "part": 0, "parts": 1, "workIds": Array(repeating: "5", count: Inbox.maxPartWorks + 1)],
+        ] {
+            require(send(bad.merging(["type": Inbox.readMessage]) { $1 })["error"] as? String == "invalid_request", "refused: \(bad)")
+        }
+        require(inbox.waiting() == nil, "nothing refused is kept")
+        require(read(0, of: 1, [])["saved"] as? Bool == true, "an empty read is whole too")
+        require(inbox.waiting() == .init(readAt: readAt, workIds: []), "kept for the app")
+        let first = read(0, of: 2, ["5", "1000"])
+        require(first["ok"] as? Bool == true && first["nextPart"] as? Int == 1, "the first of two parts is held")
+        require(inbox.waiting()?.workIds == [], "a read in parts isn't the app's until its last part")
+        require(read(1, of: 2, ["1000", "7"], at: "2026-12-09T19:00:00Z")["error"] as? String == "out_of_order", "a part of another read")
+        require(read(1, of: 2, ["7"])["error"] as? String == "out_of_order", "and the read is sent again from its first part")
+        _ = read(0, of: 2, ["5", "1000"])
+        require(read(1, of: 2, ["1000", "7"])["saved"] as? Bool == true, "the last part writes the read")
+        require(inbox.waiting() == .init(readAt: readAt, workIds: ["5", "1000", "7"]), "each id once, in the order read")
+        _ = read(0, of: 2, ["9"])
+        appSays(nil)
+        require(read(1, of: 2, ["8"])["error"] as? String == "off", "the reader said no meanwhile")
+        appSays(true)
+        require(read(1, of: 2, ["8"])["error"] as? String == "out_of_order", "and the held part went")
+        let raw = try! JSONSerialization.jsonObject(with: Data(contentsOf: place.appendingPathComponent(Inbox.readName))) as! [String: Any]
+        require(Set(raw.keys) == ["readAt", "workIds"], "the app's file holds the time and ids, nothing else")
+    }
 }

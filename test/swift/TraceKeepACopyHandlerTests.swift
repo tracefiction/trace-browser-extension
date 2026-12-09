@@ -36,6 +36,16 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String, li
                     && answer?["error"] as? String != "invalid_request", "\(type) is answered as itself: \(String(describing: answer))")
         }
         require(send("TRACE_IOS_IMPORT_PREPARE") == nil, "other types keep their own routes")
+        let subscriptions = TraceKeepACopySubscriptionsInbox(folder: folder)
+        for type in TraceKeepACopySubscriptionsInbox.messageTypes {
+            require(SafariWebExtensionHandler.keepACopyResponse(["type": type, "protocolVersion": 2], type: type, profileID: one, mailbox: box) == nil,
+                    "\(type) isn't the mailbox's")
+            let answer = SafariWebExtensionHandler.subscriptionsResponse(["type": type, "protocolVersion": 2], type: type, inbox: subscriptions)
+            require(answer?["error"] as? String != "unknown_message_type" && answer?["error"] as? String != "unsupported",
+                    "\(type) is answered as itself: \(String(describing: answer))")
+        }
+        require(SafariWebExtensionHandler.subscriptionsResponse(["type": "KEEP_COPY_QUEUE_GET"], type: "KEEP_COPY_QUEUE_GET", inbox: subscriptions) == nil,
+                "the mailbox's types stay its own")
         let first = send("KEEP_COPY_AO3_LOCK", ["seconds": 60], profile: one)
         require(first?["granted"] as? Bool == true && (first?["lease"] as? NSNumber).map { $0.int64Value > TraceKeepACopyMailbox.ms(Date()) } == true,
                 "profile one has AO3, with its lease")

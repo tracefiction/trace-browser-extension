@@ -5,6 +5,7 @@ import { retryAfterMs } from "./ao3-history-page.mjs";
 import {
   BUSY_FIRST_MS,
   KeepACopy,
+  greetedUser,
   MAX_FILE_BYTES,
   MAX_HTML_BYTES,
   MAX_PAGE_CHARS,
@@ -18,10 +19,11 @@ import {
   type SaveState,
   type Settings,
   type StopCode,
+  type SubscriptionsRead,
   type WantedWork,
 } from "./keep-a-copy.mjs";
 import { IndexedDbKeepStore } from "./keep-a-copy-store.mjs";
-import { keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, signedInInTab, type TabAnswer } from "./keep-a-copy-tab.mjs";
+import { ao3HeaderInTab, keepCopyFetchInTab, keepCopyPartInTab, keepCopyReleaseInTab, signedInInTab, type TabAnswer } from "./keep-a-copy-tab.mjs";
 
 export const KEEP_COPY_PROTOCOL_VERSION = 2;
 
@@ -35,7 +37,13 @@ export const KEEP_COPY_NATIVE = {
   lock: "KEEP_COPY_AO3_LOCK",
   unlock: "KEEP_COPY_AO3_UNLOCK",
   signedIn: "KEEP_COPY_SIGNED_IN",
+  /** Whether the app says Safari may read the reader's AO3 work subscriptions. */
+  subscriptions: "KEEP_COPY_AO3_SUBSCRIPTIONS",
+  /** A whole read of them, in parts. */
+  subscriptionsRead: "KEEP_COPY_AO3_SUBSCRIPTIONS_READ",
 } as const;
+/** The most work ids in one part of a subscriptions read. */
+export const SUBSCRIPTION_PART_WORKS = 20_000;
 export const PART_BYTES = 256 * 1_024;
 export const MAX_QUEUE_WORKS = 100;
 export const NATIVE_TIMEOUT_MS = 5_000;
@@ -298,6 +306,7 @@ export class NativeCopyHandoff {
   readonly #turns: Ao3Turns;
   #turn: number | null = null;
   #signedInLook: Promise<void> | null = null;
+  #handingOver: Promise<boolean> | null = null;
 
   constructor(private readonly deps: NativeHandoffDeps) {
     this.#turns = deps.turns ?? new Ao3Turns(deps.native, deps.clock);
@@ -359,6 +368,8 @@ export class NativeCopyHandoff {
       remove: async () => undefined,
       skipped: (workId, code) => void deps.native.send({ type: KEEP_COPY_NATIVE.skipped, protocolVersion: KEEP_COPY_PROTOCOL_VERSION, workId, code }).catch(() => undefined),
       answered: (wait) => this.#hand(wait),
+      // A whole read goes to the app at once.
+      subscriptionsRead: () => void this.#handOverSubscriptions().catch(() => undefined),
     }, NATIVE_DEFAULTS);
   }
 
@@ -386,6 +397,60 @@ export class NativeCopyHandoff {
     if (isRecord(answer) && answer.ok === true) await this.deps.store.setMeta(SIGNED_IN_KEY, { signedIn, at }).catch(() => undefined);
   }
 
+  /**
+   * "Read my AO3 subscriptions": read only while the app says the reader
+   * said yes. A whole read waiting is handed over; otherwise one is started
+   * when due (a day after the last, an hour after one cut short), as the
+   * reader signed in to AO3 in the open tab.
+   */
+  async askSubscriptions(): Promise<void> {
+    const answer = await this.#send({ type: KEEP_COPY_NATIVE.subscriptions });
+    // An app without "Read my AO3 subscriptions" says nothing: nothing is read.
+    if (!isRecord(answer) || answer.ok !== true || typeof answer.read !== "boolean") return;
+    if (!answer.read) return this.engine.stopSubscriptions();
+    if (await this.#handOverSubscriptions()) return;
+    const tab = await this.deps.tabs.find().catch(() => null);
+    if (tab && !tab.incognito) {
+      const header = await this.deps.tabs.run<string | null>(tab.id, ao3HeaderInTab, [], NATIVE_TIMEOUT_MS).catch(() => null);
+      const user = typeof header === "string" ? greetedUser(header) : undefined;
+      if (user) await this.engine.noteUser(user);
+    }
+    await this.engine.readSubscriptions();
+  }
+
+  /** Hands the app the whole read waiting, if any; true if there was one. */
+  #handOverSubscriptions(): Promise<boolean> {
+    this.#handingOver ??= this.#handOver().finally(() => { this.#handingOver = null; });
+    return this.#handingOver;
+  }
+
+  async #handOver(): Promise<boolean> {
+    const read = await this.engine.subscriptionsRead();
+    if (read === null) return false;
+    const answer = await this.#sendRead(read);
+    if (answer === "off") await this.engine.stopSubscriptions();
+    else if (answer !== "later") await this.engine.subscriptionsSent(read.readAt);
+    return true;
+  }
+
+  /** "later": no answer, or a part lost on the way; it is sent again from the first part. */
+  async #sendRead(read: SubscriptionsRead): Promise<"saved" | "off" | "refused" | "later"> {
+    const parts = Math.max(1, Math.ceil(read.workIds.length / SUBSCRIPTION_PART_WORKS));
+    const readAt = new Date(read.readAt).toISOString();
+    for (let part = 0; part < parts; part += 1) {
+      const workIds = read.workIds.slice(part * SUBSCRIPTION_PART_WORKS, (part + 1) * SUBSCRIPTION_PART_WORKS);
+      const answer = await this.#send({ type: KEEP_COPY_NATIVE.subscriptionsRead, readAt, part, parts, workIds });
+      if (!isRecord(answer)) return "later";
+      if (answer.ok !== true) {
+        if (answer.error === "off") return "off";
+        return answer.error === "invalid_request" ? "refused" : "later";
+      }
+      if (answer.saved === true) return part + 1 === parts ? "saved" : "later";
+      if (answer.nextPart !== part + 1) return "later";
+    }
+    return "later";
+  }
+
   async askQueue(force = false): Promise<boolean> {
     const now = this.deps.clock.now();
     if (!force && now - this.#lastQueueAt < QUEUE_EVERY_MS) return (await this.engine.view()).waiting > 0;
@@ -405,6 +470,8 @@ export class NativeCopyHandoff {
     await this.engine.want(answer.works.map((work) => ({
       ...work, pace: work.pace === "reader" && open?.workId === work.workId ? "reader" : "check", locked: work.reason === "locked",
     })));
+    if (answer.enabled) await this.askSubscriptions().catch(() => undefined);
+    else await this.engine.stopSubscriptions();
     return answer.works.length > 0;
   }
 
