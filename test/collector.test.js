@@ -1393,6 +1393,117 @@ test("a failed automatic save yields to a later saved check", () => {
   );
 });
 
+test("an automatic save Trace keeps for later says so quietly and isn't sent again here", async () => {
+  const { sentMessages, bindings } = createScriptedAutoTrackHarness({
+    TRACE_AUTO_TRACK: [{ ok: false, error: "unavailable", queued: true }],
+    TRACE_WORK_STATE_GET: [
+      { ok: true, state: null, waitingToSave: true },
+      { ok: true, state: SCRIPTED_SAVED_STATE },
+    ],
+  });
+  bindings.sendAutoTrackForStory({ ...SCRIPTED_STORY });
+  const waiting = bindings.optimisticStoryPageEntries()["ao3:99100022"];
+  assert.equal(waiting.__traceAutoTrackWaiting, true);
+  assert.equal(waiting.__traceAutoTrackError, null, "a kept save isn't shown as a failure");
+  assert.equal(waiting.__traceAutoTrackPending, false);
+  await delay(1_700);
+  assert.equal(
+    sentMessages.filter((message) => message.type === "TRACE_AUTO_TRACK").length,
+    1,
+    "the page leaves the retry to Trace",
+  );
+
+  // A page opened later learns the save is still waiting.
+  bindings.queryBackgroundWorkStateForStory("ao3:99100022");
+  assert.equal(bindings.optimisticStoryPageEntries()["ao3:99100022"].__traceAutoTrackWaiting, true);
+  // Once Trace has sent it, the next check shows the saved story.
+  bindings.recheckAutoTrackFailureForStory("ao3:99100022");
+  const saved = bindings.optimisticStoryPageEntries()["ao3:99100022"];
+  assert.equal(saved.__traceAutoTrackWaiting, false);
+  assert.equal(saved.entryId, SCRIPTED_ENTRY_ID);
+});
+
+test("the background clears a waiting save on the page once it's sent or dropped", () => {
+  const { sentMessages, bindings } = createScriptedAutoTrackHarness({
+    TRACE_AUTO_TRACK: [{ ok: false, error: "unavailable", queued: true }],
+  });
+  bindings.sendAutoTrackForStory({ ...SCRIPTED_STORY });
+  assert.equal(bindings.optimisticStoryPageEntries()["ao3:99100022"].__traceAutoTrackWaiting, true);
+  assert.equal(bindings.applyWaitingSaveCleared("ao3:99100022", SCRIPTED_SAVED_STATE), true);
+  const saved = bindings.optimisticStoryPageEntries()["ao3:99100022"];
+  assert.equal(saved.__traceAutoTrackWaiting, false);
+  assert.equal(saved.entryId, SCRIPTED_ENTRY_ID);
+  assert.equal(
+    sentMessages.filter((sent) => sent.type === "TRACE_WORK_STATE_GET").length,
+    0,
+    "the page doesn't ask again (asking would start another retry)",
+  );
+});
+
+test("a dropped save for a story not in the Library clears the page too", () => {
+  const { bindings } = createScriptedAutoTrackHarness({
+    TRACE_AUTO_TRACK: [{ ok: false, error: "unavailable", queued: true }],
+  });
+  bindings.sendAutoTrackForStory({ ...SCRIPTED_STORY });
+  assert.equal(bindings.applyWaitingSaveCleared("ao3:99100022", null), true);
+  const entry = bindings.optimisticStoryPageEntries()["ao3:99100022"];
+  assert.equal(entry?.__traceAutoTrackWaiting === true, false);
+});
+
+test("only the background can clear this page's waiting save", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8");
+  const start = source.indexOf("function handleCollectorMessage(");
+  const handler = source.slice(start, source.indexOf("TRACE_FIRST_TAP_COLLECT", start));
+  assert.match(handler, /msg\?\.type === "TRACE_AUTO_TRACK_WAITING_CLEARED"/);
+  assert.match(handler, /!sender \|\| !sender\.id \|\| sender\.id !== ext\.runtime\.id \|\| sender\.tab\) return false;/);
+  assert.match(handler, /clearedWorkKey !== msg\.workKey\) return false;/);
+  assert.match(handler, /applyWaitingSaveCleared\(clearedWorkKey, msg\.state\)/);
+});
+
+test("the story handle says \"Will save soon\" when the browser is online but Trace can't be reached", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100022",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const hooks = dom.window.__traceTestHooks;
+  const view = {
+    hasAuth: true,
+    entry: { status: "READING", readerStatus: "READING", chapters: { current: 2, total: 9 }, __traceAutoTrackWaiting: true },
+  };
+  assert.equal(dom.window.navigator.onLine, true);
+  assert.equal(hooks.storyHandlePresentation(view).label, "Will save soon");
+  assert.equal(hooks.handleDisplay(view), "Will save soon");
+  dom.window.close();
+});
+
+test("the story handle shows a waiting save as \"Will save when online\" when offline", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100022",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const hooks = dom.window.__traceTestHooks;
+  Object.defineProperty(dom.window.navigator, "onLine", { configurable: true, get: () => false });
+  const view = {
+    hasAuth: true,
+    entry: { status: "READING", readerStatus: "READING", chapters: { current: 2, total: 9 }, __traceAutoTrackWaiting: true },
+  };
+  const presentation = hooks.storyHandlePresentation(view);
+  assert.equal(presentation.kind, "waiting");
+  assert.equal(presentation.label, "Will save when online");
+  assert.equal(presentation.spinner, false);
+  assert.equal(hooks.handleDisplay(view), "Will save when online");
+  const handle = dom.window.document.createElement("button");
+  hooks.applyStoryInlineHandleState(handle, presentation);
+  assert.equal(handle.getAttribute("aria-label"), "Trace: Will save when online");
+  dom.window.close();
+});
+
 test("handle asks to reconnect only previously connected readers", () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
     url: "https://archiveofourown.org/works/99100022",

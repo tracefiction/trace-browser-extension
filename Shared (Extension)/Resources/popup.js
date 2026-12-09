@@ -4514,8 +4514,12 @@ async function renderReaderView(state) {
       });
       const progressEl = document.getElementById("popup-earned-progress");
       if (progressEl) {
-        progressEl.textContent = line.place || "";
-        progressEl.hidden = !line.place;
+        // A later chapter couldn't reach Trace yet; the saved place would be out of date.
+        // Offline it waits for the connection; online, Trace couldn't be reached yet.
+        const waitingLine = navigator.onLine === false ? "Will save when online" : "Will save soon";
+        const place = state.activeWorkWaitingToSave === true ? waitingLine : line.place;
+        progressEl.textContent = place || "";
+        progressEl.hidden = !place;
       }
       setEarnedResult("success", "", "");
       const control = document.getElementById("popup-earned-status-control");
