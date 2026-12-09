@@ -478,6 +478,13 @@ test("Connect and save writes only after verification", async () => {
         verificationStarted = true;
         return verification.promise;
       }
+      if (url.includes("/api/extension/library-overlay/entries?")) {
+        assert.equal(new URL(url).searchParams.get("work_keys"), "ffn:99200022");
+        return new Response(JSON.stringify({
+          success: true,
+          data: { entries: {}, syncVersion: "1970-01-01T00:00:00.000Z" },
+        }), { status: 200 });
+      }
       if (url.endsWith("/api/extension/library-overlay")) {
         return new Response(JSON.stringify({
           success: true,
@@ -530,9 +537,9 @@ test("Connect and save writes only after verification", async () => {
   );
   assert.deepEqual(fetches.map(({ url }) => new URL(url).pathname), [
     "/api/extension/account",
-    "/api/extension/library-overlay",
+    "/api/extension/library-overlay/entries",
     "/api/extension/track",
-  ]);
+  ], "asks about the one story, never downloads the whole Library");
   const status = await controller.handle({
     type: "TRACE_EXTENSION_STATUS_QUERY",
     nonce: "status-after-first-save",
@@ -544,13 +551,25 @@ test("Connect and save writes only after verification", async () => {
   assert.equal(typeof status.lastArchiveActionAt, "number");
 });
 
-function addFetch({ membership }) {
+function addFetch({ membership, entries = "answered" }) {
   const entryId = "00000000-0000-4000-8000-000000000123";
   const fetches = [];
   const fetch = async (url, options) => {
     fetches.push({ url, method: options?.method ?? "GET" });
     if (url.endsWith("/api/extension/account")) {
       return new Response(JSON.stringify({ account_id: "account-a" }), { status: 200 });
+    }
+    if (url.includes("/api/extension/library-overlay/entries?")) {
+      if (entries === "older_api") {
+        return new Response(JSON.stringify({ error: "API route not found" }), { status: 404 });
+      }
+      if (entries === "unreadable") {
+        return new Response(JSON.stringify({ success: true, data: { entries: [] } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        success: true,
+        data: { entries: {}, syncVersion: "1970-01-01T00:00:00.000Z" },
+      }), { status: 200 });
     }
     if (url.includes("/api/extension/library-membership")) {
       return new Response(JSON.stringify({
@@ -586,8 +605,8 @@ function addFetch({ membership }) {
   return { fetch, fetches, entryId };
 }
 
-async function addWithStoryCheck(membership) {
-  const { fetch, fetches, entryId } = addFetch({ membership });
+async function addWithStoryCheck(membership, entries = "answered") {
+  const { fetch, fetches, entryId } = addFetch({ membership, entries });
   const controller = installTestRuntime({
     mode: "kernel",
     runtime: { onMessage: { addListener() {} } },
@@ -628,7 +647,7 @@ test("an Add with the one-story check never downloads the whole Library", async 
   assert.equal(paths.includes("/api/extension/library-overlay"), false);
 });
 
-test("an Add falls back to the full Library read when the one-story check cannot say absent", async () => {
+test("an Add the one-story check cannot call absent asks about that story by name", async () => {
   for (const membership of ["present", "unavailable"]) {
     const { response, paths } = await addWithStoryCheck(membership);
     assert.equal(response.ok, true, membership);
@@ -636,9 +655,26 @@ test("an Add falls back to the full Library read when the one-story check cannot
     assert.deepEqual(paths, [
       "/api/extension/account",
       "/api/extension/library-membership",
-      "/api/extension/library-overlay",
+      "/api/extension/library-overlay/entries",
       "/api/extension/track",
     ], membership);
+  }
+});
+
+test("an Add falls back to the full Library read when the by-name read gives no answer", async () => {
+  for (const membership of ["present", "unavailable"]) {
+    for (const entries of ["older_api", "unreadable"]) {
+      const { response, paths } = await addWithStoryCheck(membership, entries);
+      assert.equal(response.ok, true, `${membership} ${entries}`);
+      assert.equal(response.command.kind, "confirmed", `${membership} ${entries}`);
+      assert.deepEqual(paths, [
+        "/api/extension/account",
+        "/api/extension/library-membership",
+        "/api/extension/library-overlay/entries",
+        "/api/extension/library-overlay",
+        "/api/extension/track",
+      ], `${membership} ${entries}`);
+    }
   }
 });
 
@@ -3230,3 +3266,127 @@ test("a save this extension confirmed isn't taken for a change elsewhere", async
   assert.deepEqual(state.tracks, [4, 5]);
 });
 
+function largeLibraryController({ libraryCount, olderApi = false }) {
+  const paths = [];
+  const entryId = "00000000-0000-4000-8000-000000000789";
+  const controller = installTestRuntime({
+    mode: "kernel",
+    databaseFactory: new IDBFactory(),
+    runtime: {
+      onMessage: { addListener() {} },
+      async getPlatformInfo() {
+        return { os: "ios" };
+      },
+      async sendNativeMessage(message) {
+        return message.type === "TRACE_IOS_AUTH_TOKEN_REQUEST"
+          ? nativeCredentialResponse()
+          : { ok: true };
+      },
+    },
+    tabs: {
+      async query() {
+        return [];
+      },
+      async sendMessage() {
+        assert.fail("iOS credentials must not come from a browser tab");
+      },
+    },
+    storageArea: new PromiseStorageArea(),
+    storageMode: "promise",
+    fetch: async (url) => {
+      const { pathname, searchParams } = new URL(url);
+      paths.push(searchParams.size ? `${pathname}?${searchParams}` : pathname);
+      if (pathname === "/api/extension/account") {
+        return new Response(JSON.stringify({
+          account_id: "account-a",
+          pro: true,
+          library_count: libraryCount,
+        }), { status: 200 });
+      }
+      if (pathname === "/api/extension/library-overlay") {
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            entries: { "ao3:99800123": { status: "READING" } },
+            workPreferences: {},
+            syncVersion: "2026-07-20T20:45:00.000Z",
+          },
+        }), { status: 200 });
+      }
+      if (pathname === "/api/extension/library-overlay/entries") {
+        if (olderApi) return new Response(JSON.stringify({ error: "API route not found" }), { status: 404 });
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            entries: searchParams.get("work_keys").split(",").includes("ao3:99800124")
+              ? { "ao3:99800124": { status: "COMPLETED", entryId } }
+              : {},
+            syncVersion: "2026-07-20T20:45:00.000Z",
+          },
+        }), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+    apiBase: "https://api.tracefiction.com",
+    webOrigin: "https://www.tracefiction.com",
+    randomId: () => "large-library-id",
+  });
+  return { controller, paths, entryId };
+}
+
+const archiveListSender = { frameId: 0, tab: { url: "https://archiveofourown.org/works" } };
+
+test("a Library larger than the overlay has the page's missing stories filled in by name", async () => {
+  const { controller, paths, entryId } = largeLibraryController({ libraryCount: 12_000 });
+  await controller.start();
+  const response = await controller.handle({
+    type: "TRACE_ACCOUNT_PROJECTION_GET",
+    workKeys: ["ao3:99800123", "ao3:99800124", "ao3:99800125"],
+  }, archiveListSender);
+  assert.equal(response.ok, true);
+  assert.equal(response.projection.entries["ao3:99800123"].status, "READING");
+  assert.equal(response.projection.entries["ao3:99800124"].status, "COMPLETED");
+  assert.equal(response.projection.entries["ao3:99800124"].entryId, entryId);
+  assert.equal(response.projection.entries["ao3:99800125"], undefined);
+  assert.deepEqual(
+    paths.filter((path) => path.startsWith("/api/extension/library-overlay/entries")),
+    ["/api/extension/library-overlay/entries?work_keys=ao3%3A99800124%2Cao3%3A99800125"],
+    "only the stories the overlay does not hold",
+  );
+
+  const again = await controller.handle({
+    type: "TRACE_ACCOUNT_PROJECTION_GET",
+    workKeys: ["ao3:99800124"],
+  }, archiveListSender);
+  assert.equal(again.projection.entries["ao3:99800124"].status, "COMPLETED");
+  assert.equal(
+    paths.filter((path) => path.startsWith("/api/extension/library-overlay/entries")).length,
+    1,
+    "the answer is kept for a moment",
+  );
+});
+
+test("a Library the overlay holds whole is never asked about by name", async () => {
+  const { controller, paths } = largeLibraryController({ libraryCount: 300 });
+  await controller.start();
+  const response = await controller.handle({
+    type: "TRACE_ACCOUNT_PROJECTION_GET",
+    workKeys: ["ao3:99800123", "ao3:99800124"],
+  }, archiveListSender);
+  assert.equal(response.ok, true);
+  assert.equal(response.projection.entries["ao3:99800124"], undefined);
+  assert.equal(paths.some((path) => path.startsWith("/api/extension/library-overlay/entries")), false);
+});
+
+test("an API without the by-name read is asked once, and the page still shows the overlay", async () => {
+  const { controller, paths } = largeLibraryController({ libraryCount: 12_000, olderApi: true });
+  await controller.start();
+  for (const workKeys of [["ao3:99800123", "ao3:99800124"], ["ao3:99800125"], ["ao3:99800126"]]) {
+    const response = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys }, archiveListSender);
+    assert.equal(response.ok, true);
+  }
+  assert.equal(
+    paths.filter((path) => path.startsWith("/api/extension/library-overlay/entries")).length,
+    1,
+  );
+});

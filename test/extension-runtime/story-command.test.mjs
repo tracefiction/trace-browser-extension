@@ -250,6 +250,75 @@ test("lookup tells found apart from not saved", async () => {
   });
 });
 
+test("lookup asks about the one story by name and only then reads the whole overlay", async () => {
+  const paths = [];
+  const answers = {
+    entries: () => ({
+      status: 200,
+      body: {
+        success: true,
+        data: { entries: { "ffn:99200022": confirmationData().entry }, syncVersion: "2026-07-19T12:00:03.000Z" },
+      },
+    }),
+    overlay: () => ({
+      status: 200,
+      body: { success: true, data: { entries: {}, workPreferences: {}, syncVersion: "2026-07-19T12:00:04.000Z" } },
+    }),
+  };
+  const api = new StoryCommandApi(async (url, options) => {
+    const parsed = new URL(url);
+    paths.push(parsed.pathname);
+    assert.equal(options.headers.Authorization, "Bearer token");
+    const answer = parsed.pathname.endsWith("/entries") ? answers.entries() : answers.overlay();
+    return new Response(JSON.stringify(answer.body), { status: answer.status });
+  }, "https://api.tracefiction.com/");
+
+  const found = await api.lookup("token", "ffn:99200022");
+  assert.equal(found.value.kind, "found");
+  assert.equal(found.value.confirmation.entryId, entryId);
+  assert.equal(found.value.confirmation.syncVersion, "2026-07-19T12:00:03.000Z");
+  assert.deepEqual(paths, ["/api/extension/library-overlay/entries"]);
+
+  answers.entries = () => ({ status: 200, body: { success: true, data: { entries: {}, syncVersion: "1970-01-01T00:00:00.000Z" } } });
+  paths.length = 0;
+  assert.deepEqual(await api.lookup("token", "ffn:99200022"), { kind: "success", value: { kind: "absent" } });
+  assert.deepEqual(paths, ["/api/extension/library-overlay/entries"], "a clear absent needs no overlay");
+
+  for (const unclear of [
+    { status: 404, body: { error: "API route not found" } },
+    { status: 503, body: { error: "busy" } },
+    { status: 200, body: { success: true, data: { entries: {} } } },
+    { status: 200, body: { success: true, data: { entries: { "ffn:1": confirmationData().entry }, syncVersion: "1970-01-01T00:00:00.000Z" } } },
+    { status: 200, body: { success: true, data: { entries: { "ffn:99200022": { status: "BAD" } }, syncVersion: "1970-01-01T00:00:00.000Z" } } },
+  ]) {
+    answers.entries = () => unclear;
+    paths.length = 0;
+    assert.deepEqual(await api.lookup("token", "ffn:99200022"), { kind: "success", value: { kind: "absent" } });
+    assert.deepEqual(paths, ["/api/extension/library-overlay/entries", "/api/extension/library-overlay"], JSON.stringify(unclear));
+  }
+
+  answers.entries = () => ({ status: 401, body: { error: "signed out" } });
+  paths.length = 0;
+  assert.deepEqual(await api.lookup("token", "ffn:99200022"), { kind: "auth_rejected" });
+  assert.deepEqual(paths, ["/api/extension/library-overlay/entries"], "a refused sign-in is not retried on the overlay");
+});
+
+test("a by-name lookup that times out is not followed by the whole overlay", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const paths = [];
+  const api = new StoryCommandApi((url, options) => {
+    paths.push(new URL(url).pathname);
+    return new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    });
+  }, "https://api.tracefiction.com");
+  const pending = api.lookup("token", "ffn:99200022");
+  await Promise.resolve();
+  t.mock.timers.tick(12_000);
+  assert.deepEqual(await pending, { kind: "success", value: { kind: "unavailable" } });
+  assert.deepEqual(paths, ["/api/extension/library-overlay/entries"]);
+});
+
 test("native receipt doesn't depend on the heartbeat", async () => {
   const { NativeStorySaveReceiptPort } = await import("../../.trace-build/extension-runtime/browser-adapters.mjs");
   const context = { attemptID: "attempt", operationID: "operation", initiatedAt: 100 };
