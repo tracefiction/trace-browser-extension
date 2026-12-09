@@ -17,6 +17,7 @@ import {
   PRIVATE_RECORD_KEYS,
   type PrivateRecordDatabase,
 } from "./private-database.mjs";
+import { PENDING_PROGRESS_ALARM } from "./pending-progress.mjs";
 import {
   BrowserStorage,
   declaresHostPattern,
@@ -273,6 +274,7 @@ export class KernelAlarmState {
     await this.#clear(ACCOUNT_DATA_ALARM);
     await this.#clear(SAVED_FILTER_SYNC_ALARM);
     await this.#clear(ARCHIVE_ACCESS_REPORT_ALARM);
+    await this.#clear(PENDING_PROGRESS_ALARM);
     await this.clearRetired();
   }
 

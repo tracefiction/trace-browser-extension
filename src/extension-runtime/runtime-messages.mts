@@ -103,6 +103,8 @@ export interface RuntimeResponse {
   readonly state?: PublicWorkState;
   readonly capacity?: PublicCapacityRecovery | null;
   readonly traceOpened?: boolean;
+  /** An automatic progress save couldn't reach Trace and will be sent later. */
+  readonly queued?: true;
   readonly error?:
     | "commands_unavailable"
     | "runtime_unavailable"
@@ -124,6 +126,8 @@ export interface WorkStateResponse {
   readonly snapshot: PublicSessionSnapshot;
   readonly binding?: string | null;
   readonly state: PublicWorkState | null;
+  /** A later chapter of this story is waiting to be sent. */
+  readonly waitingToSave?: true;
 }
 
 export interface SavedFilterRuntimeResponse {
@@ -168,6 +172,7 @@ export interface PopupStateResponse {
   readonly ao3SavedFiltersEnabled: boolean;
   readonly metadataImproveEnabled: boolean;
   readonly activeWork: PublicWorkState | null;
+  readonly activeWorkWaitingToSave: boolean;
   readonly activeStoryUnavailable: boolean;
   readonly nativeImport: boolean;
 }
