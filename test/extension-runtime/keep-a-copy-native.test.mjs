@@ -13,6 +13,7 @@ import {
   NativeCopyHandoff,
   PART_BYTES,
   SIGNED_IN_EVERY_MS,
+  SUBSCRIPTIONS_ASK_EVERY_MS,
   SUBSCRIPTION_PART_WORKS,
   TRANSFER_KEY,
   ackedIndex,
@@ -20,6 +21,7 @@ import {
   readQueueAnswer,
   answerAo3Turn,
   historyTurn,
+  installNativeKeepACopy,
   readerTab,
   tabRunner,
 } from "../../.trace-build/extension-runtime/keep-a-copy-native.mjs";
@@ -1442,6 +1444,97 @@ test("subscriptions are never read in a private tab", async () => {
   box.tab = TAB;
   await box.drain();
   await until(() => (app.subscriptionReads ?? []).length === 1, "read there");
+});
+
+test("an AO3 page opening asks about subscriptions at once, not with the next queue", async () => {
+  const site = ao3({ [subsURL(1)]: subscriptionsPage(1, ["5"]) });
+  const app = fakeApp({ works: [] });
+  app.reading = false;
+  const box = harness({ app, site });
+  box.header = greetingHeader(SUBSCRIBER);
+  const asked = () => app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.subscriptions).length;
+  await box.handoff.askQueue(true);
+  assert.equal(asked(), 1);
+
+  // The reader turns reading on in Trace, then opens AO3 in Safari.
+  app.reading = true;
+  await box.handoff.askSubscriptionsSoon();
+  assert.equal(asked(), 1, "not again within 30 seconds");
+  box.now += SUBSCRIPTIONS_ASK_EVERY_MS;
+  await box.handoff.askSubscriptionsSoon();
+  assert.equal(asked(), 2);
+  assert.equal(await box.handoff.askQueue(), false, "the queue itself isn't due yet");
+  await box.drain();
+  await until(() => (app.subscriptionReads ?? []).length === 1, "read and handed over");
+  assert.deepEqual(app.subscriptionReads[0].workIds, ["5"]);
+
+  box.now += SUBSCRIPTIONS_ASK_EVERY_MS;
+  box.tab = null;
+  await box.handoff.askSubscriptionsSoon();
+  assert.equal(asked(), 2, "nothing is asked with no AO3 tab open");
+});
+
+test("Safari asks as AO3 pages open, once per 30 seconds, even while it's busy, and never for a private tab", async (t) => {
+  const keyRange = globalThis.IDBKeyRange;
+  globalThis.IDBKeyRange = IDBKeyRange;
+  t.after(() => { globalThis.IDBKeyRange = keyRange; });
+  const app = fakeApp({ works: [] });
+  app.reading = false;
+  const env = { now: NOW, held: null, tab: { id: 7, windowId: 1, url: "https://archiveofourown.org/works/99800021", active: true, incognito: false } };
+  const listeners = {};
+  installNativeKeepACopy({
+    tabs: {
+      query: async () => {
+        if (env.held) { env.querying = true; await env.held; }
+        return [env.tab];
+      },
+      onUpdated: { addListener: (fn) => { listeners.updated = fn; } },
+      onActivated: { addListener: (fn) => { listeners.activated = fn; } },
+    },
+    scripting: { executeScript: async () => [{ result: null }] },
+    alarms: { create() {}, get: async () => undefined, clear() {}, onAlarm: { addListener: (fn) => { listeners.alarm = fn; } } },
+    indexedDB: new IDBFactory(),
+    sendNative: (message) => app.send(structuredClone(message)),
+    newId: () => "00000000-0000-4000-8000-000000000001",
+    clock: { now: () => env.now },
+  });
+  const asked = () => app.messages.filter((message) => message.type === KEEP_COPY_NATIVE.subscriptions).length;
+  const opened = () => listeners.updated(7, { status: "complete" }, env.tab);
+  await until(() => asked() === 1, "asked on waking");
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  opened();
+  await settle();
+  listeners.activated();
+  await settle();
+  assert.equal(asked(), 1, "not again within 30 seconds");
+
+  // A page that opens while a run is busy is asked about by the next run.
+  env.now += SUBSCRIPTIONS_ASK_EVERY_MS;
+  let release;
+  env.held = new Promise((resolve) => { release = resolve; });
+  listeners.alarm({ name: "trace-keep-a-copy-native" });
+  await until(() => env.querying, "the alarm's run is busy");
+  opened();
+  env.held = null;
+  release();
+  await until(() => asked() === 2, "asked once that run is done");
+
+  env.now += SUBSCRIPTIONS_ASK_EVERY_MS;
+  env.tab = { ...env.tab, incognito: true };
+  opened();
+  await settle();
+  assert.equal(asked(), 2, "a private tab asks nothing");
+});
+
+test("Keep a Copy off in the app asks nothing when an AO3 page opens", async () => {
+  const app = fakeApp({ works: [], enabled: false });
+  app.reading = true;
+  const box = harness({ app, site: ao3({}) });
+  await box.handoff.askQueue(true);
+  box.now += SUBSCRIPTIONS_ASK_EVERY_MS;
+  await box.handoff.askSubscriptionsSoon();
+  assert.ok(!app.messages.some((message) => message.type === KEEP_COPY_NATIVE.subscriptions));
 });
 
 test("Keep a Copy off in the app reads no subscriptions", async () => {
