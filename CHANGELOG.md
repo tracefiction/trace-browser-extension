@@ -2,10 +2,11 @@
 
 This file lists the changes that matter to people using the Chrome, Edge and Firefox extension. The Safari extension ships inside the Trace iPhone app, and its notes go with each app release.
 
-## Unreleased
+## 1.0.13
 
 - Keep a Copy follows your Keep a Copy filter in Trace, once Trace offers one: it copies the stories the filter picks. A story it stops copying keeps its file, which isn't updated any more. Without a filter it copies every story except Dropped, as before.
 - If you turn on **Read my AO3 subscriptions** in Trace, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers for the Subscribed on AO3 filter. It sends nothing else from the page, and only a read that got through every page.
+- If an automatic progress save can't reach Trace, Trace keeps it and sends it later instead of dropping it. The story page and the popup say **Will save when online** while you're offline, or **Will save soon** if Trace is busy, in place of **Not saved**.
 
 ## 1.0.12
 
