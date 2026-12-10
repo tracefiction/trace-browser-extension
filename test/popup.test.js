@@ -3603,8 +3603,8 @@ test("auto-save-off confirmed save refreshes the reader after CSS changes", asyn
   assert.equal(h.document.body.dataset.tracePopupStateCode, "in-library");
 });
 
-function lostPageHarness(response, typedText) {
-  const h = createPopupHarness({ sessionMode: "kernel", promiseRuntime: true,
+function lostPageHarness(response, typedText, activeTab = { id: 7, url: "https://archiveofourown.org/works/99800123" }) {
+  const h = createPopupHarness({ sessionMode: "kernel", promiseRuntime: true, activeTab,
     earnedPermissionOnboarding: true, defaultTabResponse: response, grantedOrigins: [...FULL_EARNED_ORIGINS],
     storageState: { traceEarnedPermissionOnboardingV1: { completedAt: 1 } },
     sessionSnapshot: { state: "connected", canExecuteAuthenticated: true },
@@ -3675,6 +3675,46 @@ test("a page that lost Trace is reloaded once by itself when nothing is typed (E
   assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Trace couldn’t connect");
   assert.equal(h.document.getElementById("popup-earned-primary").textContent, "Reload page");
   assert.equal(h.document.getElementById("popup-earned-secondary").hidden, true, "one action");
+});
+
+test("a page still loading is never reloaded by itself (E03–E06)", async () => {
+  const tab = { id: 7, url: "https://archiveofourown.org/works/99800123", status: "loading" };
+  const h = lostPageHarness({ ok: false, error: "page_unavailable" }, false, tab);
+  for (let i = 0; i < 8; i++) await flush();
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, [], "a slow page only looks lost");
+  assert.equal(h.injections.length, 0);
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "reconnect-page");
+  assert.equal(h.document.getElementById("popup-earned-primary").textContent, "Reload page");
+});
+
+test("a lost page is asked once more just before Trace reloads it (E03–E06)", async () => {
+  const response = { ok: false, error: "page_unavailable" };
+  const h = lostPageHarness(response, false);
+  h.evaluate("ext.scripting").executeScript = (injection) => {
+    h.injections.push(injection);
+    Object.assign(response, { ok: true, error: undefined, title: "Recovered story", site: "AO3" });
+    return Promise.resolve([{ result: false }]);
+  };
+  for (let i = 0; i < 8; i++) await flush();
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(h.injections.length, 1);
+  assert.deepEqual(h.reloads, [], "the page answered, so it isn't reloaded");
+  assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Recovered story");
+});
+
+test("a tab the popup already reloaded is not reloaded again by itself (E03–E06)", async () => {
+  const h = lostPageHarness({ ok: false, error: "page_unavailable" }, false);
+  h.evaluate("popupReloadedTabIds.add(7)");
+  for (let i = 0; i < 8; i++) await flush();
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, [], "after Allow reloads the story, a slow page gets the button");
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "reconnect-page");
 });
 
 test("a page with typed text is never reloaded by itself (E03–E06)", async () => {
@@ -3770,6 +3810,41 @@ test("identity conflict has its own state with one way out", async () => {
   assert.equal(primary.dataset.earnedAction, "open_connect");
   assert.equal(h.document.getElementById("popup-earned-secondary").hidden, true);
 });
+
+for (const error of ["page_unavailable", "unavailable"]) {
+  test(`auto-save-off save with no answer (${error}) says it couldn’t confirm and checks, never re-sends (E03–E06)`, async () => {
+    let sends = 0;
+    const popupState = { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
+      activeTab: { kind: "supported_story", site: "ao3" }, activeWork: null, autoTrackEnabled: false };
+    const h = createPopupHarness({ sessionMode: "kernel", promiseRuntime: true,
+      earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
+      tabResponse: (message) => message.type === "TRACE_POPUP_QUICK_ADD"
+        ? ((sends += 1), { ok: false, error })
+        : { ok: true, title: "A story", site: "AO3" },
+      storageState: { traceEarnedPermissionOnboardingV1: { completedAt: 1 } },
+      sessionSnapshot: { state: "connected", canExecuteAuthenticated: true },
+      popupState });
+    for (let i = 0; i < 8; i++) await flush();
+    const primary = h.document.getElementById("popup-earned-primary");
+    primary.click();
+    for (let i = 0; i < 8; i++) await flush();
+    h.runTimeouts();
+    for (let i = 0; i < 8; i++) await flush();
+    assert.equal(sends, 1, "a save that may have landed is not sent again");
+    assert.equal(h.document.body.dataset.tracePopupStateCode, "auto-save-off-failed");
+    const failure = h.document.getElementById("popup-earned-failure");
+    assert.match(failure.textContent, /Trace couldn’t confirm this save/);
+    assert.match(failure.textContent, /It may have saved anyway\. Check again to find out\./);
+    assert.doesNotMatch(failure.textContent, /Nothing changed/);
+    assert.equal(primary.textContent, "Check again");
+    assert.equal(primary.dataset.earnedAction, "check_save");
+    popupState.activeWork = { status: "saved", entry: { entryId: "00000000-0000-4000-8000-000000000123", canonicalReaderStatus: "SAVED" } };
+    primary.click();
+    for (let i = 0; i < 8; i++) await flush();
+    assert.equal(sends, 1, "Check again reads the Library, it doesn't save");
+    assert.equal(h.document.body.dataset.tracePopupStateCode, "in-library");
+  });
+}
 
 test("auto-save-off save failure is shown in place", async () => {
   const response = { ok: false, error: "save_failed" };
