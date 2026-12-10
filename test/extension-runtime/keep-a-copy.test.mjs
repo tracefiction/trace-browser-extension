@@ -47,6 +47,10 @@ import {
   newState,
   readChapterIndex,
   STOP_MS,
+  SWAP_AGAIN_MS,
+  SWAP_LATER_MS,
+  SWAP_MISSES_MAX,
+  WINDOW_MAX_READS,
   PAUSE_MS,
   BUSY_FIRST_MS,
   BUSY_EVERY_MS,
@@ -2505,35 +2509,308 @@ test("refuses HTML that isn't AO3's download of the work", async () => {
   assert.equal(busy.stored.pacer.retries, 1);
 });
 
-test("an HTML stand-in copy stays when the format returns", async () => {
-  const answers = { [workURL("99800001")]: htmlOnlyPage("99800001"), [htmlLink("99800001")]: htmlFile("99800001") };
+async function standIns(ids, answers = {}) {
+  for (const id of ids) {
+    answers[workURL(id)] = htmlOnlyPage(id);
+    answers[htmlLink(id)] = htmlFile(id);
+  }
   const box = harness(answers);
-  await box.engine.noteWork("99800001", "bookmark");
+  for (const id of ids) await box.engine.noteWork(id, "bookmark");
   await box.drain();
+  for (const id of ids) {
+    answers[workURL(id)] = html(workURL(id), workPage(id));
+    answers[epubLink(id)] = file(epubLink(id), epub());
+  }
+  return box;
+}
+const elsewhere = () => readWorkPage(workPage("99800900"));
+
+test("an HTML stand-in copy is swapped when the format returns", async () => {
+  const box = await standIns(["99800001"]);
+  const first = box.stored.works["99800001"].copy;
   const made = box.requests.length;
-  answers[workURL("99800001")] = html(workURL("99800001"), workPage("99800001"));
-  answers[epubLink("99800001")] = file(epubLink("99800001"), epub());
-  await box.engine.notePage(readWorkPage(workPage("99800001")), "visit");
+  await box.engine.notePage(elsewhere(), "visit");
   assert.equal(box.stored.pacer.htmlFor, undefined);
-  assert.equal((await box.engine.view()).htmlInstead, false);
-  assert.deepEqual(box.stored.queue, []);
-  await box.engine.notePage(readWorkPage(workPage("99800001")), "kudos");
-  await box.engine.noteWork("99800001", "bookmark");
-  assert.deepEqual(box.stored.queue, []);
-  box.stored.queue.push({ workId: "99800001", pace: "check" });
-  box.engine = new KeepACopy(box.ports);
+  assert.deepEqual(box.stored.queue, [{ workId: "99800001", pace: "reader", swap: true }]);
+  assert.equal(box.stored.works["99800900"], undefined);
+  const before = await box.engine.view();
+  assert.deepEqual(before.swap, { left: 1, estimateMs: WORK_PACE_MS });
+  assert.equal(before.htmlInstead, false);
   await box.drain();
-  assert.deepEqual(box.requests.slice(made), [workURL("99800001")]);
-  assert.equal(box.saved.length, 1);
-  assert.equal(box.stored.works["99800001"].copy.format, "html");
-  assert.equal(box.stored.works["99800001"].copy.inPlaceOf, "epub");
-  const lists = backupBox({ bookmarks: ["99800001"] });
-  lists.stored = structuredClone(box.stored);
+  assert.deepEqual(box.requests.slice(made), [workURL("99800001"), epubLink("99800001")]);
+  const copy = box.stored.works["99800001"].copy;
+  assert.equal(copy.format, "epub");
+  assert.equal(copy.inPlaceOf, undefined);
+  assert.equal(copy.swap, undefined);
+  assert.equal(copy.filename.endsWith("(99800001).epub"), true);
+  assert.deepEqual(box.removed, [first.downloadId]);
+  assert.deepEqual(box.stored.works["99800001"].setAside, []);
+  const after = await box.engine.view();
+  assert.equal(after.swap, null);
+  assert.equal(after.withCopy, 1);
+  assert.deepEqual(after.skipped, {});
+  assert.equal(box.quiet.at(-1), false);
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, []);
+});
+
+test("swaps run after everything else, quietly", async () => {
+  const answers = { [workURL("99800009")]: html(workURL("99800009"), workPage("99800009")), [epubLink("99800009")]: file(epubLink("99800009"), epub()) };
+  const box = await standIns(["99800001", "99800002"], answers);
+  const made = box.requests.length;
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.engine.noteWork("99800009", "bookmark");
+  assert.equal((await box.engine.view()).swap.left, 2);
+  await step(box, 1);
+  assert.equal(box.quiet.at(-1), true);
+  await box.drain();
+  assert.deepEqual(box.requests.slice(made), [
+    workURL("99800009"), epubLink("99800009"), workURL("99800001"), epubLink("99800001"), workURL("99800002"), epubLink("99800002"),
+  ]);
+  assert.deepEqual(box.saved.slice(2).map((saved) => saved.format), ["epub", "epub", "epub"]);
+  assert.equal(box.removed.length, 2);
+});
+
+test("a backup's own works come before swaps", async () => {
+  const lists = backupBox({ bookmarks: ["99800001", "99800002"] });
+  const held = await standIns(["99800001"]);
+  lists.stored = structuredClone(held.stored);
   lists.engine = new KeepACopy(lists.ports);
   await lists.engine.noteUser(USER);
   await lists.engine.startBackup();
   await lists.drain();
-  assert.equal(lists.requests.some((url) => url.includes("/downloads/") || url === workURL("99800001")), false);
+  const files = lists.requests.filter((url) => url.includes("/downloads/"));
+  assert.deepEqual(files, [epubLink("99800002"), epubLink("99800001")]);
+  assert.equal(lists.stored.works["99800001"].copy.format, "epub");
+});
+
+test("a swap AO3 won't make keeps the HTML copy and waits", async () => {
+  const box = await standIns(["99800001"]);
+  const refused = () => htmlAnswer(`${AO3_ORIGIN}/works/99800001`, workPage("99800001"));
+  box.ports.fetchFile = async (url) => { box.requests.push(url); return refused(); };
+  const first = box.stored.works["99800001"].copy;
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.drain();
+  const kept = box.stored.works["99800001"];
+  assert.deepEqual(kept.copy, { ...first, swap: { tries: 1, at: kept.copy.swap.at } });
+  assert.equal(kept.skipped, null);
+  assert.deepEqual(box.removed, []);
+  assert.deepEqual(box.stored.queue, []);
+  assert.deepEqual((await box.engine.view()).skipped, {});
+  const tried = kept.copy.swap.at;
+  box.now = tried + SWAP_AGAIN_MS - 1;
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, []);
+  box.now = tried + SWAP_AGAIN_MS;
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.equal(box.stored.queue.length, 1);
+  await box.drain();
+  const again = box.stored.works["99800001"].copy.swap;
+  assert.equal(again.tries, 2);
+  box.now = again.at + SWAP_LATER_MS - 1;
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, []);
+  box.now = again.at + SWAP_LATER_MS;
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.equal(box.stored.queue.length, 1);
+});
+
+test("a swap that keeps failing to save is not a skipped story", async () => {
+  const box = await standIns(["99800001"]);
+  box.ports.settle = async () => ({ state: "interrupted", filename: null });
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.drain(200);
+  const kept = box.stored.works["99800001"];
+  assert.equal(kept.copy.format, "html");
+  assert.equal(kept.copy.swap.tries, 1);
+  assert.equal(kept.skipped, null);
+  assert.deepEqual(box.stored.queue, []);
+});
+
+test("a story that changed since is copied as usual, not swapped", async () => {
+  const box = await standIns(["99800001"]);
+  const later = "1761800000";
+  await box.engine.notePage(elsewhere(), "visit");
+  box.ports.fetchPage = async (url) => { box.requests.push(url); return html(url, workPage("99800001", { updatedAt: later })); };
+  box.ports.fetchFile = async (url) => { box.requests.push(url); return htmlAnswer(`${AO3_ORIGIN}/works/99800001`, workPage("99800001")); };
+  await box.drain();
+  assert.equal(box.requests.at(-1), epubLink("99800001", later));
+  const kept = box.stored.works["99800001"];
+  assert.equal(kept.copy.format, "html");
+  assert.equal(kept.copy.swap, undefined);
+  assert.equal(kept.skipped, "no_download");
+});
+
+test("HTML only again ends the swaps", async () => {
+  const box = await standIns(["99800001", "99800002"]);
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.equal(box.stored.queue.length, 2);
+  await box.engine.notePage(readWorkPage(htmlOnly("99800900")), "visit");
+  assert.deepEqual(box.stored.queue, []);
+  assert.equal((await box.engine.view()).swap, null);
+  assert.equal((await box.engine.view()).htmlInstead, true);
+  await box.engine.notePage(elsewhere(), "visit");
+  const made = box.requests.length;
+  box.ports.fetchPage = async (url) => { box.requests.push(url); return htmlOnlyPage(url.match(/works\/([0-9]+)/)[1]); };
+  await box.drain();
+  assert.deepEqual(box.requests.slice(made), [workURL("99800001")]);
+  assert.deepEqual(box.stored.queue, []);
+  assert.equal(box.stored.pacer.htmlFor, "epub");
+  assert.equal(box.stored.works["99800001"].copy.swap.tries, 1);
+  assert.equal(box.stored.works["99800002"].copy.swap, undefined);
+});
+
+test("a newer version found HTML only is still copied", async () => {
+  const box = await standIns(["99800001"]);
+  const later = "1761800000";
+  await box.engine.notePage(elsewhere(), "visit");
+  box.ports.fetchPage = async (url) => { box.requests.push(url); return html(url, htmlOnly("99800001", { updatedAt: later })); };
+  box.ports.fetchFile = async (url) => { box.requests.push(url); return htmlFile("99800001", later); };
+  await box.drain();
+  assert.equal(box.requests.at(-1), htmlLink("99800001", later));
+  const copy = box.stored.works["99800001"].copy;
+  assert.equal(copy.updatedAt, later);
+  assert.equal(copy.inPlaceOf, "epub");
+  assert.equal(copy.swap, undefined);
+  assert.equal(box.stored.pacer.htmlFor, "epub");
+});
+
+test("an update seen on the page is no longer a swap", async () => {
+  const box = await standIns(["99800001"]);
+  const later = "1761800000";
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.engine.notePage(readWorkPage(workPage("99800001", { updatedAt: later })), "visit");
+  assert.equal(box.stored.queue.length, 1);
+  assert.equal(box.stored.queue[0].swap, undefined);
+  assert.equal(box.stored.queue[0].link.updatedAt, later);
+  assert.equal((await box.engine.view()).swap, null);
+});
+
+test("neither format on offer ends the swaps", async () => {
+  const box = await standIns(["99800001", "99800002"]);
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.engine.notePage(readWorkPage(neither("99800900")), "visit");
+  assert.deepEqual(box.stored.queue, []);
+  assert.equal(box.stored.pacer.stopped.code, "format_off");
+  assert.equal(await box.engine.swapping(), null);
+  assert.equal(box.stored.works["99800001"].copy.swap, undefined);
+});
+
+test("five swaps in a row that AO3 won't make end them for a day", async () => {
+  const ids = Array.from({ length: SWAP_MISSES_MAX + 2 }, (_, i) => String(99800001 + i));
+  const box = await standIns(ids);
+  box.ports.fetchFile = async (url) => { box.requests.push(url); return htmlAnswer(`${AO3_ORIGIN}/works/${readDownloadLink(url).workId}`, workPage("99800001")); };
+  const made = box.requests.length;
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.drain();
+  assert.equal(box.requests.length - made, SWAP_MISSES_MAX * 2);
+  assert.deepEqual(box.stored.queue, []);
+  assert.equal(box.stored.pacer.stopped, null);
+  assert.deepEqual((await box.engine.view()).skipped, {});
+  assert.equal(ids.filter((id) => box.stored.works[id].copy.swap).length, SWAP_MISSES_MAX);
+  box.now = box.stored.swapAfter - 1;
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, []);
+  box.now += 1;
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.equal(box.stored.queue.length, ids.length);
+});
+
+test("a swap that works starts the count of misses again", async () => {
+  const ids = Array.from({ length: SWAP_MISSES_MAX + 1 }, (_, i) => String(99800001 + i));
+  const box = await standIns(ids);
+  const good = epubLink(ids[2]);
+  box.ports.fetchFile = async (url) => { box.requests.push(url); return url === good ? file(url, epub()) : htmlAnswer(`${AO3_ORIGIN}/works/${readDownloadLink(url).workId}`, workPage("99800001")); };
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.drain();
+  assert.equal(box.stored.swapAfter, undefined);
+  assert.equal(box.stored.swapMisses, SWAP_MISSES_MAX - 2);
+  assert.equal(box.stored.works[ids[2]].copy.format, "epub");
+});
+
+test("swaps carry on while slower checks wait their turn", async () => {
+  const answers = { [workURL("99800009")]: html(workURL("99800009"), workPage("99800009")), [epubLink("99800009")]: file(epubLink("99800009"), epub()) };
+  const box = await standIns(["99800001"], answers);
+  await box.engine.notePage(elsewhere(), "visit");
+  box.stored.queue.push({ workId: "99800009", pace: "check" });
+  box.engine = new KeepACopy(box.ports);
+  const made = box.requests.length;
+  await step(box, 1);
+  assert.deepEqual(box.requests.slice(made), [workURL("99800009")], "a check goes first while it may");
+  box.stored.queue = box.stored.queue.filter((queued) => queued.swap);
+  box.stored.queue.unshift({ workId: "99800009", pace: "check" });
+  box.stored.pacer.window = { startedAt: box.now, reads: WINDOW_MAX_READS };
+  box.engine = new KeepACopy(box.ports);
+  await step(box, 2);
+  assert.deepEqual(box.requests.slice(made + 1), [workURL("99800001"), epubLink("99800001")]);
+});
+
+test("a format change ends the swaps", async () => {
+  const box = await standIns(["99800001"]);
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.engine.updateSettings({ format: "pdf" });
+  assert.deepEqual(box.stored.queue, []);
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, []);
+});
+
+test("Pause holds the swaps", async () => {
+  const box = await standIns(["99800001"]);
+  const made = box.requests.length;
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.engine.pause();
+  assert.equal(await box.engine.tick(), null);
+  assert.deepEqual(box.requests.slice(made), []);
+  const view = await box.engine.view();
+  assert.equal(view.held, true);
+  assert.deepEqual(view.swap, { left: 1, estimateMs: null });
+  await box.engine.resume();
+  await box.drain();
+  assert.equal(box.stored.works["99800001"].copy.format, "epub");
+});
+
+test("locked stand-ins are swapped only while locked stories are on", async () => {
+  const version = lockedVersion({ chapters: 1, latestAt: dayOf("2026-10-01") });
+  const lockedHtml = lockedFileURL("99800008", "Invented work 99800008", "html", version);
+  const lockedEpub = lockedFileURL("99800008", "Invented work 99800008", "epub", version);
+  const box = harness({
+    [navigateURL("99800008")]: html(navigateURL("99800008"), chapterIndex("99800008")),
+    [lockedHtml]: htmlAnswer(lockedHtml, htmlDownload("99800008")), [lockedEpub]: file(lockedEpub, epub()),
+  });
+  await lockedOn(box);
+  await box.engine.noteUser(USER);
+  await box.engine.notePage(readWorkPage(htmlOnly("99800008", { restricted: true })), "visit");
+  await box.engine.notePage(readWorkPage(htmlOnly("99800008", { restricted: true })), "bookmark");
+  await box.drain();
+  assert.equal(box.stored.works["99800008"].copy.inPlaceOf, "epub");
+  await box.engine.updateSettings({ locked: false });
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, []);
+  await lockedOn(box);
+  await box.engine.noteUser(null);
+  await box.engine.notePage(elsewhere(), "visit");
+  assert.deepEqual(box.stored.queue, [], "signed out");
+  await box.engine.noteUser(USER);
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.drain();
+  assert.deepEqual(box.requests.slice(-2), [navigateURL("99800008"), lockedEpub]);
+  assert.equal(box.stored.works["99800008"].copy.format, "epub");
+  assert.equal(box.stored.works["99800008"].copy.inPlaceOf, undefined);
+});
+
+test("the app's own list is left to decide swaps", async () => {
+  const box = await standIns(["99800001"]);
+  box.ports.ownerLists = true;
+  box.engine = new KeepACopy(box.ports);
+  await box.engine.notePage(elsewhere(), "visit");
+  await box.engine.noteOffered(["epub", "html"]);
+  assert.deepEqual(box.stored.queue, []);
+  box.stored.queue.push({ workId: "99800001", pace: "check" });
+  box.engine = new KeepACopy(box.ports);
+  const made = box.requests.length;
+  await box.drain();
+  assert.deepEqual(box.requests.slice(made), [workURL("99800001")]);
+  assert.equal(box.stored.works["99800001"].copy.format, "html");
 });
 
 test("a story update switches back to the reader's format", async () => {
@@ -3742,6 +4019,39 @@ test("AO3 waits while the History import has its turn", async () => {
   await box.engine.tick();
   assert.deepEqual(box.requests, [workURL("99800001")]);
   assert.deepEqual(turns.at(-1)[0], "answered", "the turn is handed back once AO3 has answered");
+});
+
+test("the toolbar icon is marked while copies are swapped", async () => {
+  const box = await standIns(["99800001"]);
+  await box.engine.notePage(elsewhere(), "visit");
+  const { pacer, ...state } = box.stored;
+  const stored = { "keepACopyV1:": state, "keepACopyV1.pacerV1": { ...pacer, dueAt: Date.now() + 60_000 } };
+  const badges = [];
+  let onMessage;
+  const listener = () => ({ addListener() {} });
+  const extension = {
+    runtime: { id: "keep", sendMessage: async () => null, onConnect: listener(), onMessage: { addListener: (heard) => { onMessage = heard; } } },
+    storage: { local: { get: async (key) => structuredClone({ [key]: stored[key] }), set: async (items) => { Object.assign(stored, structuredClone(items)); } } },
+    alarms: { create() {}, get: async () => ({ name: "keep-a-copy" }), onAlarm: listener() },
+    downloads: { download: async () => 1, search: async () => [], removeFile: async () => undefined, cancel: async () => undefined, erase: async () => [], onChanged: { addListener() {}, removeListener() {} } },
+    action: { setBadgeText: async ({ text }) => { badges.push(text); }, setBadgeBackgroundColor: async () => undefined },
+  };
+  const install = (options) => installKeepACopy(extension, options);
+  install();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(badges, [], "only where it is asked for");
+  install({ badge: true });
+  const send = async (type) => {
+    await new Promise((respond) => onMessage({ type }, { id: "keep" }, respond));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  await send(KEEP_A_COPY_MESSAGE.view);
+  assert.deepEqual(badges, ["EPUB"]);
+  await send(KEEP_A_COPY_MESSAGE.pause);
+  assert.deepEqual(badges, ["EPUB", ""]);
+  await send(KEEP_A_COPY_MESSAGE.resume);
+  assert.deepEqual(badges, ["EPUB", "", "EPUB"]);
+  await send(KEEP_A_COPY_MESSAGE.pause);
 });
 
 test("the background installs before downloads are allowed", () => {

@@ -62,6 +62,9 @@ export const SHRINK_KEEP_RATIO = 0.8;
 export const CHECK_EVERY_MS = 7 * 24 * 60 * 60_000;
 export const CHECKED_KEEP_MS = 90 * 24 * 60 * 60_000;
 export const CHECKED_KEEP_COUNT = 20;
+export const SWAP_AGAIN_MS = 24 * 60 * 60_000;
+export const SWAP_LATER_MS = 7 * SWAP_AGAIN_MS;
+export const SWAP_MISSES_MAX = 5;
 export const MAX_LIST_PAGES = 1_000;
 
 export type Trigger = "bookmark" | "later" | "subscribe" | "kudos" | "open";
@@ -519,9 +522,13 @@ export interface Copy {
   readonly url?: string;
   readonly canonical?: string;
   readonly inPlaceOf?: CopyFormat;
+  readonly swap?: { readonly tries: number; readonly at: number };
 }
 
 const serves = (copy: Copy, format: CopyFormat) => copy.format === format || copy.inPlaceOf === format;
+const standsIn = (copy: Copy, format: CopyFormat) => copy.format !== format && copy.inPlaceOf === format;
+const swapDue = (copy: Copy, format: CopyFormat, now: number) =>
+  standsIn(copy, format) && (!copy.swap || copy.swap.at > now || now - copy.swap.at >= (copy.swap.tries > 1 ? SWAP_LATER_MS : SWAP_AGAIN_MS));
 
 export function ownName(copy: Pick<Copy, "filename" | "path">): string {
   const base = copy.path?.replace(/\\/g, "/").split("/").pop();
@@ -571,6 +578,7 @@ export interface QueueItem {
   lastFailure?: "save" | "request";
   again?: true;
   listed?: string;
+  swap?: true;
 }
 
 export interface PendingSave {
@@ -636,6 +644,8 @@ export interface KeepState {
   checkedAt?: Record<string, number>;
   contradicted?: Record<string, number>;
   held?: true;
+  swapMisses?: number;
+  swapAfter?: number;
   /** Trace's own extension: its reads of the reader's AO3 work subscriptions. */
   ao3Subscriptions?: {
     /** When the last whole read began. */
@@ -758,6 +768,11 @@ export interface FirstCopyView {
   readonly estimateMs: number | null;
 }
 
+export interface SwapView {
+  readonly left: number;
+  readonly estimateMs: number | null;
+}
+
 export interface KeepView {
   readonly settings: Settings;
   readonly user: string | null;
@@ -773,6 +788,7 @@ export interface KeepView {
   readonly htmlInstead: boolean;
   readonly held: boolean;
   readonly first: FirstCopyView | null;
+  readonly swap: SwapView | null;
 }
 
 function isState(value: unknown): value is KeepState {
@@ -861,6 +877,12 @@ export class KeepACopy {
     return this.#scope !== null && (await this.#load()).settings.enabled;
   }
 
+  async swapping(): Promise<CopyFormat | null> {
+    if (this.#scope === null) return null;
+    const state = await this.#load();
+    return state.settings.enabled && !state.held && state.queue.some((queued) => queued.swap) ? state.settings.format : null;
+  }
+
   async view(): Promise<KeepView> {
     const state = await this.#load();
     const all = Object.values(state.works);
@@ -895,7 +917,14 @@ export class KeepACopy {
       htmlInstead: pacer.htmlFor === state.settings.format,
       held: state.held === true,
       first: this.#firstView(state, stopped !== null),
+      swap: this.#swapView(state, stopped !== null),
     };
+  }
+
+  #swapView(state: KeepState, siteStopped: boolean): SwapView | null {
+    const left = state.queue.filter((queued) => queued.swap).length;
+    if (left === 0) return null;
+    return { left, estimateMs: siteStopped || state.held || backupOf(state)?.held ? null : left * WORK_PACE_MS };
   }
 
   #firstView(state: KeepState, siteStopped: boolean): FirstCopyView | null {
@@ -935,9 +964,10 @@ export class KeepACopy {
       if (state.settings.locked && state.settings.enabled && !this.ports.ownerLists) this.#requeue(state, ["locked"]);
       if (!state.settings.enabled) this.#switchedOff(state);
       if (format !== was) {
+        state.queue = state.queue.filter((queued) => !queued.swap);
         for (const work of Object.values(state.works)) {
           if (work.copy?.inPlaceOf === undefined || work.copy.format !== format) continue;
-          const { inPlaceOf: _was, ...copy } = work.copy;
+          const { inPlaceOf: _was, swap: _tried, ...copy } = work.copy;
           work.copy = copy;
           this.#dirty.add(work.workId);
         }
@@ -1021,7 +1051,7 @@ export class KeepACopy {
       const chosen = page.downloads[format];
       const named = chosen !== undefined || page.unread?.includes(format) === true;
       const html = named ? undefined : this.#htmlOf(page);
-      if (loaded && named) this.#formatOffered(state);
+      if (loaded && named) this.#offered(state);
       else if (loaded && html) this.#htmlInstead(state);
       else if (loaded) this.#formatNotOffered(state, this.ports.clock.now(), true);
       const link = pacer.formatOff === format ? undefined : pacer.htmlFor === format ? this.#htmlOf(page) : chosen;
@@ -1201,7 +1231,7 @@ export class KeepACopy {
     return this.#serial((state) => {
       if (this.#scope === null || !state.settings.enabled) return;
       if (state.pacer.stopped?.code === "format_off" && state.pacer.stopped.until > this.ports.clock.now()) return;
-      if (formats.includes(state.settings.format)) this.#formatOffered(state);
+      if (formats.includes(state.settings.format)) this.#offered(state);
       else if (formats.includes("html")) this.#htmlInstead(state);
     });
   }
@@ -1217,6 +1247,7 @@ export class KeepACopy {
       if (code === "format_off") {
         state.pacer.formatOff = state.settings.format;
         delete state.pacer.htmlFor;
+        this.#endSwaps(state);
       }
     });
   }
@@ -1286,6 +1317,7 @@ export class KeepACopy {
       queued.again = true;
     }
     if (item.listed !== undefined) queued.listed = item.listed;
+    if (!item.swap) delete queued.swap;
     if (item.pace === "reader") queued.pace = "reader";
     if (item.batch) queued.batch = true;
   }
@@ -1298,7 +1330,7 @@ export class KeepACopy {
     const now = this.ports.clock.now();
     if (!state.settings.enabled || (state.pacer.stopped && state.pacer.stopped.until > now)) return false;
     if (backupOf(state)?.held || state.held) return false;
-    return (state.run?.purpose === "backup" && state.run.status === "running") || state.queue.some((queued) => queued.batch);
+    return (state.run?.purpose === "backup" && state.run.status === "running") || state.queue.some((queued) => queued.batch || queued.swap);
   }
 
   #quietFor(state: KeepState): boolean {
@@ -1330,7 +1362,16 @@ export class KeepACopy {
     const running = state.run?.status === "running" && !held ? state.run : null;
     const listing = backupOf(state)?.status === "running";
     const waits = (queued: QueueItem) => held || (queued.batch === true && listing);
-    let item = state.queue.find((queued) => queued.pace === "reader" && !waits(queued)) ?? (running ? null : state.queue.find((queued) => !waits(queued)) ?? null);
+    const ready = (queued: QueueItem) => !queued.swap && !waits(queued);
+    const swap = () => state.queue.find((queued) => queued.swap === true && !waits(queued)) ?? null;
+    const full = now - pacer.window.startedAt < WINDOW_MS && pacer.window.reads >= WINDOW_MAX_READS;
+    let item = state.queue.find((queued) => queued.pace === "reader" && ready(queued)) ?? null;
+    if (!item && running) {
+      item = full && running.purpose === "check" ? swap() : null;
+    } else if (!item) {
+      const slow = state.queue.find(ready) ?? null;
+      item = full ? swap() ?? slow : slow ?? swap();
+    }
     const lockedWork = item ? state.works[item.workId] : undefined;
     if (item && lockedWork?.restricted && !state.settings.locked) {
       this.#leftLocked(state, item, lockedWork);
@@ -1370,6 +1411,7 @@ export class KeepACopy {
     if (item && (item.attempts ?? 0) >= MAX_ATTEMPTS) {
       const code = item.lastFailure === "save" ? "save_failed" : "failed";
       const work = this.#keep(state, item.workId);
+      if (this.#swapMissed(state, item, work)) return 0;
       work.skipped = code;
       this.#wantDone(work);
       this.ports.skipped?.(item.workId, code);
@@ -1455,6 +1497,7 @@ export class KeepACopy {
     if (code === "format_off") {
       state.pacer.formatOff = state.settings.format;
       delete state.pacer.htmlFor;
+      this.#endSwaps(state);
     }
     const fromAO3 = answered && !NOT_AO3_FAILING.includes(code);
     state.pacer.stopped = { code, until: now + wait, ...(unavailable ? { unavailable: true as const } : {}), ...(fromAO3 ? { fromAO3: true as const } : {}) };
@@ -1463,6 +1506,7 @@ export class KeepACopy {
   #formatNotOffered(state: KeepState, now: number, seen: boolean): void {
     state.pacer.formatOff = state.settings.format;
     delete state.pacer.htmlFor;
+    this.#endSwaps(state);
     const stopped = state.pacer.stopped;
     if (stopped && stopped.code !== "format_off" && stopped.until > now) return;
     state.pacer.stopped = { code: "format_off", until: now + FORMAT_OFF_MS, ...(seen ? { fromAO3: true as const } : {}) };
@@ -1474,9 +1518,48 @@ export class KeepACopy {
     if (state.pacer.stopped?.code === "format_off") state.pacer.stopped = null;
   }
 
-  #htmlInstead(state: KeepState): void {
+  #htmlInstead(state: KeepState, working?: string): void {
     this.#formatOffered(state);
     state.pacer.htmlFor = state.settings.format;
+    this.#endSwaps(state, working);
+  }
+
+  #endSwaps(state: KeepState, working?: string): void {
+    state.queue = state.queue.filter((queued) => !queued.swap || queued.workId === working || queued.workId === state.pending?.workId);
+  }
+
+  #offered(state: KeepState): void {
+    this.#formatOffered(state);
+    if (this.ports.ownerLists) return;
+    const format = state.settings.format;
+    const now = this.ports.clock.now();
+    const after = state.swapAfter ?? 0;
+    if (after > now && after - now <= SWAP_AGAIN_MS) return;
+    const queued = new Set(state.queue.map((each) => each.workId));
+    for (const work of Object.values(state.works)) {
+      if (!work.copy || work.updatesOff || work.skipped || queued.has(work.workId) || !swapDue(work.copy, format, now)) continue;
+      if (work.restricted && !(state.settings.locked && state.user && !state.signedOutSeen)) continue;
+      state.queue.push({ workId: work.workId, pace: "reader", swap: true });
+    }
+  }
+
+  #swaps(copy: Copy | null, version: string, format: CopyFormat): boolean {
+    return !this.ports.ownerLists && copy !== null && copy.updatedAt === version && swapDue(copy, format, this.ports.clock.now());
+  }
+
+  #swapMissed(state: KeepState, item: QueueItem, work: KeptWork): boolean {
+    const copy = work.copy;
+    if (!item.swap || !copy || !standsIn(copy, state.settings.format)) return false;
+    const now = this.ports.clock.now();
+    work.copy = { ...copy, swap: { tries: (copy.swap?.tries ?? 0) + 1, at: now } };
+    this.#drop(state, item.workId);
+    state.swapMisses = (state.swapMisses ?? 0) + 1;
+    if (state.swapMisses >= SWAP_MISSES_MAX) {
+      delete state.swapMisses;
+      state.swapAfter = now + SWAP_AGAIN_MS;
+      this.#endSwaps(state);
+    }
+    return true;
   }
 
   #htmlOf(page: WorkPageRead): DownloadLink | undefined {
@@ -1546,13 +1629,17 @@ export class KeepACopy {
       const named = chosen !== undefined || mine?.unread?.includes(format) === true;
       const html = mine && !named ? this.#htmlOf(mine) : undefined;
       if (mine && !named && !html) return { kind: "stop", code: "format_off", waitMs: null };
-      if (mine && named) this.#formatOffered(state);
-      else if (mine) this.#htmlInstead(state);
+      if (mine && named) this.#offered(state);
+      else if (mine) this.#htmlInstead(state, item.workId);
       const link = chosen ?? html;
       if (!mine || !link) return skip("no_download");
       this.#keep(state, item.workId, mine);
       const copy = work.copy;
-      if (copy?.updatedAt === link.updatedAt && (serves(copy, format) || (link === html && copy.format === "html"))) {
+      const swap = link === chosen && this.#swaps(copy, link.updatedAt, format);
+      if (swap) item.swap = true;
+      else if (copy?.updatedAt !== link.updatedAt) delete item.swap;
+      else if (this.#swapMissed(state, item, work)) return verdict;
+      if (!swap && copy?.updatedAt === link.updatedAt && (serves(copy, format) || (link === html && copy.format === "html"))) {
         if (link === html && copy.inPlaceOf !== format) work.copy = { ...copy, inPlaceOf: format };
         this.#wantDone(work);
         this.#drop(state, item.workId);
@@ -1585,6 +1672,7 @@ export class KeepACopy {
 
   #skipper(state: KeepState, item: QueueItem, work: KeptWork): (code: SkipCode) => Verdict {
     return (code) => {
+      if (code !== "gone" && this.#swapMissed(state, item, work)) return { kind: "skip", code };
       work.skipped = code;
       this.#wantDone(work);
       this.ports.skipped?.(work.workId, code);
@@ -1628,7 +1716,10 @@ export class KeepACopy {
     if (index?.workId !== work.workId || index.signedIn !== true) return skip("no_download");
     this.#keep(state, work.workId, { title: index.title, author: index.author });
     const version = lockedVersion(index);
-    if (work.copy?.updatedAt === version && (serves(work.copy, state.settings.format) || work.copy.format === format)) {
+    const swap = format === state.settings.format && this.#swaps(work.copy, version, format);
+    if (swap) item.swap = true;
+    else delete item.swap;
+    if (!swap && work.copy?.updatedAt === version && (serves(work.copy, state.settings.format) || work.copy.format === format)) {
       if (!serves(work.copy, state.settings.format)) work.copy = { ...work.copy, inPlaceOf: state.settings.format };
       if (item.listed !== undefined) work.listed = item.listed;
       this.#wantDone(work);
@@ -1706,6 +1797,7 @@ export class KeepACopy {
     }
     state.pacer.misses = 0;
     state.pacer.failedSaves = 0;
+    delete state.swapMisses;
     const work = this.#keep(state, pending.workId);
     const old = work.copy;
     const downloadId = result.downloadId ?? pending.downloadId;

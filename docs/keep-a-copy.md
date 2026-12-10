@@ -16,7 +16,7 @@ This page is also its privacy policy. What it stores, and where it sends anythin
 
 Stories their authors have limited to signed-in AO3 users (locked on AO3) are left alone unless you tick "Copy locked stories" in the popup. It's off to begin with. While it's off, such a story is listed as skipped and nothing more is asked for it. Ticking the box copies the ones listed so far.
 
-Once a story is copied, opening it again later checks whether AO3's Download link has changed, even if you've since turned off what first copied it (a locked story only while its box is ticked). If the story has been updated, the file is fetched again and replaces the old one. Nothing is checked in the background on a timer: a copied story is only looked at again when you open it or run "Back up my lists" again.
+Once a story is copied, opening it again later checks whether AO3's Download link has changed, even if you've since turned off what first copied it (a locked story only while its box is ticked). If the story has been updated, the file is fetched again and replaces the old one. Nothing is checked in the background on a timer: a copied story is only looked at again when you open it, when you run "Back up my lists" again, or when an HTML copy is swapped for your format (below).
 
 On every other AO3 page it reads who is signed in from the page header and watches for those four buttons, and nothing else. It doesn't request tag, search or author pages, or follow links to find more stories.
 
@@ -28,7 +28,9 @@ For a story anyone can read, the address comes from the Download menu on the sto
 
 A locked story, if you've ticked the box for those, is different, because its page can't be read signed out and the extension doesn't request story pages with your sign-in. For these it requests the story's Chapter Index (`/works/<id>/navigate`) with your AO3 sign-in. The Download menu isn't read for these, so the extension puts the file's address together itself from the story's id and title, and requests the file signed out, as for any other story: once AO3 has made a story's file, it gives it to anyone who asks. If AO3 sends that request to its sign-in page instead, as it does when it hasn't made the file yet, the story is listed as skipped for now. It's tried again when you open the story, or the next time you run "Back up my lists". If you're signed out, these stories wait. They're copied when the extension next sees you sign in, or when you open the story yourself. Until a story is known to be locked it costs one more request, because its page is tried signed out first. With the box off, that one request is all it costs.
 
-If AO3's Download menu doesn't have the format you chose but does have HTML, the extension copies AO3's HTML download instead. AO3 makes that file itself and converts the other formats from it, so it's the least work for AO3. That copy is your copy of that version of the story: it isn't fetched again when your format comes back. When the extension next finds the story updated (you open it, or a backup finds it changed), the new copy is in your format if AO3 offers it by then, and the HTML file is removed, so there's one file per story. The format you chose stays as it is, and the popup says while new copies are HTML. Locked stories, if you copy them, are copied as HTML the same way while this lasts.
+If AO3's Download menu doesn't have the format you chose but does have HTML, the extension copies AO3's HTML download instead. AO3 makes that file itself and converts the other formats from it, so it's the least work for AO3. The format you chose stays as it is, and the popup says while new copies are HTML. Locked stories, if you copy them, are copied as HTML the same way while this lasts.
+
+When AO3 offers your format again, those HTML copies are swapped for it. The extension finds out from the Download menu of the next story page you open, or the next one it reads for a copy. It doesn't ask AO3 on a timer. It then goes through the HTML copies one story at a time, after anything else that's waiting and at the same pace: the story's page, then the file. The HTML file is removed once the new one is saved, so there's still one file per story. The browser only lets the extension remove a file that is still in its downloads list, so if you've cleared that list the HTML file stays beside the new one. The popup says how many are left and has a Pause button, and the toolbar icon shows the format's name until it's done. Pause holds all copying until you press Resume. If AO3 can't make the file for a story, its HTML copy stays, and that story is tried again a day later and after that once a week. After five in a row that AO3 can't make, the swapping stops for a day. A story that was updated in the meantime is copied in your format like any other update. If the menu goes back to HTML only, the swapping stops.
 
 A file is only saved if it's under 50 MB and is checked to be the format asked for, not an error page. An HTML file is only saved if it is AO3's own download of that very story: it has to start with AO3's preface, whose "Posted originally on the" line names that one story and no other, then have its chapters, and end as AO3's file ends. A waiting page, a sign-in page or a story's page is HTML too, and none of those is ever saved. HTML files over 32 MB aren't saved either.
 
@@ -56,7 +58,7 @@ Firefox opens its downloads panel for every file, and an extension can't stop th
 
 One request to AO3 at a time, each 6 to 7 seconds after the last one finished. A story that isn't open in a tab takes two requests (its page, then the file), or three the first time for a locked story, so a backup copies about four or five stories a minute.
 
-A backup is the one thing here that makes a lot of requests. Each page of a list is one request and shows 20 stories, and each story is two more. A thousand stories is about 2,050 requests over roughly three and three quarter hours. It carries on while the browser is open, picks up where it left off after a restart, and can be paused from the popup. A second backup reads the lists again, but only fetches stories it has no copy of or that have changed. The Subscriptions list doesn't show when a story changed, so a story that is only there is refreshed when you open it.
+A backup makes a lot of requests, and so does swapping HTML copies for your format, at two a story. Each page of a list is one request and shows 20 stories, and each story is two more. A thousand stories is about 2,050 requests over roughly three and three quarter hours. It carries on while the browser is open, picks up where it left off after a restart, and can be paused from the popup. A second backup reads the lists again, but only fetches stories it has no copy of or that have changed. The Subscriptions list doesn't show when a story changed, so a story that is only there is refreshed when you open it.
 
 ## When AO3 says no
 
@@ -98,7 +100,7 @@ Removing the extension removes all of this. Your files stay.
 | Permission | Why |
 |---|---|
 | `downloads` | Saving each file into the Downloads folder, replacing its own older copy of the same story, and checking that a save finished. |
-| `downloads.ui` (Chrome, Edge) | Hiding the browser's download bubble while a copy is saving and during a backup, so it doesn't pop up for every file. While it's hidden it's hidden for your other downloads too. After a single copy it's shown again within a couple of seconds of the file being saved, and after a backup when the backup ends, pauses or is stopped by AO3. |
+| `downloads.ui` (Chrome, Edge) | Hiding the browser's download bubble while a copy is saving, during a backup and while HTML copies are swapped for your format, so it doesn't pop up for every file. While it's hidden it's hidden for your other downloads too. After a single copy it's shown again within a couple of seconds of the file being saved, and after a backup when the backup ends, pauses or is stopped by AO3. |
 | `offscreen` (Chrome, Edge) | Chrome's background script can't hold a file to hand to the downloads API, so a hidden page holds it until it's saved. |
 | `alarms` | Waking once a minute, so a queue carries on when no AO3 page is open. |
 | `storage` | Only used if the browser's IndexedDB isn't available. |
@@ -115,6 +117,10 @@ Removing the extension removes all of this. Your files stay.
 To build it yourself: `npm ci`, then `npm run build:keep-a-copy`, and load `dist/keep-a-copy-chrome` or `dist/keep-a-copy-firefox` as described in the [README](../README.md#trying-it-in-your-browser).
 
 ## Changes
+
+### 1.0.2
+
+- HTML copies saved while AO3 wasn't offering your format are swapped for it once AO3 offers it again, including copies 1.0.1 made. The popup says how many are left and has a Pause button, and the toolbar icon shows the format's name while it runs.
 
 ### 1.0.1
 

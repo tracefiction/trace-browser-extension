@@ -85,6 +85,22 @@ function renderBackup(view: PopupView): void {
   toggle.classList.toggle("fill", !running);
 }
 
+function renderSwap(view: PopupView): void {
+  const { swap, held } = view;
+  const format = view.settings.format.toUpperCase();
+  const copies = swap ? `${number.format(swap.left)} HTML ${swap.left === 1 ? "copy" : "copies"}` : "";
+  byId("swapBlock").dataset.state = held ? "stopped" : "running";
+  byId("swapEyebrow").textContent = held ? "Paused" : `AO3 is offering ${format} again`;
+  byId("swapCount").textContent = !held ? `Swapping ${copies}` : swap ? `${copies} left to swap` : "Copying is paused";
+  const carries = `It carries on while ${view.canHideDownloads ? "Chrome" : "Firefox"} is open.`;
+  byId("swapLine").textContent = held ? "Nothing is copied until you resume."
+    : !swap || swap.estimateMs === null ? carries
+    : `${roughDuration(swap.estimateMs)} at AO3's pace. ${carries}`;
+  const toggle = byId("swapToggle");
+  toggle.textContent = held ? "Resume" : "Pause";
+  toggle.classList.toggle("fill", held);
+}
+
 function renderSkipped(view: PopupView): void {
   const locked = count(view, LOCKED);
   const left = count(view, LEFT_LOCKED);
@@ -108,7 +124,9 @@ function render(view: PopupView): void {
   const on = view.settings.enabled;
   const skipped = Object.values(view.skipped).reduce((sum, each) => sum + (each ?? 0), 0);
   const stopped = view.stopped;
-  const folded = view.backup !== null || stopped !== null;
+  const swapping = view.held === true || (!!view.swap && view.backup === null);
+  const busy = view.backup !== null || stopped !== null;
+  const folded = busy || swapping;
   if (!on || (screen === "skipped" && skipped === 0) || (screen === "triggers" && !folded)) screen = "home";
   const home = screen === "home";
 
@@ -144,6 +162,8 @@ function render(view: PopupView): void {
   show("htmlInstead", on && home && view.htmlInstead && stopped === null);
   show("backupBlock", on && home && view.backup !== null);
   renderBackup(view);
+  show("swapBlock", on && home && swapping);
+  renderSwap(view);
 
   const settings = on && (screen === "triggers" || (home && !folded));
   show("triggers", settings);
@@ -154,7 +174,7 @@ function render(view: PopupView): void {
     box.checked = view.settings.triggers[box.dataset.trigger as Trigger] === true;
   }
   byId<HTMLSelectElement>("format").value = view.settings.format;
-  show("backupStart", on && home && !folded);
+  show("backupStart", on && home && !busy && !view.held);
   show("panelTip", on && home && !view.canHideDownloads);
   byId("backupCaption").textContent = needsSignIn ? "Open any AO3 page while signed in first, then try again." : "Bookmarks, Marked for Later and Subscriptions.";
   show("skippedRow", on && home && !folded && skipped > 0);
@@ -193,6 +213,10 @@ if (runtime) {
   });
   byId("backupToggle").addEventListener("click", async () => {
     await send({ type: latest?.backup?.state === "running" ? KEEP_A_COPY_MESSAGE.stopBackup : KEEP_A_COPY_MESSAGE.resumeBackup });
+    await refresh();
+  });
+  byId("swapToggle").addEventListener("click", async () => {
+    await send({ type: latest?.held ? KEEP_A_COPY_MESSAGE.resume : KEEP_A_COPY_MESSAGE.pause });
     await refresh();
   });
   byId("tryAgain").addEventListener("click", async () => {

@@ -1865,6 +1865,11 @@ test("Keep a Copy first copy shows time left and can be paused", async () => {
   const done = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, storageState: { prefKeepACopyEnabled: true }, keepACopy: view });
   await flush();
   assert.equal(done.document.getElementById("popup-keep-a-copy-actions").hidden, true, "nothing to pause once the first copy is done");
+
+  view.swap = { left: 12, estimateMs: null };
+  const swapping = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, storageState: { prefKeepACopyEnabled: true }, keepACopy: view });
+  await flush();
+  assert.equal(swapping.document.getElementById("popup-keep-a-copy-actions").hidden, false, "a swap can be paused");
 });
 
 test("Keep a Copy is hidden until the server turns it on, and on Firefox for Android", async () => {
@@ -1901,6 +1906,9 @@ test("Keep a Copy line shows the count or AO3 status", async () => {
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "unreadable", until } }, "Several stories in a row couldn’t be copied. Copying starts again at 14:05."],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: { code: "format_off", until, fromAO3: true } }, "AO3 isn’t offering EPUB downloads right now"],
     [{ kept: 340, withCopy: 312, lastCopyAt: until, stopped: null, htmlInstead: true }, "Saving HTML copies while AO3 isn’t offering EPUB · 312 of 340"],
+    [{ kept: 340, withCopy: 340, lastCopyAt: until, stopped: null, swap: { left: 1204, estimateMs: null } }, "AO3 is offering EPUB again · swapping 1,204 HTML copies"],
+    [{ kept: 340, withCopy: 340, lastCopyAt: until, stopped: null, swap: { left: 1, estimateMs: null } }, "AO3 is offering EPUB again · swapping 1 HTML copy"],
+    [{ kept: 340, withCopy: 340, lastCopyAt: until, stopped: null, held: true, swap: { left: 3, estimateMs: null } }, "Paused · 340 of 340 stories"],
   ]) {
     const h = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, keepACopy: view });
     await flush();

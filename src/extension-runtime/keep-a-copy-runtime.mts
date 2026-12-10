@@ -25,6 +25,7 @@ const TRIGGERS: readonly (Trigger | "visit")[] = ["bookmark", "later", "subscrib
 const FILE_TIMEOUT_MS = 120_000;
 const SETTLE_WAIT_MS = 20_000;
 const ALARM = "keep-a-copy";
+const BADGE_COLOR = "#B3201B";
 const TIMER_MAX_MS = 25_000;
 
 interface DownloadItem {
@@ -46,6 +47,10 @@ export interface Extension {
     onMessage: { addListener(listener: (message: unknown, sender: { id?: string; url?: string }, respond: (value: unknown) => void) => boolean | void): void };
   };
   storage: { local: { get(key: string): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void> } };
+  action?: {
+    setBadgeText(details: { text: string }): Promise<void> | void;
+    setBadgeBackgroundColor?(details: { color: string }): Promise<void> | void;
+  };
   alarms: {
     create(name: string, info: { periodInMinutes: number }): void;
     get?(name: string): Promise<unknown>;
@@ -174,6 +179,7 @@ export interface KeepACopyOptions {
   readonly defaults?: Settings;
   readonly answers?: readonly KeepMessage[];
   readonly idleAlarm?: boolean;
+  readonly badge?: boolean;
   readonly scope?: Scope;
   readonly store?: Pick<IndexedDbKeepStore, "read" | "write"> & Partial<Pick<IndexedDbKeepStore, "readCore" | "scopes">>;
   readonly offscreenDocument?: string;
@@ -298,6 +304,21 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
     if (on) void ensureAlarm(extension.alarms, ALARM, 1).catch(() => undefined);
     else void Promise.resolve(extension.alarms.clear?.(ALARM)).catch(() => undefined);
   };
+  let badge: string | null = null;
+  let marking = Promise.resolve();
+  const mark = () => {
+    const action = options.badge ? extension.action : undefined;
+    if (!action) return;
+    marking = marking.then(async () => {
+      const text = (await engine.swapping())?.toUpperCase() ?? "";
+      if (text === badge) return;
+      if (text) await action.setBadgeBackgroundColor?.({ color: BADGE_COLOR });
+      await action.setBadgeText({ text });
+      badge = text;
+    }).catch(() => {
+      badge = null;
+    });
+  };
   const run = async () => {
     if (running) return;
     running = true;
@@ -314,6 +335,7 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
     } catch {
     } finally {
       running = false;
+      mark();
     }
   };
 
@@ -358,6 +380,7 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
         return null;
       }
       void run();
+      mark();
       return { ...(await engine.view()), canHideDownloads: canHide() };
     };
     handle().then(respond, () => respond(null));

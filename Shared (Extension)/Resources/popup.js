@@ -723,6 +723,8 @@ function keepACopyLine(view) {
   if (view.stopped) return `Paused by AO3 until ${keepACopyTime(view.stopped.until)}`;
   if (kept === 0) return KEEP_A_COPY_OFF_LINE;
   if (view.htmlInstead === true) return `Saving HTML copies while AO3 isn’t offering EPUB · ${count}`;
+  const swaps = Math.max(0, Number(view.swap?.left) || 0);
+  if (swaps > 0) return `AO3 is offering EPUB again · swapping ${swaps.toLocaleString("en-US")} HTML ${swaps === 1 ? "copy" : "copies"}`;
   const left = Number(view.first?.estimateMs);
   if (view.first && Number.isFinite(left) && left > 0) return `${count} ${kept === 1 ? "story" : "stories"} · ${keepACopyDuration(left)} left`;
   const last = Number(view.lastCopyAt) > 0 ? ` · last copy ${keepACopyWhen(view.lastCopyAt)}` : "";
@@ -738,7 +740,7 @@ function renderKeepACopyActions(view) {
   const pause = document.getElementById("popup-keep-a-copy-pause");
   if (!actions || !pause) return;
   const held = view?.held === true;
-  actions.hidden = !view || !(held || view.first);
+  actions.hidden = !view || !(held || view.first || view.swap);
   pause.textContent = held ? "Resume" : "Pause";
   pause.dataset.action = held ? "resume" : "pause";
 }

@@ -46,7 +46,7 @@ async function open(first, { onMessage } = {}) {
   return box;
 }
 
-const HOME_SECTIONS = ["off", "notice", "status", "backupBlock", "triggers", "formatRow", "backupStart", "skippedRow", "foldRow"];
+const HOME_SECTIONS = ["off", "notice", "status", "backupBlock", "swapBlock", "triggers", "formatRow", "backupStart", "skippedRow", "foldRow"];
 const shownOf = (box) => HOME_SECTIONS.filter((id) => box.shown(id));
 
 test("off shows one line and the footer", async () => {
@@ -191,6 +191,44 @@ test("HTML in place of the format is called out", async () => {
   stopped.done();
   const off = await open({ ...VIEW, htmlInstead: true, settings: { ...SETTINGS, enabled: false } });
   assert.equal(off.shown("htmlInstead"), false);
+  off.done();
+});
+
+test("a swap back to the format is announced and can be paused", async () => {
+  const swap = { left: 12, estimateMs: 12 * 13_000 };
+  const box = await open({ ...VIEW, held: false, swap });
+  assert.deepEqual(shownOf(box), ["status", "swapBlock", "backupStart", "foldRow"]);
+  assert.equal(box.text("swapEyebrow"), "AO3 is offering EPUB again");
+  assert.equal(box.text("swapCount"), "Swapping 12 HTML copies");
+  assert.equal(box.text("swapLine"), "About 3 minutes at AO3's pace. It carries on while Chrome is open.");
+  assert.equal(box.text("swapToggle"), "Pause");
+  box.view = { ...VIEW, held: true, swap: { left: 12, estimateMs: null } };
+  await box.click("swapToggle");
+  assert.equal(box.sent.some((message) => message.type === "KEEP_A_COPY_PAUSE"), true);
+  assert.equal(box.text("swapEyebrow"), "Paused");
+  assert.equal(box.text("swapCount"), "12 HTML copies left to swap");
+  assert.equal(box.text("swapLine"), "Nothing is copied until you resume.");
+  assert.equal(box.text("swapToggle"), "Resume");
+  box.view = { ...VIEW, held: false, swap };
+  await box.click("swapToggle");
+  assert.equal(box.sent.some((message) => message.type === "KEEP_A_COPY_RESUME"), true);
+  assert.equal(box.text("swapToggle"), "Pause");
+  box.done();
+  const one = await open({ ...VIEW, canHideDownloads: false, settings: { ...SETTINGS, format: "pdf" }, swap: { left: 1, estimateMs: null } });
+  assert.equal(one.text("swapEyebrow"), "AO3 is offering PDF again");
+  assert.equal(one.text("swapCount"), "Swapping 1 HTML copy");
+  assert.equal(one.text("swapLine"), "It carries on while Firefox is open.");
+  one.done();
+  const backing = await open({ ...VIEW, swap, backup: running });
+  assert.equal(backing.shown("swapBlock"), false);
+  backing.done();
+  const paused = await open({ ...VIEW, held: true, swap: null });
+  assert.deepEqual(shownOf(paused), ["status", "swapBlock", "foldRow"]);
+  assert.equal(paused.text("swapCount"), "Copying is paused");
+  assert.equal(paused.text("swapToggle"), "Resume");
+  paused.done();
+  const off = await open({ ...VIEW, swap, settings: { ...SETTINGS, enabled: false } });
+  assert.equal(off.shown("swapBlock"), false);
   off.done();
 });
 
