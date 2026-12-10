@@ -1720,6 +1720,7 @@ export class SessionRuntimeController {
     readonly overlay: AccountOverlay;
     readonly libraryCount: number | null;
     readonly keepACopy: boolean;
+    readonly keepACopyFilters: boolean;
   } | null> {
     await this.start();
     if (this.snapshot().state !== "connected") return null;
@@ -1730,6 +1731,7 @@ export class SessionRuntimeController {
       overlay: accountData.overlay,
       libraryCount: accountData.summary?.libraryCount ?? null,
       keepACopy: accountData.summary?.keepACopy === true,
+      keepACopyFilters: accountData.summary?.keepACopyFilters === true,
     });
   }
 

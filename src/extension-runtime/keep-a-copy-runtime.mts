@@ -179,6 +179,8 @@ export interface KeepACopyOptions {
   readonly offscreenDocument?: string;
   /** Keep a Copy's side of AO3 turns shared with the rest of this extension. */
   readonly turn?: Turn | null;
+  /** Told after a whole read of the reader's AO3 work subscriptions is stored (Trace's own extension). */
+  readonly subscriptionsRead?: () => void;
 }
 
 export interface KeepACopyInstall {
@@ -283,6 +285,7 @@ export function installKeepACopy(extension: Extension, options: KeepACopyOptions
     remove,
     quiet: (on) => setUi(!on),
     ...(turn ? { turn: () => turn.take(), answered: (wait: AO3Wait | null) => turn.give(wait) } : {}),
+    ...(options.subscriptionsRead ? { subscriptionsRead: options.subscriptionsRead } : {}),
   }, options.defaults, options.scope === undefined ? "" : options.scope);
 
   const repeated = repeatedMessage();

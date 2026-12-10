@@ -53,7 +53,7 @@ Trace's website can only ask the extension for its status and to save a first st
 ## What's stored where
 
 - The extension's IndexedDB: your session, the extension's key, its copy of your library, automatic progress saves waiting to be sent, and Keep a Copy's queue.
-- Extension local storage: preferences that aren't private, records of whether the scripts on AO3 and FanFiction.net are set up and working (with addresses, titles and account details stripped out), and how long the API check below is still good for.
+- Extension local storage: the AO3 work numbers Keep a Copy last got from Trace for your Keep a Copy filter, preferences that aren't private, records of whether the scripts on AO3 and FanFiction.net are set up and working (with addresses, titles and account details stripped out), and how long the API check below is still good for.
 - Extension storage also holds a waiting connect request, which is only an expiry time.
 - A tab's `sessionStorage`: on iPhone and iPad, the story key and times for a "saved" note, so a page that's replaced can finish showing it.
 - On iPhone and iPad, at most 32 event names and times, kept in extension local storage for working out problems on the device. It's only event names and times, and none of it is sent to Trace.
