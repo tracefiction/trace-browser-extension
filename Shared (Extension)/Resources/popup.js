@@ -31,6 +31,17 @@ const FREE_LIMIT_HEADS_UP_SHARE = 0.8;
 const FREE_LIMIT_HEADS_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
 const STORY_CONFIRMATION_PATIENCE_MS = 20000;
+// E03–E06: every connection or save failure in the popup says the same thing,
+// and only after Trace has retried (or reloaded the page) by itself.
+const POPUP_FAILURE = Object.freeze({
+  heading: "Trace couldn’t connect",
+  saveBody: "Nothing changed. Try again.",
+  loadBody: "Your Library hasn’t changed. Try again.",
+});
+const POPUP_RETRY_DELAYS_MS = Object.freeze([800, 2000]);
+const POPUP_RETRY_QUICK_MS = 5000;
+const LOST_PAGE_REREAD_MS = 400;
+const LOST_PAGE_RELOAD_SETTLE_MS = 4500;
 const AO3_WORKS_URL = "https://archiveofourown.org/works";
 const FFN_HOME_URL = "https://www.fanfiction.net/";
 const IOS_SIGN_IN_GUIDANCE =
@@ -204,6 +215,25 @@ let openTabsBusy = false;
 let nativeImportGeneration = 0;
 let readerImportOffered = null;
 let popupStorySavePending = false;
+let lostPageRecovery = null;
+
+function popupPause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Runs attempt() and, while it fails quickly with an error retryable()
+// accepts, runs it again after each of POPUP_RETRY_DELAYS_MS. A failure that
+// took longer than POPUP_RETRY_QUICK_MS (a page that timed out) isn't retried,
+// so the reader never waits for several timeouts. attempt() returns { ok, error }.
+async function withPopupRetries(attempt, retryable) {
+  for (let tries = 0; ; tries += 1) {
+    const started = Date.now();
+    const result = await attempt();
+    if (result?.ok || tries >= POPUP_RETRY_DELAYS_MS.length || !retryable(result?.error) ||
+        Date.now() - started > POPUP_RETRY_QUICK_MS) return result;
+    await popupPause(POPUP_RETRY_DELAYS_MS[tries]);
+  }
+}
 
 const fallbackStatus = {
   state: "signed_out",
@@ -1269,7 +1299,7 @@ function earnedAnnouncementForState(code, heading, detail) {
     case "still-saving": return "Still saving. Keep reading. If it’s not in your Library in a minute, reload this page.";
     case "finish-setup": return "Finish setup in the Trace app. Create an account or sign in, then come back.";
     case "connecting-account": return "Connecting to your account.";
-    case "account-unreachable": return "Trace couldn’t connect to your account. Open Trace, then come back.";
+    case "account-unreachable": return `${POPUP_FAILURE.heading}. Your Library hasn’t changed. Open Trace, then come back.`;
     case "open-a-story": return [heading, detail].filter(Boolean).join(" ");
     case "story-unavailable": return "This story isn’t available. Nothing was saved.";
     case "auto-save-off": return `Automatic saving is off. ${document.getElementById("popup-earned-record-title")?.textContent?.trim() || "This story"} is not in your Library.`;
@@ -1951,10 +1981,10 @@ function renderEarnedAccountUnreachable(story) {
     stateCode: "account-unreachable",
     glyph: "alert",
     glyphTone: "warning",
-    heading: "Trace couldn’t connect to your account",
-    lead: `Your Library is safe. Open Trace and check you’re signed in, then come back to ${story?.kind === "archive" ? "any story" : "this story"}.`,
+    heading: POPUP_FAILURE.heading,
+    lead: `Your Library hasn’t changed. Open Trace and check you’re signed in, then come back to ${story?.kind === "archive" ? "any story" : "this story"}.`,
   });
-  setEarnedResult("failure", "Trace couldn’t connect to your account.", "");
+  setEarnedResult("failure", `${POPUP_FAILURE.heading}.`, "Your Library hasn’t changed.");
   configureEarnedActions(
     { label: "Open Trace", action: "open_connect", emphasis: "primary" },
     { label: "Try again", action: "connect_account", emphasis: "tertiary" },
@@ -2327,8 +2357,8 @@ const FIRST_TAP_WORDS = Object.freeze({
   connecting: "Connecting to your account…",
   accountMissingHeading: "Open the Trace app first",
   accountMissingBody: "Safari doesn’t have your Trace sign-in yet. Open the Trace app, then come back and tap Trace again.",
-  accountUnreachableHeading: "Trace can’t reach your account right now",
-  accountUnreachableBody: "Check your connection, then try again.",
+  accountUnreachableHeading: POPUP_FAILURE.heading,
+  accountUnreachableBody: POPUP_FAILURE.loadBody,
   reconnectHeading: "Sign in again in the Trace app",
   reconnectBody: "Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again.",
   saveThisStory: "Save this story",
@@ -2360,12 +2390,12 @@ const FIRST_TAP_WORDS = Object.freeze({
   stillUnknownBody: "Look for it in your Library in the Trace app, or check again later.",
   unavailableHeading: "This story isn’t available",
   unavailableBody: "It may be deleted or locked, so Trace can’t read it.",
-  notSentHeading: "The save wasn’t sent",
-  notSentBody: "This tap added nothing to your Library.",
+  notSentHeading: POPUP_FAILURE.heading,
+  notSentBody: POPUP_FAILURE.saveBody,
   notInLibraryHeading: "This story isn’t in your Library",
   notInLibraryBody: "Trace checked and didn’t find it.",
-  refusedHeading: "Trace couldn’t save this story",
-  refusedBody: "It wasn’t added to your Library. Try again in a moment.",
+  refusedHeading: POPUP_FAILURE.heading,
+  refusedBody: POPUP_FAILURE.saveBody,
   allowedKicker: "AO3 and FanFiction.net allowed",
   allowedHeading: "Trace now saves as you read",
   allowedBody: "Any story you open on AO3 or FanFiction.net is saved, with the chapter you’re on. Find them in the Trace app.",
@@ -3949,7 +3979,7 @@ function renderKernelSnapshot(snapshot) {
     connecting: "Checking Trace…",
     verifying: "Checking Trace…",
     connected: "Trace is on",
-    degraded: "Trace is temporarily offline",
+    degraded: POPUP_FAILURE.heading,
     reconnect_required: otherAccount ? "This browser was signed in to another account" : `${connectVerb} Trace`,
   };
   const glyphs = {
@@ -3993,7 +4023,7 @@ function renderKernelSnapshot(snapshot) {
     } else if (reason === "runtime_unavailable") {
       lead = "Trace couldn’t start properly in this browser. Try again in a moment.";
     } else {
-      lead = "Your Library is safe. Check your connection and try again.";
+      lead = POPUP_FAILURE.loadBody;
     }
   } else if (state === "connected") {
     lead = "Trace saves the chapter you’re on for stories you read on AO3 and FanFiction.net in this browser.";
@@ -4033,7 +4063,7 @@ function renderKernelSnapshot(snapshot) {
     delete ctaEl.dataset.unlimited;
     ctaEl.textContent = actions.primary ? labels[actions.primary] : "";
     ctaEl.dataset.sessionAction = actions.primary || "";
-    ctaEl.dataset.emphasis = actions.primary === "cancel" || actions.primary === "retry" ? "tertiary" : "primary";
+    ctaEl.dataset.emphasis = actions.primary === "cancel" ? "tertiary" : "primary";
   }
   if (secondaryActionEl) {
     secondaryActionEl.hidden = actions.secondary == null;
@@ -4290,10 +4320,16 @@ function closePopupStatusMenu(returnFocus = false) {
 
 function popupStatusErrorCopy(error) {
   if (error === "auth_expired" || error === "not_authenticated") return "Status wasn’t changed. Reconnect Trace, then try again.";
-  if (error === "rate_limited") return "Status wasn’t changed. Try again soon.";
   if (error === "free_limit_reached") return "Status wasn’t changed. Your Library is full.";
   if (error === "finish_qualification_disabled") return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
-  return "Status wasn’t changed. Try again.";
+  return `${POPUP_FAILURE.heading}. ${POPUP_FAILURE.saveBody}`;
+}
+
+// Setting a status twice lands the same way, so any failure that isn't about
+// the account, the Library limit or the request itself is retried.
+function popupStatusRetryable(error) {
+  return !["auth_expired", "not_authenticated", "free_limit_reached",
+    "finish_qualification_disabled", "invalid_status_request"].includes(error);
 }
 
 function setPopupStatusError(copy) {
@@ -4328,15 +4364,21 @@ async function choosePopupReaderStatus(state, nextStatus) {
   if (control) control.disabled = true;
   menu?.querySelectorAll("button").forEach((item) => { item.disabled = true; });
   try {
-    const tab = await queryActiveTab();
-    if (!tab || !Number.isInteger(tab.id) || !entry.entryId) throw new Error("invalid_status_request");
-    const response = await sendTabMessage(tab.id, {
-      type: "TRACE_POPUP_SET_READER_STATUS",
-      status: nextStatus,
-      entry: { entryId: entry.entryId, status: entry.status,
-        readerStatus: entry.readerStatus, canonicalReaderStatus: entry.canonicalReaderStatus,
-        chapters: entry.chapters },
-    });
+    const response = await withPopupRetries(async () => {
+      try {
+        const tab = await queryActiveTab();
+        if (!tab || !Number.isInteger(tab.id) || !entry.entryId) return { ok: false, error: "invalid_status_request" };
+        return (await sendTabMessage(tab.id, {
+          type: "TRACE_POPUP_SET_READER_STATUS",
+          status: nextStatus,
+          entry: { entryId: entry.entryId, status: entry.status,
+            readerStatus: entry.readerStatus, canonicalReaderStatus: entry.canonicalReaderStatus,
+            chapters: entry.chapters },
+        })) || { ok: false, error: "update_failed" };
+      } catch (failure) {
+        return { ok: false, error: failure?.message || "update_failed" };
+      }
+    }, popupStatusRetryable);
     if (!response || !response.ok) throw new Error(response?.error || "update_failed");
     const chapters = entry.chapters ? { ...entry.chapters } : null;
     if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
@@ -4449,9 +4491,9 @@ function renderPageReconnect() {
   stopStoryConfirmation();
   closePopupStatusMenu();
   setEarnedCopy({ stateCode: "reconnect-page", glyph: "alert", glyphTone: "warning",
-    heading: "Reload this page to keep going",
-    lead: "Trace lost its connection to this tab. Reload the page to keep reading with Trace." });
-  setEarnedResult("failure", "Reload this page to keep going.", "");
+    heading: POPUP_FAILURE.heading,
+    lead: "Nothing changed. Reload the page to try again." });
+  setEarnedResult("failure", `${POPUP_FAILURE.heading}.`, "Nothing changed. Reload the page to try again.");
   configureEarnedActions({ label: "Reload page", action: "reconnect_page", emphasis: "primary" });
   const importButton = document.getElementById("popup-import");
   if (importButton) importButton.hidden = true;
@@ -4471,8 +4513,60 @@ async function reloadDisconnectedPage() {
     for (const ms of [500, 1500, 3000]) setTimeout(requestKernelPopupState, ms);
   } catch {
     renderPageReconnect();
-    setEarnedResult("failure", "The page couldn’t reload. Try again.", "");
   }
+}
+
+// A typed comment or search would be lost on reload, so Trace reloads by
+// itself only when it can see the page holds no typed text.
+async function pageHasTypedText(tabId) {
+  try {
+    const results = await extensionPromiseCall(ext.scripting, "executeScript", [{
+      target: { tabId },
+      func: () => Array.from(document.querySelectorAll(
+        "textarea, input:not([type]), input[type='text'], input[type='search'], [contenteditable='true']",
+      )).some((field) => String(field.value ?? field.textContent ?? "").trim() !== ""),
+    }]);
+    return !(Array.isArray(results) && results[0] && results[0].result === false);
+  } catch {
+    return true;
+  }
+}
+
+// The page stopped answering (after an update, or from the back-forward
+// cache). Ask again, then reload it once without asking, before saying so.
+async function recoverLostPage(state) {
+  if (lostPageRecovery) {
+    if (lostPageRecovery.settling) renderEarnedCheckingLibrary();
+    else renderPageReconnect();
+    return;
+  }
+  const recovery = { settling: true };
+  lostPageRecovery = recovery;
+  renderEarnedCheckingLibrary();
+  await popupPause(LOST_PAGE_REREAD_MS);
+  if (lostPageRecovery !== recovery) return;
+  const again = await readActiveStoryIdentity();
+  if (lostPageRecovery !== recovery) return;
+  if (!again?.pageUnavailable) {
+    recovery.settling = false;
+    void renderReaderView(state);
+    return;
+  }
+  try {
+    const tab = await queryActiveTab();
+    if (!Number.isInteger(tab?.id) || !classifyEarnedPage(tab.url).ok) throw new Error("no_page");
+    if (await pageHasTypedText(tab.id)) throw new Error("typed_text");
+    await extensionPromiseCall(ext.tabs, "reload", [tab.id]);
+  } catch {
+    recovery.settling = false;
+    if (lostPageRecovery === recovery) renderPageReconnect();
+    return;
+  }
+  for (const ms of [500, 1500, 3000]) setTimeout(requestKernelPopupState, ms);
+  setTimeout(() => {
+    recovery.settling = false;
+    if (lostPageRecovery === recovery) requestKernelPopupState();
+  }, LOST_PAGE_RELOAD_SETTLE_MS);
 }
 
 async function renderReaderView(state) {
@@ -4489,7 +4583,7 @@ async function renderReaderView(state) {
 
   const identity = ["supported_story", "supported_archive"].includes(activeTab.kind)
     ? await readActiveStoryIdentity() : null;
-  if (identity?.pageUnavailable) { renderPageReconnect(); return; }
+  if (identity?.pageUnavailable) { void recoverLostPage(state); return; }
   const storySaved = activeTab.kind === "supported_story" && state.activeWork?.status === "saved";
   if (state.capacity?.blocked === true && !storySaved) {
     stopStoryConfirmation();
@@ -4624,12 +4718,18 @@ function bindPreferenceControls() {
 
 let popupSaveStoryContext = null;
 
-function popupSaveFailureCopy(error) {
-  if (error === "free_limit_reached") return "Your Library is full.";
-  if (error === "auth_expired" || error === "not_authenticated") return "Trace needs to reconnect first.";
-  if (error === "rate_limited") return "Trace is busy. Try again in a moment.";
-  if (error === "page_unavailable" || error === "no_active_tab") return "Trace couldn’t reach this page.";
-  return "Trace couldn’t reach your Library.";
+function popupSaveFailure(error) {
+  if (error === "free_limit_reached") return { title: "Your Library is full", detail: "This story wasn’t added." };
+  if (error === "auth_expired" || error === "not_authenticated") {
+    return { title: "Trace needs to reconnect", detail: "Nothing changed. Open Trace to reconnect." };
+  }
+  return { title: POPUP_FAILURE.heading, detail: POPUP_FAILURE.saveBody };
+}
+
+// Only errors where the save never reached Trace, or Trace turned it away
+// before saving, are sent again: an unknown outcome is never re-sent.
+function popupSaveRetryable(error) {
+  return error === "rate_limited" || error === "no_active_tab" || error === "message_unavailable";
 }
 
 function renderPopupSaveStory(context, phase, error = "") {
@@ -4641,7 +4741,7 @@ function renderPopupSaveStory(context, phase, error = "") {
     heading: "Automatic saving is off",
     record: { title: identity?.title || "This story", byline: storyByline(identity, story),
       label: "Not in your Library", status: "SAVED" },
-    failure: failed ? { title: "Nothing was saved", detail: popupSaveFailureCopy(error) } : null,
+    failure: failed ? popupSaveFailure(error) : null,
   });
   if (phase === "saving") {
     setEarnedResult("checking", "Saving this story.", "");
@@ -4651,8 +4751,8 @@ function renderPopupSaveStory(context, phase, error = "") {
     );
     return;
   }
-  setEarnedResult(failed ? "failure" : "checking", failed ? "Nothing was saved." : "",
-    failed ? popupSaveFailureCopy(error) : "");
+  setEarnedResult(failed ? "failure" : "checking", failed ? `${popupSaveFailure(error).title}.` : "",
+    failed ? popupSaveFailure(error).detail : "");
   configureEarnedActions(
     { label: failed ? "Try again" : "Save this story", action: "save_story", emphasis: "primary" },
     { label: "Turn automatic saving on", action: "enable_auto_track", emphasis: "tertiary" },
@@ -4665,9 +4765,16 @@ async function saveStoryFromPopup() {
   const context = popupSaveStoryContext || { identity: null, story: { ok: true, site: "AO3" } };
   renderPopupSaveStory(context, "saving");
   try {
-    const tab = await queryActiveTab();
-    if (!tab || !Number.isInteger(tab.id)) throw new Error("no_active_tab");
-    const response = await sendTabMessage(tab.id, { type: "TRACE_POPUP_QUICK_ADD" });
+    let tab = null;
+    const response = await withPopupRetries(async () => {
+      try {
+        tab = await queryActiveTab();
+        if (!tab || !Number.isInteger(tab.id)) return { ok: false, error: "no_active_tab" };
+        return (await sendTabMessage(tab.id, { type: "TRACE_POPUP_QUICK_ADD" })) || { ok: false, error: "save_failed" };
+      } catch (failure) {
+        return { ok: false, error: failure?.message || "save_failed" };
+      }
+    }, popupSaveRetryable);
     if (!response || !response.ok) throw new Error(response?.error || "save_failed");
     const story = classifyEarnedPage(tab.url);
     watchForConfirmedStory(story, {

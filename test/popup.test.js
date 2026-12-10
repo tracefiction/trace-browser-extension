@@ -1521,10 +1521,10 @@ test("popup retries a missing session reply a few times", async () => {
   );
   assert.equal(
     h.document.getElementById("popup-status").textContent,
-    "Trace is temporarily offline",
+    "Trace couldn’t connect",
   );
   assert.equal(h.document.getElementById("popup-cta").textContent, "Try again");
-  assert.equal(h.document.getElementById("popup-cta").dataset.emphasis, "tertiary");
+  assert.equal(h.document.getElementById("popup-cta").dataset.emphasis, "primary", "Try again is the page's one main button");
   assert.equal(h.document.body.dataset.tracePopupState, "degraded");
 });
 
@@ -2269,7 +2269,7 @@ function earnedHeading(h) {
 }
 
 const CONNECTING = "Connecting to your account…";
-const COULD_NOT_CONNECT = "Trace couldn’t connect to your account";
+const COULD_NOT_CONNECT = "Trace couldn’t connect";
 const NO_ACCOUNT = "Finish setup in the Trace app";
 
 async function assertBackOff(h) {
@@ -2619,7 +2619,7 @@ test("setup stops with Open Trace if the account never arrives", async () => {
   const { h } = await setupPopupWaitingOnAccount(Array(8).fill(UNREADABLE_REPLY));
   await assertBackOff(h);
   assert.equal(earnedHeading(h), COULD_NOT_CONNECT);
-  assert.match(h.document.getElementById("popup-earned-lead").textContent, /^Your Library is safe\. Open Trace and check you’re signed in, then come back to this story\.$/);
+  assert.match(h.document.getElementById("popup-earned-lead").textContent, /^Your Library hasn’t changed\. Open Trace and check you’re signed in, then come back to this story\.$/);
   assert.doesNotMatch(earnedText(h), /Create an account|Finish setup|Still confirming/);
   assert.equal(h.document.getElementById("popup-earned-primary").textContent, "Open Trace");
   await pass(h, 10 * 60_000);
@@ -3603,8 +3603,7 @@ test("auto-save-off confirmed save refreshes the reader after CSS changes", asyn
   assert.equal(h.document.body.dataset.tracePopupStateCode, "in-library");
 });
 
-test("disconnected cached story offers Reload page", async () => {
-  const response = { ok: false, error: "page_unavailable" };
+function lostPageHarness(response, typedText) {
   const h = createPopupHarness({ sessionMode: "kernel", promiseRuntime: true,
     earnedPermissionOnboarding: true, defaultTabResponse: response, grantedOrigins: [...FULL_EARNED_ORIGINS],
     storageState: { traceEarnedPermissionOnboardingV1: { completedAt: 1 } },
@@ -3612,8 +3611,25 @@ test("disconnected cached story offers Reload page", async () => {
     popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
       activeTab: { kind: "supported_story", site: "ao3" },
       activeWork: { status: "saved", entry: { canonicalReaderStatus: "READING" } } } });
+  if (typeof typedText === "boolean") {
+    h.evaluate("ext.scripting").executeScript = (injection) => {
+      h.injections.push(injection);
+      return Promise.resolve([{ result: typedText }]);
+    };
+  }
+  return h;
+}
+
+test("disconnected cached story offers Reload page", async () => {
+  const response = { ok: false, error: "page_unavailable" };
+  const h = lostPageHarness(response);
   for (let i = 0; i < 8; i++) await flush();
-  assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Reload this page to keep going");
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "checking", "Trace asks the page again first");
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, [], "Trace can't see the page has no typed text, so it doesn't reload by itself");
+  assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Trace couldn’t connect");
+  assert.equal(h.document.getElementById("popup-earned-lead").textContent, "Nothing changed. Reload the page to try again.");
   const button = h.document.getElementById("popup-earned-primary");
   assert.equal(button.textContent, "Reload page");
   assert.equal(button.dataset.emphasis, "primary");
@@ -3624,6 +3640,88 @@ test("disconnected cached story offers Reload page", async () => {
   assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Recovered story");
   assert.equal(h.permissionRequests.length, 0);
   h.window.close();
+});
+
+test("a page that lost Trace and answers again needs no message (E03–E06)", async () => {
+  const response = { ok: false, error: "page_unavailable" };
+  const h = lostPageHarness(response, false);
+  for (let i = 0; i < 8; i++) await flush();
+  Object.assign(response, { ok: true, error: undefined, title: "Recovered story", site: "AO3" });
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, []);
+  assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Recovered story");
+  assert.doesNotMatch(h.document.body.textContent, /couldn’t connect/);
+});
+
+test("a page that lost Trace is reloaded once by itself when nothing is typed (E03–E06)", async () => {
+  const response = { ok: false, error: "page_unavailable" };
+  const h = lostPageHarness(response, false);
+  for (let i = 0; i < 8; i++) await flush();
+  h.advance(400);
+  for (let i = 0; i < 8; i++) await flush();
+  h.advance(1500);
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, [7], "reloaded without asking");
+  assert.equal(h.injections.length, 1, "after checking the page for typed text");
+  assert.notEqual(h.document.body.dataset.tracePopupStateCode, "reconnect-page", "no message while the page reloads");
+
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, [7], "only once");
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "reconnect-page", "the one message when it still fails");
+  assert.equal(h.document.getElementById("popup-earned-heading").textContent, "Trace couldn’t connect");
+  assert.equal(h.document.getElementById("popup-earned-primary").textContent, "Reload page");
+  assert.equal(h.document.getElementById("popup-earned-secondary").hidden, true, "one action");
+});
+
+test("a page with typed text is never reloaded by itself (E03–E06)", async () => {
+  const h = lostPageHarness({ ok: false, error: "page_unavailable" }, true);
+  for (let i = 0; i < 8; i++) await flush();
+  h.runTimeouts();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(h.reloads, []);
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "reconnect-page");
+});
+
+test("popup save and status retry by themselves before one message (E03–E06)", () => {
+  const h = createPopupHarness();
+  assert.deepEqual([...h.evaluate("POPUP_RETRY_DELAYS_MS")], [800, 2000]);
+  assert.equal(h.evaluate("popupSaveRetryable('rate_limited')"), true);
+  assert.equal(h.evaluate("popupSaveRetryable('page_unavailable')"), false, "a save that may have landed is never re-sent");
+  assert.equal(h.evaluate("popupSaveRetryable('save_failed')"), false);
+  assert.equal(h.evaluate("popupStatusRetryable('page_unavailable')"), true);
+  assert.equal(h.evaluate("popupStatusRetryable('auth_expired')"), false);
+  assert.equal(h.evaluate("popupStatusRetryable('free_limit_reached')"), false);
+  assert.equal(h.evaluate("popupStatusErrorCopy('rate_limited')"), "Trace couldn’t connect. Nothing changed. Try again.");
+  assert.equal(h.evaluate("popupStatusErrorCopy('page_unavailable')"), h.evaluate("popupStatusErrorCopy('update_failed')"));
+});
+
+test("auto-save-off save is sent again after Trace turns it away", async () => {
+  let calls = 0;
+  const h = createPopupHarness({ sessionMode: "kernel", promiseRuntime: true,
+    earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
+    tabResponse: (message) => message.type === "TRACE_POPUP_QUICK_ADD"
+      ? ((calls += 1) < 3 ? { ok: false, error: "rate_limited" } : { ok: false, error: "save_failed" })
+      : null,
+    defaultTabResponse: { ok: false, error: "save_failed" },
+    storageState: { traceEarnedPermissionOnboardingV1: { completedAt: 1 } },
+    sessionSnapshot: { state: "connected", canExecuteAuthenticated: true },
+    popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
+      activeTab: { kind: "supported_story", site: "ao3" }, activeWork: null, autoTrackEnabled: false } });
+  for (let i = 0; i < 8; i++) await flush();
+  h.document.getElementById("popup-earned-primary").click();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(calls, 1);
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "auto-save-off-saving", "no message while Trace retries");
+  h.advance(800);
+  for (let i = 0; i < 8; i++) await flush();
+  h.advance(2000);
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(calls, 3, "two quiet retries, then the unknown answer is not re-sent");
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "auto-save-off-failed");
 });
 
 test("page identity deadline settles when Safari never answers", async () => {
@@ -3693,7 +3791,8 @@ test("auto-save-off save failure is shown in place", async () => {
   assert.equal(h.document.body.dataset.tracePopupStateCode, "auto-save-off-failed");
   const failure = h.document.getElementById("popup-earned-failure");
   assert.ok(failure && !failure.hidden);
-  assert.match(failure.textContent, /Nothing was saved/);
+  assert.match(failure.textContent, /Trace couldn’t connect/);
+  assert.match(failure.textContent, /Nothing changed\. Try again\./);
   assert.ok(failure.querySelector(".popup-earned-failure-glyph svg"));
   assert.equal(primary.textContent, "Try again");
   assert.equal(primary.disabled, false);
@@ -4183,6 +4282,11 @@ for (const page of [
 ]) {
   test(`Import is not offered in the iPhone reader view on ${page.name}`, async () => {
     const h = await iosReaderImportHarness(page.state, page.options);
+    if (page.code === "reconnect-page") {
+      // Trace asks the page again by itself before saying it lost it.
+      h.runTimeouts();
+      for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+    }
     if (page.code) assert.equal(h.document.body.dataset.tracePopupStateCode, page.code);
     const button = h.document.getElementById("popup-import");
     assert.equal(isDisplayed(h, button), false);
@@ -4698,8 +4802,8 @@ test("first tap account states say only what is known", async () => {
   const words = () => `${sheet().heading} ${sheet().body}`;
   h.firstTap.show({ state: "account_unknown", workKey: "ao3:99800123" });
   assert.deepEqual(sheet(), {
-    state: "account-unreachable", kicker: null, heading: "Trace can’t reach your account right now",
-    body: "Check your connection, then try again.", record: null, second: null, rule: null,
+    state: "account-unreachable", kicker: null, heading: "Trace couldn’t connect",
+    body: "Your Library hasn’t changed. Try again.", record: null, second: null, rule: null,
     primary: "Try again", secondary: null,
   });
   assert.doesNotMatch(words(), /sign in|Create an account|nothing was saved/i, "not known is never drawn as signed out");
@@ -4762,8 +4866,8 @@ test("first tap shows unsent only for saves never sent", async () => {
 
   h.firstTap.answer({ view: failed("unavailable", "never_sent") });
   assert.deepEqual(sheet(), {
-    state: "save-not-sent", kicker: null, heading: "The save wasn’t sent",
-    body: "This tap added nothing to your Library.", record: null, second: null, rule: null,
+    state: "save-not-sent", kicker: null, heading: "Trace couldn’t connect",
+    body: "Nothing changed. Try again.", record: null, second: null, rule: null,
     primary: "Try again", secondary: "Not now",
   });
   await click("popup-earned-primary");
@@ -4771,8 +4875,8 @@ test("first tap shows unsent only for saves never sent", async () => {
 
   h.firstTap.show(failed("rate_limited", "refused"));
   assert.deepEqual(sheet(), {
-    state: "save-refused", kicker: null, heading: "Trace couldn’t save this story",
-    body: "It wasn’t added to your Library. Try again in a moment.", record: null, second: null, rule: null,
+    state: "save-refused", kicker: null, heading: "Trace couldn’t connect",
+    body: "Nothing changed. Try again.", record: null, second: null, rule: null,
     primary: "Try again", secondary: "Not now",
   });
 
@@ -5638,7 +5742,9 @@ test("first tap wording follows the copy rules", async () => {
   assert.equal(words.againBody, "After the update, Safari asks once more. It lists AO3 and FanFiction.net’s 5 addresses.");
 
   assert.equal(words.checking, "Checking…");
-  assert.equal(words.notSentHeading, "The save wasn’t sent");
+  assert.equal(words.notSentHeading, "Trace couldn’t connect");
+  assert.equal(words.refusedHeading, words.notSentHeading, "one message for a save that didn't get through");
+  assert.equal(words.accountUnreachableHeading, words.notSentHeading, "and for an account Trace couldn't reach");
   assert.equal(words.notInLibraryHeading, "This story isn’t in your Library");
   assert.equal(words.notInLibraryBody, "Trace checked and didn’t find it.");
   assert.equal(words.reconnectHeading, "Sign in again in the Trace app");
@@ -5905,8 +6011,8 @@ test("first tap shows a save that fails after the ask", async () => {
   const saving = { state: "saving", workKey: "ao3:99800123", startedAt: 0, story: FIRST_TAP_STORY };
   const failures = [
     [{ state: "failed", workKey: "ao3:99800123", reason: "unavailable", dispatch: "sent_unconfirmed", story: FIRST_TAP_STORY }, "save-unconfirmed", "Trace couldn’t confirm this save"],
-    [{ state: "failed", workKey: "ao3:99800123", reason: "page_unreachable", dispatch: "never_sent", story: FIRST_TAP_STORY }, "save-not-sent", "The save wasn’t sent"],
-    [{ state: "failed", workKey: "ao3:99800123", reason: "rate_limited", dispatch: "refused", story: FIRST_TAP_STORY }, "save-refused", "Trace couldn’t save this story"],
+    [{ state: "failed", workKey: "ao3:99800123", reason: "page_unreachable", dispatch: "never_sent", story: FIRST_TAP_STORY }, "save-not-sent", "Trace couldn’t connect"],
+    [{ state: "failed", workKey: "ao3:99800123", reason: "rate_limited", dispatch: "refused", story: FIRST_TAP_STORY }, "save-refused", "Trace couldn’t connect"],
   ];
   for (const outcome of [
     { state: "not_allowed", automaticSaving: "on" }, { state: "could_not_ask", automaticSaving: "off" },
@@ -6382,7 +6488,7 @@ test("end to end, a tap without page access is not sent", async () => {
   assert.equal(sheet().heading, "This story", "a page that cannot be read is not named");
   await click("popup-earned-primary");
   await until(() => sheet().state === "save-not-sent", h);
-  assert.equal(sheet().heading, "The save wasn’t sent");
+  assert.equal(sheet().heading, "Trace couldn’t connect");
   assert.equal(sheet().primary, "Try again");
   assert.deepEqual(background.world.saves, []);
 });
