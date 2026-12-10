@@ -94,6 +94,9 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         if let payload, let messageType = payload["type"] as? String,
            let keepACopy = Self.keepACopyResponse(payload, type: messageType, profileID: profile) {
             responseBody = keepACopy
+        } else if let payload, let messageType = payload["type"] as? String,
+                  let subscriptions = Self.subscriptionsResponse(payload, type: messageType) {
+            responseBody = subscriptions
         } else if let payload, let messageType = payload["type"] as? String {
             switch messageType {
             case "TRACE_IOS_IMPORT_PREPARE", "TRACE_IOS_IMPORT_STAGE", "TRACE_IOS_IMPORT_CANCEL":
@@ -297,6 +300,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         guard TraceKeepACopyMailbox.messageTypes.contains(type) else { return nil }
         let holder = "extension:" + (profileID?.uuidString.lowercased() ?? "default")
         return mailbox()?.handle(payload, holder: holder) ?? ["ok": false, "error": "storage_unavailable"]
+    }
+
+    /// "Read my AO3 subscriptions": whether the app says Safari may read them, and a whole read handed over.
+    static func subscriptionsResponse(_ payload: [String: Any], type: String,
+                                      inbox: @autoclosure () -> TraceKeepACopySubscriptionsInbox? = TraceKeepACopySubscriptionsInbox()) -> [String: Any]? {
+        guard TraceKeepACopySubscriptionsInbox.messageTypes.contains(type) else { return nil }
+        return inbox()?.handle(payload) ?? ["ok": false, "error": "storage_unavailable"]
     }
 
     private static func historyResponse(_ payload: [String: Any], profileID: UUID?) -> [String: Any] {

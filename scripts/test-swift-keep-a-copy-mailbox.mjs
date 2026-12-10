@@ -23,6 +23,7 @@ try {
     [
       "swiftc",
       "Shared (Extension)/TraceKeepACopyMailbox.swift",
+      "Shared (Extension)/TraceKeepACopySubscriptionsInbox.swift",
       "test/swift/TraceKeepACopyMailboxTests.swift",
       "-module-cache-path",
       moduleCache,
@@ -44,7 +45,8 @@ try {
     const handler = spawnSync("xcrun", ["swiftc", "-parse-as-library",
       "Shared (Extension)/SafariWebExtensionHandler.swift", "Shared (Extension)/TraceSafariProviderCodec.swift",
       "Shared (Extension)/TraceSafariImportInbox.swift", "Shared (Extension)/TraceSafariHistoryInbox.swift",
-      "Shared (Extension)/TraceKeepACopyMailbox.swift", "test/swift/TraceKeepACopyHandlerTests.swift",
+      "Shared (Extension)/TraceKeepACopyMailbox.swift", "Shared (Extension)/TraceKeepACopySubscriptionsInbox.swift",
+      "test/swift/TraceKeepACopyHandlerTests.swift",
       "-module-cache-path", moduleCache, "-o", `${output}-handler`], { cwd: process.cwd(), encoding: "utf8" });
     if (handler.status !== 0) {
       process.stderr.write(handler.stderr || handler.stdout);

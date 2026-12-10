@@ -34,7 +34,8 @@ try {
   const handler = spawnSync("xcrun", ["swiftc", "-typecheck", "-parse-as-library",
     "Shared (Extension)/SafariWebExtensionHandler.swift", "Shared (Extension)/TraceSafariProviderCodec.swift",
     "Shared (Extension)/TraceSafariImportInbox.swift", "Shared (Extension)/TraceSafariHistoryInbox.swift",
-    "Shared (Extension)/TraceKeepACopyMailbox.swift", "-module-cache-path", path.join(temporary, "cache")],
+    "Shared (Extension)/TraceKeepACopyMailbox.swift", "Shared (Extension)/TraceKeepACopySubscriptionsInbox.swift",
+    "-module-cache-path", path.join(temporary, "cache")],
     { encoding: "utf8" });
   if (handler.status !== 0) throw new Error(`handler: ${handler.stderr || handler.stdout}`);
   console.log("handler: SafariWebExtensionHandler compiles against the codec");
