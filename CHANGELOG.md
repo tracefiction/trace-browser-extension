@@ -6,6 +6,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 - Keep a Copy follows your Keep a Copy filter in Trace, once Trace offers one: it copies the stories the filter picks. A story it stops copying keeps its file, which isn't updated any more. Without a filter it copies every story except Dropped, as before.
 - If you turn on **Read my AO3 subscriptions** in Trace, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers for the Subscribed on AO3 filter. It sends nothing else from the page, and only a read that got through every page.
+- The Trace sheet on a story page is shorter: your reading status, your chapter and one button (**Hide**, **Unhide** or **+ Add to Trace**), with **Open in Trace** for the rest. Rating, catch up, last read, notes and tags are in Trace.
 
 ## 1.0.12
 

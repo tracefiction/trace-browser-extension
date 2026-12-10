@@ -5,7 +5,6 @@ if (globalThis.__traceCollectorReconnect) {
 }
 // COLLECTOR_CORE_START
 const ext = globalThis.browser ?? globalThis.chrome;
-const PRIVATE_TAG_DISPLAY_LIMIT = 3;
 const TRACE_FIRST_STORY_FOCUS_ADD_MESSAGE = "TRACE_FIRST_STORY_FOCUS_ADD";
 const TRACE_POPUP_QUICK_ADD_MESSAGE = "TRACE_POPUP_QUICK_ADD";
 const TRACE_POPUP_SET_READER_STATUS_MESSAGE = "TRACE_POPUP_SET_READER_STATUS";
@@ -4692,26 +4691,6 @@ function entryStatus(entry) {
   );
 }
 
-function storyLastReadText(entry, now) {
-  if (!entry || entryStatus(entry) === "SAVED") return null;
-  var time = storyEntrySyncTime(entry.lastReadAt);
-  if (time == null) return null;
-  var read = new Date(time);
-  var today = now || new Date();
-  var days = Math.round(
-    (Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) -
-      Date.UTC(read.getFullYear(), read.getMonth(), read.getDate())) / 86400000,
-  );
-  if (days <= 0) return "Last read today";
-  if (days === 1) return "Last read yesterday";
-  if (days < 7) return "Last read " + days + " days ago";
-  if (days < 14) return "Last read a week ago";
-  if (days < 28) return "Last read " + Math.floor(days / 7) + " weeks ago";
-  var options = { day: "numeric", month: "short" };
-  if (read.getFullYear() !== today.getFullYear()) options.year = "numeric";
-  return "Last read " + read.toLocaleDateString(undefined, options);
-}
-
 function progressDisplay(entry) {
   var status = entryStatus(entry);
   var chapters = displayChaptersForStatus(status, entry && entry.chapters);
@@ -5663,88 +5642,6 @@ function storySheetSvgIcon(kind) {
   return svg;
 }
 
-function storySheetNoteText(text) {
-  var note = document.createElement("span");
-  note.className = "note";
-  note.textContent = text;
-  note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 calc(14px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
-  return note;
-}
-
-function storySheetTagPill(text, collectionTone) {
-  var tag = document.createElement("span");
-  tag.className = collectionTone ? "x-utag coll" : "x-utag";
-  if (text && String(text).length > 24) tag.title = text;
-  tag.style.cssText = [
-    "display:inline-block",
-    "box-sizing:border-box",
-    "max-width:100%",
-    "padding:2px 0",
-    "border:0",
-    "font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font,
-    "overflow-wrap:anywhere",
-    "background:transparent",
-    "color:var(--trace-page-ink)",
-  ].join(";");
-  var mark = document.createElement("span");
-  mark.setAttribute("aria-hidden", "true");
-  mark.textContent = "#";
-  mark.style.cssText = "font-weight:600;color:var(--trace-page-authored)";
-  tag.appendChild(mark);
-  tag.appendChild(document.createTextNode(text));
-  return tag;
-}
-
-function storySheetTagMore(text) {
-  var more = document.createElement("span");
-  more.className = "x-utag-more";
-  more.textContent = text;
-  more.style.cssText = "display:inline-block;padding:2px 0;font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-  return more;
-}
-
-function traceRecordWell() {
-  var well = document.createElement("div");
-  well.className = "x-meta";
-  well.setAttribute("data-trace-record-well", "1");
-  well.setAttribute("role", "group");
-  well.setAttribute("aria-label", "Your record, only you can see it");
-  well.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--trace-page-record-well);box-shadow:inset 0 0 0 1px var(--trace-page-record-well-edge)";
-  var head = document.createElement("div");
-  head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-private-record)";
-  head.appendChild(traceLockSvg());
-  var label = document.createElement("span");
-  label.textContent = "Your record";
-  var only = document.createElement("span");
-  only.textContent = "Only you";
-  only.style.cssText = "margin-left:auto;font-weight:400";
-  head.appendChild(label);
-  head.appendChild(only);
-  well.appendChild(head);
-  return well;
-}
-
-function traceStatedRating(rating) {
-  var line = document.createElement("div");
-  line.setAttribute("data-trace-rating-stated", String(rating));
-  line.style.cssText = "display:flex;align-items:center;gap:6px;font:500 calc(14px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
-  var star = document.createElement("span");
-  star.setAttribute("aria-hidden", "true");
-  star.style.cssText = "color:var(--trace-page-authored)";
-  var svg = traceStarSvg(true);
-  svg.style.width = "14px";
-  svg.style.height = "14px";
-  star.appendChild(svg);
-  line.appendChild(star);
-  line.appendChild(document.createTextNode("Rated " + rating + " of 5"));
-  return line;
-}
-
-function visiblePrivateTags(context) {
-  if (!context || !context.tags || !context.tags.length) return [];
-  return context.tags.slice(0, PRIVATE_TAG_DISPLAY_LIMIT);
-}
-
 function sheetRowEl(label, value, emphasis) {
   var row = document.createElement("div");
   row.setAttribute("data-trace-story-sheet-row", label);
@@ -5805,83 +5702,6 @@ function readerStatusProgressPatch(entry, nextStatus) {
   };
 }
 
-function storyEntryRatingValue(entry) {
-  var rating = Number(entry && entry.rating);
-  if (!Number.isFinite(rating)) return 0;
-  return Math.max(0, Math.min(5, Math.trunc(rating)));
-}
-
-function storyCatchupProgressPatch(entry) {
-  if (!entry || entry.catchupState !== "BEHIND") return null;
-  var count = Number(entry.newChapterCount);
-  if (!Number.isFinite(count) || count <= 0) return null;
-  var chapters = entry.chapters;
-  if (!chapters || typeof chapters.current !== "number") return null;
-  var target = Math.trunc(chapters.current + count);
-  if (!Number.isFinite(target) || target < 0) return null;
-  var total =
-    typeof chapters.total === "number" && Number.isFinite(chapters.total)
-      ? Math.max(Math.trunc(chapters.total), target)
-      : target;
-  return {
-    progress: { unit: "CHAPTER", value: target, total: total },
-    chapters: { current: target, total: total },
-  };
-}
-
-function storyRatingButtonStyle(active, disabled) {
-  return [
-    "appearance:none",
-    "display:inline-flex",
-    "align-items:center",
-    "justify-content:center",
-    "width:44px",
-    "height:44px",
-    "margin:0 -6px",
-    "padding:0",
-    "border:0",
-    "border-radius:8px",
-    "background:transparent",
-    "color:var(--trace-page-authored)",
-    "cursor:" + (disabled ? "wait" : "pointer"),
-    disabled ? "opacity:0.62" : "",
-  ].join(";");
-}
-
-function traceStarSvg(filled) {
-  var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("fill", filled ? "currentColor" : "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", filled ? "0" : "1.6");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.style.cssText = "display:block;width:22px;height:22px";
-  var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", "M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z");
-  svg.appendChild(path);
-  return svg;
-}
-
-function traceLockSvg() {
-  var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("fill", "currentColor");
-  svg.style.cssText = "display:block;width:11px;height:11px;flex:0 0 auto";
-  var body = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-  body.setAttribute("x", "2"); body.setAttribute("y", "5.2");
-  body.setAttribute("width", "8"); body.setAttribute("height", "5.8"); body.setAttribute("rx", "1.3");
-  svg.appendChild(body);
-  var shackle = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  shackle.setAttribute("d", "M3.8 5.4V4a2.2 2.2 0 0 1 4.4 0v1.4");
-  shackle.setAttribute("fill", "none");
-  shackle.setAttribute("stroke", "currentColor");
-  shackle.setAttribute("stroke-width", "1.3");
-  svg.appendChild(shackle);
-  return svg;
-}
-
 function traceAlertSvg(size) {
   var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
@@ -5911,25 +5731,6 @@ function traceFailureLine(text, attrs) {
   line.appendChild(glyph);
   line.appendChild(copy);
   return line;
-}
-
-function applyOptimisticLibraryEntryPatch(workKey, entry, patch, nextChapters) {
-  var next = snapshotStoryEntry(entry);
-  if (Object.prototype.hasOwnProperty.call(patch, "rating")) {
-    next.rating = patch.rating;
-  }
-  if (patch.status) {
-    next.status = legacyReaderStatus(patch.status);
-    next.readerStatus = legacyReaderStatus(patch.status);
-    next.canonicalReaderStatus = canonicalReaderStatus(patch.status);
-    next.statusChoicesAvailable = true;
-  }
-  if (nextChapters) {
-    next.chapters = nextChapters;
-    next.catchupState = "UP";
-    next.newChapterCount = 0;
-  }
-  optimisticStoryPageEntries[workKey] = next;
 }
 
 function updateOptimisticReaderStatus(workKey, status, chapters) {
@@ -6019,157 +5820,6 @@ function bindReaderStatusChoice(btn, workKey, entry, status, errorEl) {
       },
     );
   });
-}
-
-function appendStoryRatingControls(body, view, workKey) {
-  var entry = view.entry || {};
-  if (!view.hasAuth || !view.canMutate || !entry.entryId) return;
-  var current = storyEntryRatingValue(entry);
-  var wrap = document.createElement("div");
-  wrap.setAttribute("data-trace-rating-control", "1");
-  wrap.style.cssText = "display:flex;flex-direction:column;gap:0;margin-top:2px";
-
-  var label = document.createElement("div");
-  label.className = "x-sheet-label";
-  label.id = "trace-story-rating-label";
-  label.textContent = "Your rating";
-  label.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap";
-  wrap.appendChild(label);
-
-  var row = document.createElement("div");
-  row.setAttribute("role", "group");
-  row.setAttribute("aria-labelledby", label.id);
-  row.style.cssText = "display:flex;align-items:center;gap:0;padding-left:6px";
-  var message = document.createElement("span");
-  message.setAttribute("data-trace-rating-message", "1");
-  message.style.cssText = "margin-left:14px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-
-  function renderStars(disabled) {
-    clearElement(row);
-    for (var i = 1; i <= 5; i += 1) {
-      var star = document.createElement("button");
-      star.type = "button";
-      star.setAttribute("data-trace-rating-choice", String(i));
-      star.setAttribute(
-        "aria-label",
-        current === i
-          ? "Clear rating of " + i + " out of 5"
-          : "Set rating to " + i + " out of 5",
-      );
-      star.setAttribute("aria-pressed", current === i ? "true" : "false");
-      star.appendChild(traceStarSvg(i <= current));
-      star.style.cssText = storyRatingButtonStyle(i <= current, disabled);
-      star.disabled = disabled === true;
-      star.addEventListener("click", function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (this.disabled || storySheetMutationBlocked(this)) return;
-        var selected = Number(this.getAttribute("data-trace-rating-choice"));
-        if (!Number.isFinite(selected)) return;
-        var previous = current;
-        var nextRating = current === selected ? 0 : selected;
-        setStorySheetControlPending(this, true, "Saving rating.");
-        current = nextRating;
-        entry.rating = nextRating;
-        message.textContent = "Saving…";
-        renderStars(true);
-        sendCollectorMessage(
-          {
-            type: "TRACE_PATCH_LIBRARY_ENTRY",
-            payload: {
-              workKey: workKey,
-              entryId: entry.entryId,
-              patch: { rating: nextRating },
-            },
-          },
-          function (response) {
-            if (!response || !response.ok) {
-              setStorySheetControlPending(message, false, "Couldn’t save rating. Try again.");
-              current = previous;
-              entry.rating = previous;
-              message.textContent = "Couldn’t save rating";
-              message.style.color = "var(--trace-page-warning)";
-              renderStars(false);
-              return;
-            }
-            current = nextRating;
-            applyOptimisticLibraryEntryPatch(workKey, entry, { rating: nextRating });
-            setStorySheetControlPending(
-              message,
-              false,
-              nextRating > 0 ? "Rating saved as " + nextRating + " of 5." : "Rating cleared.",
-            );
-            message.style.color = "var(--trace-page-secondary)";
-            message.textContent = nextRating > 0 ? "Saved" : "Cleared";
-            renderStars(false);
-          },
-        );
-      });
-      row.appendChild(star);
-    }
-    row.appendChild(message);
-  }
-
-  renderStars(false);
-  wrap.appendChild(row);
-  body.appendChild(wrap);
-}
-
-function appendStoryCatchupAction(body, view, workKey) {
-  var entry = view.entry || {};
-  if (!view.hasAuth || !view.canMutate || !entry.entryId) return;
-  var patch = storyCatchupProgressPatch(entry);
-  if (!patch) return;
-  var wrap = document.createElement("div");
-  wrap.setAttribute("data-trace-catchup-action", "1");
-  wrap.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:-8px";
-  var text = document.createElement("div");
-  text.style.cssText = "min-width:0;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-  var count = Number(entry.newChapterCount);
-  var title = document.createElement("span");
-  title.textContent = count === 1 ? "1 more chapter" : count + " more chapters";
-  title.style.cssText = "font-weight:500;color:var(--trace-page-ink)";
-  text.appendChild(title);
-  text.appendChild(document.createTextNode(" after your place"));
-
-  var button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Catch up to " + patch.chapters.current;
-  button.setAttribute("aria-label", "Catch up: set progress to chapter " + patch.chapters.current);
-  button.style.cssText = storySheetPrimaryButtonCss() + ";flex:0 0 auto;margin-right:-8px;font-size:calc(13px*var(--trace-page-scale,1))";
-  button.addEventListener("click", function (event) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (storySheetMutationBlocked(button)) return;
-    setStorySheetControlPending(button, true, "Saving reading progress.");
-    button.disabled = true;
-    button.textContent = "Saving…";
-    sendCollectorMessage(
-      {
-        type: "TRACE_PATCH_LIBRARY_ENTRY",
-        payload: {
-          workKey: workKey,
-          entryId: entry.entryId,
-          patch: { status: "CAUGHT_UP", progress: patch.progress },
-        },
-      },
-      function (response) {
-        if (!response || !response.ok) {
-          setStorySheetControlPending(button, false, "Couldn’t save reading progress. Try again.");
-          button.disabled = false;
-          button.textContent = "Try again";
-          return;
-        }
-        setStorySheetControlPending(button, false, "Reading progress saved.");
-        applyOptimisticLibraryEntryPatch(workKey, entry, { status: "CAUGHT_UP", progress: patch.progress }, patch.chapters);
-        renderQuickAddButton(workKey);
-      },
-    );
-  });
-
-  wrap.appendChild(text);
-  wrap.appendChild(button);
-  body.appendChild(wrap);
 }
 
 function appendReaderStatusChoices(actions, view, workKey) {
@@ -7035,39 +6685,6 @@ function clearElement(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
-function storyWorkMarkCopy(entry) {
-  var mark = entry && entry.workMark;
-  if (!mark) return null;
-  var label = mark.kind === "hiatus" ? "Marked hiatus" : "Marked abandoned";
-  var detail = null;
-  if (mark.challenge) {
-    if (mark.challenge.chapterDelta) {
-      detail = mark.challenge.chapterDelta + (mark.challenge.chapterDelta === 1 ? " new chapter" : " new chapters") + " since you marked it.";
-    } else if (mark.challenge.kind === "source-updated") {
-      detail = "The story has been updated since you marked it.";
-    } else {
-      detail = "The chapter count has changed since you marked it.";
-    }
-  }
-  return { label: label, detail: detail };
-}
-
-function appendStoryWorkMark(body, entry) {
-  var copy = storyWorkMarkCopy(entry);
-  if (!copy) return;
-  var block = document.createElement("section");
-  block.setAttribute("data-trace-work-mark", entry.workMark.kind);
-  block.style.cssText = "display:block;margin-top:-6px;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-  var title = document.createElement("strong");
-  title.textContent = copy.label;
-  title.style.cssText = "font-weight:500;color:var(--trace-page-ink)";
-  block.appendChild(title);
-  if (copy.detail) {
-    block.appendChild(document.createTextNode(" · " + copy.detail));
-  }
-  body.appendChild(block);
-}
-
 function renderStorySheet(sheet, view, workKey) {
   traceRefreshPageTokens();
   var wasOpen = sheet.getAttribute("data-trace-open") === "1";
@@ -7281,58 +6898,19 @@ function renderStorySheet(sheet, view, workKey) {
   positionTop.appendChild(positionValue);
   if (positionStatus.textContent) positionTop.appendChild(positionStatus);
   position.appendChild(positionTop);
-  var lastRead = storyLastReadText(view.entry);
-  if (lastRead) {
-    var positionWhen = document.createElement("div");
-    positionWhen.className = "when";
-    positionWhen.setAttribute("data-trace-story-last-read", "1");
-    positionWhen.textContent = lastRead;
-    positionWhen.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-    position.appendChild(positionWhen);
-  }
   body.appendChild(position);
-  appendStoryWorkMark(body, view.entry);
-  appendStoryCatchupAction(body, view, workKey);
-
-  var meta = traceRecordWell();
-  var wellHeaderCount = meta.childNodes.length;
-  var privateContext = view.entry && view.entry.privateContext;
-  appendStoryRatingControls(meta, view, workKey);
-  if (!meta.querySelector("[data-trace-rating-control]")) {
-    var statedRating = storyEntryRatingValue(view.entry);
-    if (statedRating > 0) meta.appendChild(traceStatedRating(statedRating));
-  }
-  if (privateContext && privateContext.hasNotes) {
-    meta.appendChild(storySheetNoteText(privateContext.notePreview || "Private note saved \u00b7 edit in Trace"));
-  }
-  if (privateContext && privateContext.tagCount) {
-    var tags = document.createElement("span");
-    tags.className = "tags";
-    tags.style.cssText = "display:flex;flex:1;min-width:0;flex-wrap:wrap;column-gap:12px;row-gap:4px;text-align:left";
-    if (privateContext.tags && privateContext.tags.length) {
-      var visibleTags = visiblePrivateTags(privateContext);
-      visibleTags.forEach(function (tag) {
-        tags.appendChild(storySheetTagPill(tag, false));
-      });
-      if (privateContext.tagCount > visibleTags.length) {
-        tags.appendChild(storySheetTagMore("+" + (privateContext.tagCount - visibleTags.length)));
-      }
-    } else {
-      tags.appendChild(storySheetTagMore(
-        privateContext.tagCount === 1 ? "1 private tag" : privateContext.tagCount + " private tags",
-      ));
-    }
-    meta.appendChild(tags);
-  }
-  if (view.entry && view.entry.hidden) {
-    var hiddenLine = document.createElement("span");
+  var hidden = !!(view.entry && view.entry.hidden);
+  if (hidden) {
+    var hiddenLine = document.createElement("div");
+    hiddenLine.setAttribute("data-trace-story-hidden-line", "1");
     hiddenLine.textContent = "Hidden from future listings";
-    hiddenLine.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-    meta.appendChild(hiddenLine);
+    hiddenLine.style.cssText = "margin-top:-6px;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    body.appendChild(hiddenLine);
   }
-  if (meta.childNodes.length > wellHeaderCount) body.appendChild(meta);
   sheet.appendChild(body);
 
+  // E08: the page sheet holds the save state and one action. Rating, last
+  // read, catch up, notes and tags live in the app, behind "Open in Trace".
   var actions = document.createElement("div");
   actions.className = "x-sheet-foot";
   actions.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 8px;background:var(--trace-page-surface);border-top:1px solid var(--trace-page-rule)";
@@ -7346,7 +6924,7 @@ function renderStorySheet(sheet, view, workKey) {
   bindTraceOpenLink(open);
   actions.appendChild(open);
 
-  if (view.hasAuth && !status && !(view.entry && view.entry.hidden)) {
+  if (view.hasAuth && !status && !hidden) {
     var addBtn = document.createElement("button");
     addBtn.className = "x-pbtn x-pbtn-ghost";
     addBtn.setAttribute(QUICK_ADD_ATTR, workKey);
@@ -7361,11 +6939,10 @@ function renderStorySheet(sheet, view, workKey) {
       sendQuickAddAction(addBtn, workKey, TRACE_THEMES.add, false);
     });
     actions.appendChild(addBtn);
-  }
-  if (view.canMutate) {
+  } else if (view.canMutate) {
     var hiddenBtn = document.createElement("button");
     hiddenBtn.type = "button";
-    resetStoryHiddenPreferenceBtn(hiddenBtn, view.entry && view.entry.hidden === true);
+    resetStoryHiddenPreferenceBtn(hiddenBtn, hidden);
     bindStoryHiddenPreferenceAction(hiddenBtn, workKey, view.entry || {});
     actions.appendChild(hiddenBtn);
   }

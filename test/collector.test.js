@@ -18,7 +18,7 @@ window.removeQuickAddElements = removeQuickAddElements;
 window.renderQuickAddButton = renderQuickAddButton;
 window.renderKernelProjectionUnavailable = renderKernelProjectionUnavailable;
 window.placeStorySheet = placeStorySheet;
-window.__traceTestHooks = { sendAutoTrackForStory, storyHandlePresentation, applyStoryInlineHandleState, handleDisplay, storyHeadline, storyCaption, storyLastReadText };
+window.__traceTestHooks = { sendAutoTrackForStory, storyHandlePresentation, applyStoryInlineHandleState, handleDisplay, storyHeadline, storyCaption };
 })();`);
 }
 
@@ -75,8 +75,6 @@ test("messaging goes through sendCollectorMessage", () => {
     "queryBackgroundWorkStateForStory",
     "requestStoryAuthRefreshOnResume",
     "bindReaderStatusChoice",
-    "appendStoryRatingControls",
-    "appendStoryCatchupAction",
     "sendQuickAddAction",
     "processIosPendingFirstStoryAdd",
     "bindStoryHiddenPreferenceAction",
@@ -3527,7 +3525,7 @@ test("a saved story shows Reading with edit controls in the sheet", async () => 
   const sheet = h.dom.window.document.querySelector("[data-trace-story-sheet]");
   assert.equal(sheet.getAttribute("aria-hidden"), "false");
   assert.ok(sheet.querySelector("[data-trace-status-choices]"));
-  assert.ok(sheet.querySelector("[data-trace-rating-control]"));
+  assert.equal(sheet.querySelector("[data-trace-rating-control]"), null, "rating is edited in the app");
   assert.equal(sheet.querySelector("[data-trace-catchup-action]"), null);
   assert.ok(sheet.querySelector("[data-trace-hidden-action]"));
 });
@@ -4312,18 +4310,10 @@ test("bottom sheet traps focus and restores on Escape or click out", async () =>
   assert.ok(description);
   assert.match(description.textContent || "", /reading status or hide this story/i);
   const statusGroup = sheet.querySelector("[data-trace-status-choices] [role='radiogroup']");
-  const ratingGroup = sheet.querySelector("[data-trace-rating-control] [role='group']");
   assert.equal(
     dom.window.document.getElementById(statusGroup.getAttribute("aria-labelledby")).textContent,
     "Reading status",
   );
-  assert.equal(
-    dom.window.document.getElementById(ratingGroup.getAttribute("aria-labelledby")).textContent,
-    "Your rating",
-  );
-  const firstRating = sheet.querySelector("[data-trace-rating-choice='1']");
-  assert.equal(firstRating.getAttribute("aria-label"), "Set rating to 1 out of 5");
-  assert.equal(firstRating.getAttribute("aria-pressed"), "false");
   assert.equal(dom.window.document.body.hasAttribute("inert"), true);
   assert.equal(dom.window.document.body.style.position, "fixed");
   assert.equal(dom.window.document.body.style.top, "-360px");
@@ -4491,12 +4481,12 @@ test("sheet keeps a pending change open and announces it", async () => {
 });
 
 test("sheet blocks overlapping changes during a save", async () => {
-  let ratingCallback = null;
+  let hideCallback = null;
   let statusRequests = 0;
   const { dom } = createStorySheetModalHarness({
     onSendMessage(message, callback) {
-      if (message.type === "TRACE_PATCH_LIBRARY_ENTRY") {
-        ratingCallback = callback;
+      if (message.type === "TRACE_SET_HIDDEN_WORK") {
+        hideCallback = callback;
         return true;
       }
       if (message.type === "TRACE_SET_READER_STATUS") {
@@ -4509,11 +4499,11 @@ test("sheet blocks overlapping changes during a save", async () => {
   dom.window.document.querySelector("[data-trace-story-handle]").click();
   await delay(20);
   const sheet = dom.window.document.querySelector("[data-trace-story-sheet]");
-  sheet.querySelector("[data-trace-rating-choice='4']").click();
+  sheet.querySelector("button[data-trace-hidden-action='hide']").click();
   sheet.querySelector("[data-trace-status-choice='FINISHED']").click();
   await delay(20);
 
-  assert.equal(typeof ratingCallback, "function");
+  assert.equal(typeof hideCallback, "function");
   assert.equal(statusRequests, 0);
   assert.equal(sheet.getAttribute("aria-busy"), "true");
   assert.match(
@@ -4521,7 +4511,7 @@ test("sheet blocks overlapping changes during a save", async () => {
     /still in progress/i,
   );
 
-  ratingCallback({ ok: true });
+  hideCallback({ ok: true });
   await delay(20);
   assert.equal(sheet.hasAttribute("aria-busy"), false);
 });
@@ -4933,6 +4923,7 @@ test("sheet shows status editing only for entries with an entryId", () => {
     assert.equal(sheet.querySelector("button[data-trace-quick-add]"), null);
     const hideBtn = sheet.querySelector("button[data-trace-hidden-action='hide']");
     assert.ok(hideBtn);
+    assert.equal(sheet.querySelectorAll(".x-sheet-foot button").length, 1, "one action beside Open in Trace");
     assert.doesNotMatch(hideBtn.className || "", /\bicon-only\b/);
     assert.match(hideBtn.textContent || "", /Hide/i);
     assert.equal(hideBtn.getAttribute("aria-label"), "Hide this story");
@@ -6891,46 +6882,7 @@ test("position block shows unknown total without a stepper", () => {
   assert.doesNotMatch(sheet.textContent || "", /Set to current/i);
 });
 
-test("last-read line counts days, then shows the date", () => {
-  const collectorSrc = fs.readFileSync(
-    path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"),
-    "utf8",
-  );
-  const dom = domFromFixture(
-    "ffn_story_mobile.html",
-    "https://m.fanfiction.net/s/99200022/3/The-Adventure-of-the-Repeated-Tuesday"
-  );
-  installCollectorChrome(dom, {
-    runtime: { onMessage: { addListener() {} }, sendMessage() {}, lastError: null },
-    storage: { local: { get(_keys, cb) { cb({}); }, set() {} }, onChanged: { addListener() {} } },
-  });
-  dom.window.eval(collectorTestSource(collectorSrc));
-  const { storyLastReadText } = dom.window.__traceTestHooks;
-  const now = new Date(2026, 9, 31, 10, 0);
-  const at = (year, month, day, hour = 12) => new Date(year, month, day, hour).toISOString();
-  const text = (lastReadAt, status = "READING") => storyLastReadText({ status, lastReadAt }, now);
-  const date = (year, month, day, options) =>
-    new Date(year, month, day, 12).toLocaleDateString(undefined, options);
-
-  assert.equal(text(at(2026, 9, 31, 0)), "Last read today");
-  assert.equal(text(at(2026, 9, 30, 23)), "Last read yesterday");
-  assert.equal(text(at(2026, 9, 28)), "Last read 3 days ago");
-  assert.equal(text(at(2026, 9, 24)), "Last read a week ago");
-  assert.equal(text(at(2026, 9, 17)), "Last read 2 weeks ago");
-  assert.equal(text(at(2026, 9, 4)), "Last read 3 weeks ago");
-  assert.equal(text(at(2026, 9, 3)), "Last read " + date(2026, 9, 3, { day: "numeric", month: "short" }));
-  assert.equal(
-    text(at(2025, 6, 12)),
-    "Last read " + date(2025, 6, 12, { day: "numeric", month: "short", year: "numeric" }),
-  );
-  assert.equal(text(at(2026, 10, 2)), "Last read today", "a date ahead of the clock reads as today");
-  assert.equal(text(at(2026, 9, 28), "SAVED"), null);
-  assert.equal(text(at(2026, 9, 28), "PLANNING"), null);
-  assert.equal(text(undefined), null);
-  assert.equal(text("not a date"), null);
-});
-
-test("sheet shows the last-read time under the chapter", () => {
+test("story page sheet shows the chapter without a last-read line (E08)", () => {
   const collectorSrc = fs.readFileSync(
     path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"),
     "utf8",
@@ -6977,10 +6929,12 @@ test("sheet shows the last-read time under the chapter", () => {
   dom.window.document.querySelector("[data-trace-story-handle]").click();
   const position = dom.window.document.querySelector("[data-trace-story-sheet] [data-trace-story-position]");
   assert.match(position.textContent || "", /Chapter 3\s*of\s*12/);
-  const lastRead = position.querySelector("[data-trace-story-last-read]");
-  assert.ok(lastRead);
-  assert.equal(lastRead.textContent, "Last read 3 days ago");
-  assert.equal(lastRead.previousElementSibling.className, "top", "the line sits under the chapter row");
+  assert.equal(position.querySelector("[data-trace-story-last-read]"), null);
+  assert.doesNotMatch(
+    dom.window.document.querySelector("[data-trace-story-sheet]").textContent || "",
+    /Last read/,
+    "last read lives in the app's Story Detail",
+  );
 });
 
 test("FFN mobile status failure after add keeps saved state", () => {
@@ -7056,7 +7010,7 @@ test("FFN mobile status failure after add keeps saved state", () => {
   assert.match(sheet.textContent || "", /Couldn’t update. Try again./i);
 });
 
-test("FFN mobile sheet shows status, progress, context and hidden", () => {
+test("FFN mobile sheet keeps save state and one action (E08)", () => {
   const dom = domFromFixture(
     "ffn_story_mobile.html",
     "https://m.fanfiction.net/s/99200022/3/The-Adventure-of-the-Repeated-Tuesday"
@@ -7134,79 +7088,34 @@ test("FFN mobile sheet shows status, progress, context and hidden", () => {
   assert.ok(sheet.querySelector(".x-sheet-body"));
   assert.ok(sheet.querySelector(".x-seg"));
   assert.ok(sheet.querySelector(".x-pos"));
-  assert.ok(sheet.querySelector(".x-meta"));
   assert.ok(sheet.querySelector(".x-sheet-foot"));
   assert.match(sheet.textContent || "", /Hidden/i);
   assert.match(sheet.textContent || "", /Chapter 3\s*of\s*31/);
   assert.match(sheet.textContent || "", /10%/);
-  assert.match(sheet.textContent || "", /Catch up to 5/i);
-  assert.match(sheet.textContent || "", /2 more chapters after your place/);
-  assert.doesNotMatch(sheet.textContent || "", /since you last read/i);
+  assert.match(sheet.textContent || "", /Reading/i);
   assert.equal(sheet.querySelector(".x-pos .bar"), null);
   assert.equal(sheet.querySelector(".x-pos .step"), null);
-  assert.match(sheet.textContent || "", /Reading/i);
-  assert.match(sheet.textContent || "", /My actual private note for this story\./i);
-  assert.doesNotMatch(sheet.textContent || "", /Private note saved\s*·\s*edit in Trace/i);
-  assert.ok(sheet.querySelector(".x-meta .note"));
-  assert.match(sheet.textContent || "", /comfort/i);
-  assert.match(sheet.textContent || "", /reread/i);
-  assert.match(sheet.textContent || "", /favorite/i);
-  assert.match(sheet.textContent || "", /\+1/i);
-  assert.doesNotMatch(sheet.textContent || "", /long/i);
-  assert.doesNotMatch(sheet.textContent || "", /4 private tags/i);
-  const privateTagRow = sheet.querySelector(".x-meta");
-  assert.ok(privateTagRow);
-  assert.equal(privateTagRow.querySelectorAll(".x-utag").length, 3);
-  assert.equal(privateTagRow.querySelector(".x-utag-more")?.textContent, "+1");
-  assert.equal(privateTagRow.getAttribute("data-trace-record-well"), "1");
-  assert.match(privateTagRow.textContent || "", /Your record/);
-  assert.doesNotMatch(sheet.textContent || "", /Private context/);
-  for (const tag of privateTagRow.querySelectorAll(".x-utag")) {
-    assert.doesNotMatch(tag.getAttribute("style") || "", /border-bottom:\s*1px dotted/i);
-    assert.match(tag.getAttribute("style") || "", /background:\s*transparent/i);
-    assert.match(tag.getAttribute("style") || "", /color:\s*var\(--trace-page-ink\)/i);
-    assert.doesNotMatch(tag.getAttribute("style") || "", /text-overflow:\s*ellipsis/i);
-    assert.equal(tag.firstChild.textContent, "#");
-    assert.match(tag.firstChild.getAttribute("style") || "", /var\(--trace-page-authored\)/);
-  }
-  assert.match(sheet.textContent || "", /Marked abandoned/i);
-  assert.ok(sheet.querySelector("[data-trace-work-mark='abandoned']"));
   assert.match(sheet.textContent || "", /Hidden from future listings/i);
-  const undoBtn = sheet.querySelector("button[data-trace-hidden-action='undo']");
+  // Story Detail's record stays in the app: no rating, catch up, last read,
+  // story mark, private note or private tags on the page.
+  assert.equal(sheet.querySelector(".x-meta"), null);
+  assert.equal(sheet.querySelector("[data-trace-record-well]"), null);
+  assert.equal(sheet.querySelector("[data-trace-rating-control]"), null);
+  assert.equal(sheet.querySelector("[data-trace-rating-stated]"), null);
+  assert.equal(sheet.querySelector("[data-trace-catchup-action]"), null);
+  assert.equal(sheet.querySelector("[data-trace-work-mark]"), null);
+  assert.equal(sheet.querySelector("[data-trace-story-last-read]"), null);
+  assert.doesNotMatch(sheet.textContent || "", /Catch up|more chapters after your place/i);
+  assert.doesNotMatch(sheet.textContent || "", /My actual private note|comfort|reread|favorite/i);
+  assert.doesNotMatch(sheet.textContent || "", /Marked abandoned/i);
+  // One action beside the link to the app.
+  const foot = sheet.querySelector(".x-sheet-foot");
+  assert.equal(foot.querySelectorAll("button").length, 1);
+  assert.equal(foot.querySelectorAll("[data-trace-open-trace]").length, 1);
+  const undoBtn = foot.querySelector("button[data-trace-hidden-action='undo']");
   assert.ok(undoBtn);
   assert.equal(undoBtn.textContent || "", "Unhide");
   assert.doesNotMatch(undoBtn.className || "", /\bicon-only\b/);
-  const ratingControl = sheet.querySelector("[data-trace-rating-control]");
-  assert.ok(ratingControl);
-  assert.deepEqual(
-    Array.from(ratingControl.querySelectorAll("[data-trace-rating-choice] svg"))
-      .map((star) => star.getAttribute("fill")),
-    ["currentColor", "currentColor", "currentColor", "none", "none"],
-  );
-  assert.ok(ratingControl.closest("[data-trace-record-well]"));
-  ratingControl.querySelector("[data-trace-rating-choice='5']").click();
-  assert.deepEqual(plainJson(sent.at(-1)), {
-    type: "TRACE_PATCH_LIBRARY_ENTRY",
-    payload: {
-      workKey: "ffn:99200022",
-      entryId: "00000000-0000-4000-8000-000000721546",
-      patch: { rating: 5 },
-    },
-  });
-  const catchup = sheet.querySelector("[data-trace-catchup-action]");
-  assert.ok(catchup);
-  catchup.querySelector("button").click();
-  assert.deepEqual(plainJson(sent.at(-1)), {
-    type: "TRACE_PATCH_LIBRARY_ENTRY",
-    payload: {
-      workKey: "ffn:99200022",
-      entryId: "00000000-0000-4000-8000-000000721546",
-      patch: {
-        status: "CAUGHT_UP",
-        progress: { unit: "CHAPTER", value: 5, total: 31 },
-      },
-    },
-  });
   assert.equal(sheet.getAttribute("data-trace-open"), "1");
   assert.equal(sheet.getAttribute("aria-hidden"), "false");
   const openInTrace = sheet.querySelector("[data-trace-open-trace]");
