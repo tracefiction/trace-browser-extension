@@ -6685,6 +6685,19 @@ function clearElement(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
+// The sheet's screen-reader description names only what the sheet offers:
+// the reading status choices (saved stories) and the one footer action.
+function storySheetDescriptionText(footerAction, hasStatusChoices) {
+  var action = footerAction === "hide"
+    ? "hide this story"
+    : footerAction === "unhide" ? "unhide this story" : null;
+  if (footerAction === "add") return "Add this story to Trace.";
+  if (hasStatusChoices && action) return "Change your reading status or " + action + ".";
+  if (hasStatusChoices) return "Change your reading status.";
+  if (action) return action.charAt(0).toUpperCase() + action.slice(1) + ".";
+  return "Open this story in Trace.";
+}
+
 function renderStorySheet(sheet, view, workKey) {
   traceRefreshPageTokens();
   var wasOpen = sheet.getAttribute("data-trace-open") === "1";
@@ -6832,6 +6845,7 @@ function renderStorySheet(sheet, view, workKey) {
     bindTraceOpenLink(capacityManage);
     capacityActions.appendChild(capacityManage);
     sheet.appendChild(capacityActions);
+    description.textContent = capacityCopy.textContent;
     applySheetVisibility(sheet, wasOpen);
     return;
   }
@@ -6947,6 +6961,10 @@ function renderStorySheet(sheet, view, workKey) {
     actions.appendChild(hiddenBtn);
   }
   sheet.appendChild(actions);
+  description.textContent = storySheetDescriptionText(
+    addBtn ? "add" : hiddenBtn ? (hidden ? "unhide" : "hide") : null,
+    !!body.querySelector("[data-trace-status-choices]"),
+  );
 
   applySheetVisibility(sheet, wasOpen);
 }

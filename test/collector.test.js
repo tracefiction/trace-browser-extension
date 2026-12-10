@@ -18,7 +18,7 @@ window.removeQuickAddElements = removeQuickAddElements;
 window.renderQuickAddButton = renderQuickAddButton;
 window.renderKernelProjectionUnavailable = renderKernelProjectionUnavailable;
 window.placeStorySheet = placeStorySheet;
-window.__traceTestHooks = { sendAutoTrackForStory, storyHandlePresentation, applyStoryInlineHandleState, handleDisplay, storyHeadline, storyCaption };
+window.__traceTestHooks = { sendAutoTrackForStory, storyHandlePresentation, applyStoryInlineHandleState, handleDisplay, storyHeadline, storyCaption, storySheetDescriptionText };
 })();`);
 }
 
@@ -1521,6 +1521,26 @@ test("handle asks to reconnect only previously connected readers", () => {
   assert.equal(hooks.storyHeadline(firstTime), "Connect Trace");
   assert.equal(hooks.handleDisplay(firstTime), "Connect Trace");
   assert.doesNotMatch(hooks.storyCaption(firstTime), /reconnect|refresh/i);
+  dom.window.close();
+});
+
+test("story sheet description names only the action the sheet shows (E08)", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100023",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const describe = dom.window.__traceTestHooks.storySheetDescriptionText;
+  assert.equal(describe("add", false), "Add this story to Trace.");
+  assert.doesNotMatch(describe("add", false), /hide/i, "an unsaved story has no Hide");
+  assert.equal(describe("hide", true), "Change your reading status or hide this story.");
+  assert.equal(describe("hide", false), "Hide this story.");
+  assert.equal(describe("unhide", true), "Change your reading status or unhide this story.");
+  assert.equal(describe("unhide", false), "Unhide this story.");
+  assert.equal(describe(null, true), "Change your reading status.");
+  assert.equal(describe(null, false), "Open this story in Trace.");
   dom.window.close();
 });
 
@@ -4906,6 +4926,10 @@ test("sheet shows status editing only for entries with an entryId", () => {
     assert.ok(sheet.querySelector(".x-sheet-body"));
     assert.ok(sheet.querySelector(".x-sheet-foot"));
     const choices = sheet.querySelector("[data-trace-status-choices]");
+    assert.equal(
+      sheet.querySelector("#trace-story-sheet-description").textContent,
+      includeEntryId ? "Change your reading status or hide this story." : "Hide this story.",
+    );
     if (!includeEntryId) {
       assert.equal(choices, null);
       continue;
