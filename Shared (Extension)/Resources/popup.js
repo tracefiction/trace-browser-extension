@@ -216,6 +216,10 @@ let nativeImportGeneration = 0;
 let readerImportOffered = null;
 let popupStorySavePending = false;
 let lostPageRecovery = null;
+// Tabs this popup has already reloaded. Trace never reloads a tab by itself a
+// second time: a page that reloaded (after Allow, or after it lost Trace) and
+// still doesn't answer gets the Reload page button instead.
+const popupReloadedTabIds = new Set();
 
 function popupPause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1643,6 +1647,7 @@ async function reloadEarnedStory() {
   try {
     const tab = await queryActiveTab();
     if (!tab || !Number.isInteger(tab.id)) throw new Error("no_active_tab");
+    popupReloadedTabIds.add(tab.id);
     await extensionPromiseCall(ext.tabs, "reload", [tab.id]);
     void recordEarnedEvent("automation_verification_reload");
   } catch {
@@ -4508,6 +4513,7 @@ async function reloadDisconnectedPage() {
   try {
     const tab = await queryActiveTab();
     if (!Number.isInteger(tab?.id) || !classifyEarnedPage(tab.url).ok) throw new Error("no_page");
+    popupReloadedTabIds.add(tab.id);
     await extensionPromiseCall(ext.tabs, "reload", [tab.id]);
     requestKernelPopupState();
     for (const ms of [500, 1500, 3000]) setTimeout(requestKernelPopupState, ms);
@@ -4523,7 +4529,8 @@ async function pageHasTypedText(tabId) {
     const results = await extensionPromiseCall(ext.scripting, "executeScript", [{
       target: { tabId },
       func: () => Array.from(document.querySelectorAll(
-        "textarea, input:not([type]), input[type='text'], input[type='search'], [contenteditable='true']",
+        "textarea, input:not([type]), input[type='text'], input[type='search'], input[type='email'], " +
+          "[contenteditable]:not([contenteditable='false'])",
       )).some((field) => String(field.value ?? field.textContent ?? "").trim() !== ""),
     }]);
     return !(Array.isArray(results) && results[0] && results[0].result === false);
@@ -4534,6 +4541,9 @@ async function pageHasTypedText(tabId) {
 
 // The page stopped answering (after an update, or from the back-forward
 // cache). Ask again, then reload it once without asking, before saying so.
+// "Stopped answering" only means no answer within 1.5 s, so a page that is
+// still loading, or that this popup has already reloaded, isn't reloaded by
+// itself: the reader gets the Reload page button.
 async function recoverLostPage(state) {
   if (lostPageRecovery) {
     if (lostPageRecovery.settling) renderEarnedCheckingLibrary();
@@ -4555,7 +4565,19 @@ async function recoverLostPage(state) {
   try {
     const tab = await queryActiveTab();
     if (!Number.isInteger(tab?.id) || !classifyEarnedPage(tab.url).ok) throw new Error("no_page");
+    if (tab.status === "loading") throw new Error("page_loading");
+    if (popupReloadedTabIds.has(tab.id)) throw new Error("already_reloaded");
     if (await pageHasTypedText(tab.id)) throw new Error("typed_text");
+    if (lostPageRecovery !== recovery) return;
+    // One last ask just before reloading: the page may have answered by now.
+    const last = await readActiveStoryIdentity();
+    if (lostPageRecovery !== recovery) return;
+    if (!last?.pageUnavailable) {
+      recovery.settling = false;
+      void renderReaderView(state);
+      return;
+    }
+    popupReloadedTabIds.add(tab.id);
     await extensionPromiseCall(ext.tabs, "reload", [tab.id]);
   } catch {
     recovery.settling = false;
@@ -4718,7 +4740,15 @@ function bindPreferenceControls() {
 
 let popupSaveStoryContext = null;
 
+// The save went to the page and no answer came back, so it may have landed.
+function popupSaveOutcomeUnknown(error) {
+  return error === "page_unavailable" || error === "unavailable";
+}
+
 function popupSaveFailure(error) {
+  if (popupSaveOutcomeUnknown(error)) {
+    return { title: FIRST_TAP_WORDS.unconfirmedHeading, detail: FIRST_TAP_WORDS.unconfirmedBody };
+  }
   if (error === "free_limit_reached") return { title: "Your Library is full", detail: "This story wasn’t added." };
   if (error === "auth_expired" || error === "not_authenticated") {
     return { title: "Trace needs to reconnect", detail: "Nothing changed. Open Trace to reconnect." };
@@ -4753,8 +4783,13 @@ function renderPopupSaveStory(context, phase, error = "") {
   }
   setEarnedResult(failed ? "failure" : "checking", failed ? `${popupSaveFailure(error).title}.` : "",
     failed ? popupSaveFailure(error).detail : "");
+  // An unknown outcome is checked, never sent again: Check again reads the
+  // Library and shows either the saved story or "Save this story".
+  const primary = failed && popupSaveOutcomeUnknown(error)
+    ? { label: FIRST_TAP_WORDS.checkAgain, action: "check_save", emphasis: "primary" }
+    : { label: failed ? "Try again" : "Save this story", action: "save_story", emphasis: "primary" };
   configureEarnedActions(
-    { label: failed ? "Try again" : "Save this story", action: "save_story", emphasis: "primary" },
+    primary,
     { label: "Turn automatic saving on", action: "enable_auto_track", emphasis: "tertiary" },
   );
 }
@@ -4842,6 +4877,7 @@ function runEarnedAction(button) {
     holdFirstTapButton(button, (look) => void turnOnAutomaticSavingFromFirstTap(look));
   }
   if (action === "save_story") void saveStoryFromPopup();
+  if (action === "check_save") requestKernelPopupState();
   if (action === "enable_auto_track") void enableAutomaticSavingFromPopup();
   if (action === "open_app") openTraceApp(isLikelyIosExtensionUi ? TRACE_IOS_APP_LIBRARY_URL : TRACE_HOME_URL);
   if (action === "open_upgrade") void openUnlimited();
