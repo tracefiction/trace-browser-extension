@@ -29,6 +29,14 @@ const WIDEN_FOR = 10;
 export const STOP_MAX_MS = 24 * 60 * 60_000;
 export const FORMAT_OFF_MS = 21_600_000;
 export const MISSES_MAX = 10;
+/** The reader's AO3 work subscriptions are read again a day after the last whole read. */
+export const SUBSCRIPTIONS_EVERY_MS = 24 * 60 * 60_000;
+/** A read cut short is tried again after this long. */
+export const SUBSCRIPTIONS_RETRY_MS = 60 * 60_000;
+/** The most work subscriptions Trace takes; a read past them is never sent. */
+export const SUBSCRIPTIONS_MAX_WORKS = 50_000;
+/** Pages of subscriptions read at most: AO3 lists 20 a page. */
+const SUBSCRIPTIONS_MAX_PAGES = 2_500;
 const SAVE_FAILS_MAX = 3;
 const PACER_RULES = 3;
 export const KEEP_A_COPY_MESSAGE = {
@@ -94,6 +102,7 @@ export interface WorkPageRead {
 }
 
 const ID_PATTERN = /^[1-9][0-9]{0,19}$/;
+const byNumber = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 const LOGIN_FORM = /<form\b[^>]*\baction\s*=\s*["'][^"']*\/users\/login\b/i;
 const RESTRICTED_LOCK = /<img\b[^>]*(?:\bsrc\s*=\s*"[^"]*\/lockblue\.png"|\balt\s*=\s*"\(Restricted\)")/i;
 const ADULT_NOTICE = /<p\b[^>]*\bclass\s*=\s*"[^"]*\bcaution\b[^"]*"/i;
@@ -337,6 +346,14 @@ export function readListPage(html: string, list: ListName): { works: ListedWork[
   return { works, next: /<li\b[^>]*\bclass\s*=\s*"next"[^>]*>\s*<a\b/i.test(head) };
 }
 
+/** AO3's own Subscriptions page, signed in: its list, or its heading when there is none. */
+export function isSubscriptionsPage(html: string): boolean {
+  const head = html.slice(0, MAX_PAGE_CHARS);
+  if (pageSignedIn(head) !== true) return false;
+  return /<dl\b[^>]*\bclass\s*=\s*"[^"]*\bsubscription\s+index\b/i.test(head)
+    || /<h2\b[^>]*\bclass\s*=\s*"[^"]*\bheading\b[^"]*"[^>]*>[^<]*\bSubscriptions\b/i.test(head);
+}
+
 export function formTriggerFor(path: string): Exclude<Trigger, "open"> | null {
   if (/^\/(?:collections\/[^/]+\/)?works\/[0-9]+\/bookmarks$/.test(path)) return "bookmark";
   if (/^\/works\/[0-9]+\/mark_for_later$/.test(path)) return "later";
@@ -572,7 +589,8 @@ export interface PendingSave {
 }
 
 export interface ListRun {
-  readonly purpose: "backup" | "check";
+  /** "subscriptions": the reader's AO3 work subscriptions, read for Trace. Nothing is kept from it here. */
+  readonly purpose: "backup" | "check" | "subscriptions";
   readonly user: string;
   readonly lists: readonly ListName[];
   list: number;
@@ -584,6 +602,19 @@ export interface ListRun {
   pace?: { at: number; left: number; lastAt: number };
   errors?: number;
   confirm?: true;
+  /** When the run began. */
+  startedAt?: number;
+  /** A list ended before its last page: the run is not whole. */
+  cut?: true;
+  /** A subscriptions read past what Trace takes. */
+  tooMany?: true;
+}
+
+/** A whole read of the reader's AO3 work subscriptions: ids only. */
+export interface SubscriptionsRead {
+  readonly workIds: readonly string[];
+  /** When the read began. */
+  readonly readAt: number;
 }
 
 export interface StoppedState {
@@ -605,6 +636,15 @@ export interface KeepState {
   checkedAt?: Record<string, number>;
   contradicted?: Record<string, number>;
   held?: true;
+  /** Trace's own extension: its reads of the reader's AO3 work subscriptions. */
+  ao3Subscriptions?: {
+    /** When the last whole read began. */
+    lastReadAt?: number;
+    /** When a read was last cut short. */
+    triedAt?: number;
+    /** A whole read Trace hasn't taken yet. */
+    unsent?: SubscriptionsRead;
+  };
   pacer: {
     dueAt: number;
     window: { startedAt: number; reads: number };
@@ -688,6 +728,8 @@ export interface KeepPorts {
   skipped?(workId: string, code: SkipCode): void;
   answered?(wait: AO3Wait | null): void;
   turn?(): Promise<number | null>;
+  /** Told after a whole read of the reader's AO3 work subscriptions is stored. */
+  subscriptionsRead?(): void;
   readonly ownerLists?: boolean;
 }
 
@@ -762,6 +804,7 @@ export class KeepACopy {
   #settingsChanged = false;
   #told: AO3Wait | null = null;
   #broughtIn = false;
+  #subscriptionsReady = false;
 
   constructor(private readonly ports: KeepPorts, private readonly defaults: Settings = DEFAULT_SETTINGS, scope: Scope = "") {
     this.#scope = scope;
@@ -912,6 +955,7 @@ export class KeepACopy {
     if (state.run) state.run = { ...state.run, user: "" };
     delete state.checkedAt;
     delete state.contradicted;
+    delete state.ao3Subscriptions;
   }
 
   switchOff(scope: string): Promise<void> {
@@ -919,7 +963,7 @@ export class KeepACopy {
       if (scope === this.#scope) return;
       const stored = this.ports.readCore ? await this.ports.readCore(scope) : await this.ports.read(scope);
       if (!isState(stored)) return;
-      if (!stored.settings.enabled && stored.user === null && stored.run?.status !== "running" && !stored.run?.user && !stored.checkedAt && !stored.contradicted) return;
+      if (!stored.settings.enabled && stored.user === null && stored.run?.status !== "running" && !stored.run?.user && !stored.checkedAt && !stored.contradicted && !stored.ao3Subscriptions) return;
       const state: KeepState = { ...stored, pending: stored.pending ?? null, settings: { ...stored.settings, enabled: false } };
       this.#switchedOff(state);
       await this.ports.write(state, new Set(), scope);
@@ -1049,6 +1093,50 @@ export class KeepACopy {
     });
   }
 
+  /**
+   * Starts a read of the reader's AO3 work subscriptions, every page, with
+   * their session, at the reader's pace, when one is due: a day after the
+   * last whole read, an hour after one cut short. Only work ids are kept.
+   */
+  readSubscriptions(): Promise<"started" | "running" | "not_due" | "no_user" | "busy" | "off"> {
+    return this.#serial((state) => {
+      if (this.#scope === null || !state.settings.enabled) return "off";
+      const read = state.ao3Subscriptions;
+      if (state.run?.status === "running") return state.run.purpose === "subscriptions" ? "running" : "busy";
+      // A backup still copying what its lists found keeps its run.
+      if (backupBusy(state)) return "busy";
+      if (read?.unsent) return "not_due";
+      if (!state.user || state.signedOutSeen) return "no_user";
+      const now = this.ports.clock.now();
+      const since = (at: number | undefined, ms: number) => at === undefined || at > now || now - at >= ms;
+      if (!since(read?.lastReadAt, SUBSCRIPTIONS_EVERY_MS) || !since(read?.triedAt, SUBSCRIPTIONS_RETRY_MS)) return "not_due";
+      state.run = { purpose: "subscriptions", user: state.user, lists: ["subscriptions"], list: 0, page: 1, found: 0, status: "running", startedAt: now, seen: [] };
+      return "started";
+    });
+  }
+
+  /** The whole read Trace hasn't taken yet, if any. */
+  async subscriptionsRead(): Promise<SubscriptionsRead | null> {
+    if (this.#scope === null) return null;
+    const unsent = (await this.#load()).ao3Subscriptions?.unsent;
+    return unsent ? structuredClone(unsent) : null;
+  }
+
+  /** Trace has the read begun at `readAt`, or will never take it. */
+  subscriptionsSent(readAt: number): Promise<void> {
+    return this.#serial((state) => {
+      if (state.ao3Subscriptions?.unsent?.readAt === readAt) delete state.ao3Subscriptions.unsent;
+    });
+  }
+
+  /** Reading is off: a read under way ends, and nothing of the reads stays. */
+  stopSubscriptions(): Promise<void> {
+    return this.#serial((state) => {
+      if (state.run?.purpose === "subscriptions") state.run = null;
+      delete state.ao3Subscriptions;
+    });
+  }
+
   syncLibrary(list: LibraryList): Promise<{ readonly added: number; readonly released: number }> {
     return this.#serial((state) => {
       let added = 0;
@@ -1133,8 +1221,8 @@ export class KeepACopy {
     });
   }
 
-  tick(): Promise<number | null> {
-    return this.#serial(async (state) => {
+  async tick(): Promise<number | null> {
+    const wait = await this.#serial(async (state) => {
       this.#told = null;
       this.#broughtIn = false;
       try {
@@ -1146,6 +1234,12 @@ export class KeepACopy {
         this.#setQuiet(this.#quietFor(state));
       }
     });
+    // Told once the read is written.
+    if (this.#subscriptionsReady) {
+      this.#subscriptionsReady = false;
+      this.ports.subscriptionsRead?.();
+    }
+    return wait;
   }
 
   #keeps(state: KeepState, workId: string, trigger: Trigger | "visit"): boolean {
@@ -1255,7 +1349,7 @@ export class KeepACopy {
         return FORMAT_OFF_MS;
       }
     }
-    const pace: Pace | null = item ? item.pace : running ? (running.purpose === "backup" ? "reader" : "check") : null;
+    const pace: Pace | null = item ? item.pace : running ? (running.purpose === "check" ? "check" : "reader") : null;
     if (!pace) {
       pacer.failures = 0;
       pacer.retries = 0;
@@ -1648,17 +1742,19 @@ export class KeepACopy {
       run.status = "finished";
       return { kind: "ok" };
     }
-    const signedOut: Verdict = { kind: "stop", code: "signed_out", waitMs: null };
+    const signedOut = this.#signedOutOf(state, run);
     if (state.user !== run.user) {
       this.#endRun(state, run, false);
       return { kind: "ok" };
     }
     if (run.confirm) return this.#confirmList(state, run);
+    // A read of the subscriptions is as of when its first page is asked, not when it was queued.
+    if (run.purpose === "subscriptions" && run.page === 1) run.startedAt = this.ports.clock.now();
     const answer = await this.#fetch(listPageURL(run.user, list, run.page), "page", "include");
     if (answer.kind === "redirect" && onAO3(answer.url)) {
       if (state.signedOutSeen) {
         delete run.errors;
-        return signedOut;
+        return signedOut();
       }
       delete run.errors;
       run.confirm = true;
@@ -1668,16 +1764,17 @@ export class KeepACopy {
     if (verdict.kind === "skip") {
       if (verdict.code === "needs_sign_in") {
         delete run.errors;
-        return signedOut;
+        return signedOut();
       }
       run.errors = verdict.code === "gone" ? MAX_ATTEMPTS : (run.errors ?? 0) + 1;
-      if (run.errors >= MAX_ATTEMPTS) this.#nextList(state, run);
+      if (run.errors >= MAX_ATTEMPTS) this.#nextList(state, run, false);
       return verdict;
     }
     if (verdict.kind !== "ok" || answer.kind !== "response") return verdict;
     const greeted = greetedUser(answer.text ?? "");
     if (greeted !== undefined && greeted !== run.user) return this.#contradicted(state, run, greeted, verdict);
     if (greeted === run.user) delete state.contradicted?.[run.user];
+    if (run.purpose === "subscriptions") return this.#subscriptionsStep(state, run, answer.text ?? "", verdict);
     delete run.errors;
     const read = readListPage(answer.text ?? "", list);
     for (const listed of read.works) {
@@ -1710,7 +1807,30 @@ export class KeepACopy {
       run.found += read.works.length;
     }
     if (read.next && run.page < MAX_LIST_PAGES) run.page += 1;
-    else this.#nextList(state, run);
+    else this.#nextList(state, run, !read.next);
+    return verdict;
+  }
+
+  /** A page of the reader's AO3 work subscriptions: its ids, and nothing else. */
+  #subscriptionsStep(state: KeepState, run: ListRun, html: string, verdict: Verdict): Verdict {
+    // Not the Subscriptions page: tried again, three times in all, then the read is cut short.
+    if (!isSubscriptionsPage(html)) {
+      run.errors = (run.errors ?? 0) + 1;
+      if (run.errors >= MAX_ATTEMPTS) this.#nextList(state, run, false);
+      return { kind: "skip", code: "http_error" };
+    }
+    delete run.errors;
+    const read = readListPage(html, "subscriptions");
+    const seen = new Set(run.seen ?? []);
+    for (const listed of read.works) seen.add(listed.workId);
+    run.seen = [...seen];
+    run.found = seen.size;
+    // More than Trace takes: never sent, and not read again until the next day's read is due.
+    if (seen.size > SUBSCRIPTIONS_MAX_WORKS || (read.next && run.page >= SUBSCRIPTIONS_MAX_PAGES)) {
+      run.tooMany = true;
+      this.#nextList(state, run, false);
+    } else if (read.next) run.page += 1;
+    else this.#nextList(state, run, true);
     return verdict;
   }
 
@@ -1721,7 +1841,7 @@ export class KeepACopy {
     if (verdict.kind === "skip" && verdict.code === "needs_sign_in") {
       delete run.confirm;
       delete run.errors;
-      return { kind: "stop", code: "signed_out", waitMs: null };
+      return this.#signedOutOf(state, run)();
     }
     const text = answer.kind === "response" ? answer.text ?? "" : "";
     const greeted = greetedUser(text);
@@ -1729,15 +1849,29 @@ export class KeepACopy {
     if (verdict.kind === "ok" && pageSignedIn(text) === true && greeted === run.user) {
       delete state.contradicted?.[run.user];
       delete run.confirm;
-      this.#nextList(state, run);
+      this.#nextList(state, run, false);
       return verdict;
     }
     run.errors = (run.errors ?? 0) + 1;
     if (run.errors >= MAX_ATTEMPTS) {
       delete run.confirm;
-      this.#nextList(state, run);
+      this.#nextList(state, run, false);
     }
     return verdict.kind === "skip" ? verdict : { kind: "skip", code: "http_error" };
+  }
+
+  /**
+   * The reader signed out: the queue stops. A read of their subscriptions is
+   * only cut short, and none starts until a page shows them signed in: works
+   * are copied signed out all the same.
+   */
+  #signedOutOf(state: KeepState, run: ListRun): () => Verdict {
+    return () => {
+      if (run.purpose !== "subscriptions") return { kind: "stop", code: "signed_out", waitMs: null };
+      state.signedOutSeen = true;
+      this.#endRun(state, run, false);
+      return { kind: "skip", code: "needs_sign_in" };
+    };
   }
 
   #contradicted(state: KeepState, run: ListRun, greeted: string, verdict: Verdict): Verdict {
@@ -1748,7 +1882,9 @@ export class KeepACopy {
     return verdict;
   }
 
-  #nextList(state: KeepState, run: ListRun): void {
+  /** `whole`: the list was read to its last page. */
+  #nextList(state: KeepState, run: ListRun, whole: boolean): void {
+    if (!whole) run.cut = true;
     delete run.errors;
     run.list += 1;
     run.page = 1;
@@ -1759,6 +1895,24 @@ export class KeepACopy {
     delete run.errors;
     delete run.confirm;
     run.status = "finished";
+    if (run.purpose === "subscriptions") {
+      const reads = (state.ao3Subscriptions ??= {});
+      const now = this.ports.clock.now();
+      if (done && !run.cut) {
+        const readAt = run.startedAt ?? now;
+        reads.lastReadAt = readAt;
+        delete reads.triedAt;
+        reads.unsent = { workIds: [...(run.seen ?? [])].sort(byNumber), readAt };
+        this.#subscriptionsReady = true;
+      } else if (run.tooMany) {
+        reads.lastReadAt = run.startedAt ?? now;
+        delete reads.triedAt;
+      } else {
+        reads.triedAt = now;
+      }
+      state.run = null;
+      return;
+    }
     if (run.purpose !== "check") return;
     if (done) (state.checkedAt ??= {})[run.user] = state.pacer.lastCheckAt = this.ports.clock.now();
     state.run = null;
