@@ -10679,7 +10679,7 @@ test("P10: a failed chapter save keeps a Library story's status", () => {
   assert.equal(notSaved.label, "Not saved");
   // Sign-in and a full Library keep their own handling.
   assert.equal(hooks.storyHandlePresentation({ hasAuth: true, entry: Object.assign({}, inLibrary, { __traceAutoTrackError: "auth_expired" }) }).label, "Reconnect");
-  assert.equal(hooks.storyHandlePresentation({ hasAuth: true, entry: Object.assign({}, inLibrary, { __traceAutoTrackError: "free_limit_reached" }) }).label, "Full");
+  assert.equal(hooks.storyHandlePresentation({ hasAuth: true, entry: Object.assign({}, inLibrary, { __traceAutoTrackError: "free_limit_reached" }) }).label, "Library full");
   dom.window.close();
 });
 

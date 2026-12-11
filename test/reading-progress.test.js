@@ -73,7 +73,7 @@ function entryFor(status, chapters, extra = {}) {
   );
 }
 
-function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false }) {
+function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false, incognito = false }) {
   const dom = new JSDOM(html, { url, contentType: "text/html", runScripts: "outside-only" });
   const { window } = dom;
   const sent = [];
@@ -169,6 +169,7 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
       onChanged: { addListener() {} },
     },
   };
+  if (incognito) chrome.extension = { inIncognitoContext: true };
   window.chrome = withDefaultScopedStorageContext(chrome);
   delete window.browser;
   if (kernel) window.TRACE_SESSION_MODE = "kernel";
@@ -374,9 +375,10 @@ test("Entire Work tracking stays off with Automatic progress off", () => {
 
 // P6: jumps ahead wait for reading.
 
-function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel } = {}) {
+function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel, incognito } = {}) {
   return openStory({
     kernel,
+    incognito,
     url: `https://archiveofourown.org/works/${WORK_ID}/chapters/${chapterId(current)}`,
     html: ao3Html({ posted, total: complete ? posted : null, complete, rendered: [current], current }),
     entry,
@@ -541,6 +543,19 @@ test("chapter 1's end with Automatic progress off changes nothing", () => {
   page.touchText();
   page.advance(5_000);
   assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 0);
+});
+
+test("chapter 1's end in Private Browsing changes nothing", () => {
+  const page = chapterPage(1, {
+    posted: 3,
+    entry: entryFor("SAVED", { current: 0, total: 3 }),
+    incognito: true,
+  });
+  page.scrollTo(2_400);
+  page.touchText();
+  page.advance(5_000);
+  assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 0);
+  assert.equal(page.ofType("TRACE_AUTO_TRACK").length, 0);
 });
 
 function sheetPosition(page) {

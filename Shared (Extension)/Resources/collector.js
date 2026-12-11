@@ -4751,7 +4751,8 @@ function setupChapterOneRead(view, workKey) {
     state.view = view;
     return;
   }
-  if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode()) return;
+  // Private Browsing: chapter 1 doesn't move the story on its own either.
+  if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceInPrivateBrowsing()) return;
   var entry = view.entry;
   if (!entry || !entry.entryId || !readerStatusProgressPatch(entry, "READING")) return;
   var item = storySheetCurrentItem();
@@ -4777,7 +4778,7 @@ function setupChapterOneRead(view, workKey) {
 }
 
 function markChapterOneRead(workKey, state) {
-  if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode()) return;
+  if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode() || traceInPrivateBrowsing()) return;
   var view = state.view;
   var entry = view && view.entry;
   var patch = entry && entry.entryId ? readerStatusProgressPatch(entry, "READING") : null;

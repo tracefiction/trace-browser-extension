@@ -3691,7 +3691,9 @@ test("library-overlay full Library says so on the Add button", async () => {
   const button = window.document.querySelector("button[data-trace-quick-add]");
   button.click();
   await sleep(80);
-  assert.equal(button.textContent, "Couldn’t add· Library full");
+  assert.equal(button.textContent, "Library full");
+  assert.ok(button.querySelector("svg circle"), "with an info glyph");
+  assert.equal(button.getAttribute("aria-label"), "Library full. This story wasn’t added.");
   assert.equal(button.getAttribute("data-trace-capacity-blocked"), "1");
   assert.ok(window.document.querySelector("[data-trace-capacity-notice]"));
 });
