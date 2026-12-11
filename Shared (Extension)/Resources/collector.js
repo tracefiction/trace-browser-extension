@@ -756,6 +756,9 @@ var finishQualifyEvidenceState = Object.create(null);
 var finishQualifyWatchState = Object.create(null);
 var finishQualifyBandState = Object.create(null);
 var finishQualifyDoneState = Object.create(null);
+// Answers Trace kept to send when it can reach the Library: workKey → { decision, view, flowState }.
+var finishQualifyWaitingState = Object.create(null);
+var finishQualifyOnlineRetryInstalled = false;
 var finishQualifyGeneration = 0;
 var storyAccountBinding;
 var storyAccountGeneration = 0;
@@ -793,6 +796,9 @@ function resetStoryAccountState() {
   Object.keys(finishQualifyDoneState).forEach(function (key) {
     finishQualifyRemoveDone(key);
     delete finishQualifyDoneState[key];
+  });
+  Object.keys(finishQualifyWaitingState).forEach(function (key) {
+    delete finishQualifyWaitingState[key];
   });
   Object.keys(finishQualifyEvidenceState).forEach(function (key) {
     var evidence = finishQualifyEvidenceState[key];
@@ -3843,6 +3849,21 @@ function reuseOpenStoryTabForTraceLink() {
 reuseOpenStoryTabForTraceLink();
 
 function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
+  if (msg?.type === "TRACE_FINISH_WAITING_CLEARED") {
+    // Only the background may say so, and only for this page's story.
+    if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) return false;
+    var finishedWorkKey = null;
+    try {
+      finishedWorkKey = getWorkKeyFromUrl();
+    } catch (_) {
+      finishedWorkKey = null;
+    }
+    if (!finishedWorkKey || finishedWorkKey !== msg.workKey) return false;
+    if (applyFinishWaitingCleared(finishedWorkKey, msg.finish || null)) {
+      rerenderStoryHandleForWorkKey(finishedWorkKey);
+    }
+    return false;
+  }
   if (msg?.type === "TRACE_AUTO_TRACK_WAITING_CLEARED") {
     // Only the background may say so, and only for this page's story.
     if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) return false;
@@ -7547,7 +7568,7 @@ function sendFinishQualifySignal(decision, state, workState, done) {
       }
       if (typeof done !== "function") return;
       if (!response || response.ok !== true) {
-        done(false, response && response.error);
+        done(false, response && response.error, response);
         return;
       }
       var result = finishQualifySignalResult(response);
@@ -7604,22 +7625,63 @@ function refreshFinishQualifyProjection(decision, result) {
   return true;
 }
 
+// The status an answer leads to: "Finished" or "Caught up".
+function finishQualifyTargetLabel(workState) {
+  return workState === "complete" || workState === "abandoned" ? "Finished" : "Caught up";
+}
+
+// A failure that names what didn't happen ("Couldn’t mark this Finished"),
+// not a vague "Couldn’t update".
+function finishQualifyFailureCopy(error, workState) {
+  var specific = readerStatusChoiceErrorCopy(error);
+  if (specific !== readerStatusChoiceErrorCopy(null)) return specific;
+  return "Couldn’t mark this " + finishQualifyTargetLabel(workState) + ". Try again.";
+}
+
+// Trace kept the answer and sends it when it can reach the Library.
+function finishQualifyWaitingCopy(workState) {
+  var label = finishQualifyTargetLabel(workState);
+  var offline = false;
+  try {
+    offline = typeof navigator !== "undefined" && navigator.onLine === false;
+  } catch (_) {
+    offline = false;
+  }
+  if (offline) {
+    return {
+      title: "You’re offline",
+      message: "Trace will mark this " + label + " when you’re back online.",
+    };
+  }
+  return {
+    title: "Couldn’t reach Trace",
+    message: "Trace will mark this " + label + " as soon as it can.",
+  };
+}
+
 function sendFinishQualifyResolution(decision, workState, done) {
   if (!decision.entry || !decision.entry.entryId) {
-    done(false, "Couldn’t save. Try again.");
+    done(false, finishQualifyFailureCopy(null, workState));
     return;
   }
   sendFinishQualifySignal(
     decision,
     "resolved",
     workState,
-    function (ok, result) {
+    function (ok, result, response) {
+      if (!ok && response && response.queued === true) {
+        done(false, null, null, { queued: true, copy: finishQualifyWaitingCopy(workState) });
+        return;
+      }
       if (!ok || !result || (result.state !== "resolved" && result.state !== "ignored")) {
-        done(false, readerStatusChoiceErrorCopy(ok ? "confirmation_missing" : result));
+        done(false, finishQualifyFailureCopy(ok ? "confirmation_missing" : result, workState), null, {
+          // Worth sending again when the page comes back online.
+          retryable: !ok && (!result || result === "unavailable" || result === "rate_limited"),
+        });
         return;
       }
       if (!finishQualifyResultMatchesDecision(decision, result)) {
-        done(false, readerStatusChoiceErrorCopy("confirmation_missing"));
+        done(false, finishQualifyFailureCopy("confirmation_missing", workState));
         return;
       }
       done(true, null, result);
@@ -7846,6 +7908,94 @@ function undoFinishQualify(decision, workKey, previousStatus, controls) {
   );
 }
 
+// Undo for a confirmed finish: puts back the status the story had before.
+function finishQualifyUndoOptions(decision, workKey, result) {
+  var authoritativeStatus = entryStatus(result && result.entry);
+  var previousStatus = finishQualifyPreviousStatus(decision);
+  if (!authoritativeStatus || previousStatus === authoritativeStatus) return null;
+  return {
+    previousLabel: readerStatusChoiceLabel(previousStatus),
+    onUndo: function (controls) {
+      undoFinishQualify(decision, workKey, previousStatus, controls);
+    },
+  };
+}
+
+// The answer is kept by Trace; the background says when it's sent (or dropped).
+function finishQualifyNoteWaiting(decision, view, workKey, flowState) {
+  finishQualifyWaitingState[workKey] = { decision: decision, view: view, flowState: flowState };
+  if (typeof flowState.cleanup === "function") flowState.cleanup();
+  flowState.cleanup = null;
+  flowState.settled = true;
+}
+
+function showFinishQualifyWaiting(decision, view, workKey, flowState, copy) {
+  if (
+    !finishQualifyFlowIsCurrent(workKey, flowState) ||
+    !window.TraceFinishQualify ||
+    typeof window.TraceFinishQualify.waiting !== "function"
+  ) return;
+  finishQualifyRememberDismissed(decision.sessionKey);
+  finishQualifyRemoveBand(workKey);
+  traceRefreshPageTokens();
+  finishQualifyBandState[workKey] = window.TraceFinishQualify.waiting({
+    anchorEl: decision.anchorEl,
+    align: isAO3() ? "start" : "center",
+    story: finishQualifyStoryDescriptor(decision),
+    title: copy && copy.title,
+    message: copy && copy.message,
+  });
+  finishQualifyNoteWaiting(decision, view, workKey, flowState);
+}
+
+// Background → page: a kept answer for this story was sent (finish: its
+// acknowledgement) or dropped because the status changed elsewhere (finish: null).
+function applyFinishWaitingCleared(workKey, finish) {
+  var waiting = finishQualifyWaitingState[workKey];
+  if (!waiting) return false;
+  delete finishQualifyWaitingState[workKey];
+  if (!finishQualifyFlowIsCurrent(workKey, waiting.flowState)) return false;
+  var result = finish ? finishQualifySignalResult({ ok: true, command: finish }) : null;
+  finishQualifyRemoveBand(workKey);
+  if (
+    result &&
+    finishQualifyResultMatchesDecision(waiting.decision, result) &&
+    refreshFinishQualifyProjection(waiting.decision, result)
+  ) {
+    if (result.state === "resolved" && result.entry) {
+      showFinishQualifyDone(waiting.decision, waiting.view, workKey, result);
+    }
+  }
+  return true;
+}
+
+// Back online: an answer that failed (and wasn't kept) is sent again.
+function retryFinishQualifyOnline() {
+  var workKey = null;
+  try {
+    workKey = getWorkKeyFromUrl();
+  } catch (_) {
+    workKey = null;
+  }
+  if (!workKey || finishQualifyWaitingState[workKey]) return;
+  var flowState = finishQualifyWatchState[workKey];
+  if (!flowState || flowState.retryOnline !== true) return;
+  var band = finishQualifyBandState[workKey];
+  if (band && typeof band.retry === "function") {
+    flowState.retryOnline = false;
+    band.retry();
+  }
+}
+
+function installFinishQualifyOnlineRetry() {
+  if (finishQualifyOnlineRetryInstalled) return;
+  finishQualifyOnlineRetryInstalled = true;
+  try {
+    window.addEventListener("online", retryFinishQualifyOnline);
+  } catch (_) {
+  }
+}
+
 function showFinishQualifyDone(decision, view, workKey, result) {
   if (!window.TraceFinishQualify) return;
   var authoritativeStatus = entryStatus(result && result.entry);
@@ -7873,11 +8023,8 @@ function showFinishQualifyDone(decision, view, workKey, result) {
     previousLabel: readerStatusChoiceLabel(previousStatus),
     onOpenInTrace: openInTrace,
   };
-  if (authoritativeStatus && previousStatus !== authoritativeStatus) {
-    options.onUndo = function (controls) {
-      undoFinishQualify(decision, workKey, previousStatus, controls);
-    };
-  }
+  var undo = finishQualifyUndoOptions(decision, workKey, result);
+  if (undo) options.onUndo = undo.onUndo;
   finishQualifyRemoveDone(workKey);
   finishQualifyDoneState[workKey] = window.TraceFinishQualify.done(options);
 }
@@ -7886,6 +8033,7 @@ function mountFinishQualifyBand(decision, view, workKey, flowState) {
   if (!finishQualifyFlowIsCurrent(workKey, flowState)) return;
   finishQualifyRemoveBand(workKey);
   traceRefreshPageTokens();
+  installFinishQualifyOnlineRetry();
   finishQualifyBandState[workKey] = window.TraceFinishQualify.mount({
     anchorEl: decision.anchorEl,
     placement: "inline",
@@ -7898,12 +8046,18 @@ function mountFinishQualifyBand(decision, view, workKey, flowState) {
         }
         return false;
       }
-      sendFinishQualifyResolution(decision, workState, function (ok, message, result) {
+      sendFinishQualifyResolution(decision, workState, function (ok, message, result, waiting) {
         if (!finishQualifyFlowIsCurrent(workKey, flowState)) return;
+        if (!ok && waiting && waiting.queued && controls && typeof controls.wait === "function") {
+          finishQualifyRememberDismissed(decision.sessionKey);
+          controls.wait(waiting.copy);
+          finishQualifyNoteWaiting(decision, view, workKey, flowState);
+          return;
+        }
         if (ok) {
           finishQualifyRememberDismissed(decision.sessionKey);
           if (result && result.state === "resolved" && result.entry && controls && typeof controls.resolve === "function") {
-            controls.resolve();
+            controls.resolve(finishQualifyUndoOptions(decision, workKey, result));
             finishQualifyRemoveDone(workKey);
             finishQualifyDoneState[workKey] = finishQualifyBandState[workKey];
             finishQualifyBandState[workKey] = null;
@@ -7913,6 +8067,7 @@ function mountFinishQualifyBand(decision, view, workKey, flowState) {
           finishQualifySettleFlow(workKey, flowState, false);
           refreshFinishQualifyProjection(decision, result);
         } else if (controls && typeof controls.fail === "function") {
+          flowState.retryOnline = !!(waiting && waiting.retryable);
           controls.fail(message);
         }
       });
@@ -7929,6 +8084,12 @@ function mountFinishQualifyBand(decision, view, workKey, flowState) {
   });
 }
 
+// The card's title already says what failed; its line says what to do.
+function finishQualifyRecoveryMessage(decision, message, again) {
+  if (message && message !== finishQualifyFailureCopy(null, decision.sourceWorkState)) return message;
+  return again ? "Your status wasn’t changed. Try again or open Trace." : "Your status wasn’t changed.";
+}
+
 function mountFinishQualifyRecovery(decision, view, workKey, flowState, message) {
   if (
     !finishQualifyFlowIsCurrent(workKey, flowState) ||
@@ -7937,11 +8098,13 @@ function mountFinishQualifyRecovery(decision, view, workKey, flowState, message)
   ) return;
   finishQualifyRemoveBand(workKey);
   traceRefreshPageTokens();
+  installFinishQualifyOnlineRetry();
   finishQualifyBandState[workKey] = window.TraceFinishQualify.recovery({
     anchorEl: decision.anchorEl,
     align: isAO3() ? "start" : "center",
     story: finishQualifyStoryDescriptor(decision),
-    message: message || "Your status wasn’t changed.",
+    title: "Couldn’t mark this " + finishQualifyTargetLabel(decision.sourceWorkState),
+    message: finishQualifyRecoveryMessage(decision, message),
     onRetry: function (controls) {
       if (!finishQualifyFlowIsCurrent(workKey, flowState)) {
         controls.fail("This page changed. Reopen the story and try again.");
@@ -7950,10 +8113,17 @@ function mountFinishQualifyRecovery(decision, view, workKey, flowState, message)
       sendFinishQualifyResolution(
         decision,
         decision.sourceWorkState,
-        function (ok, nextMessage, result) {
+        function (ok, nextMessage, result, waiting) {
           if (!finishQualifyFlowIsCurrent(workKey, flowState)) return;
+          if (!ok && waiting && waiting.queued && typeof controls.wait === "function") {
+            finishQualifyRememberDismissed(decision.sessionKey);
+            controls.wait(waiting.copy);
+            finishQualifyNoteWaiting(decision, view, workKey, flowState);
+            return;
+          }
           if (!ok || !result) {
-            controls.fail(nextMessage || "Couldn’t update. Try again or open Trace.");
+            flowState.retryOnline = !!(waiting && waiting.retryable);
+            controls.fail(finishQualifyRecoveryMessage(decision, nextMessage, true));
             return;
           }
           controls.resolve();
@@ -7998,9 +8168,14 @@ function setupFinishQualify(view, workKey) {
       finishQualifyWasDismissed(decision.sessionKey)
     ) return;
     if (decision.sourceWorkState) {
-      sendFinishQualifyResolution(decision, decision.sourceWorkState, function (ok, message, result) {
+      sendFinishQualifyResolution(decision, decision.sourceWorkState, function (ok, message, result, waiting) {
         if (!finishQualifyFlowIsCurrent(workKey, watchState)) return;
+        if (!ok && waiting && waiting.queued) {
+          showFinishQualifyWaiting(decision, view, workKey, watchState, waiting.copy);
+          return;
+        }
         if (!ok || !result) {
+          watchState.retryOnline = !!(waiting && waiting.retryable);
           mountFinishQualifyRecovery(decision, view, workKey, watchState, message);
           return;
         }

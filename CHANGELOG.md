@@ -4,6 +4,10 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- Finishing a story offline no longer loses the Finished mark. If Trace can't be reached when you reach the end (or answer **Is this story complete?**), it keeps your answer, says **You’re offline. Trace will mark this Finished when you’re back online.**, and sends it when you're back, unless the story's status changed meanwhile. A real failure now says what failed: **Couldn’t mark this Finished**.
+- After you answer **Is this story complete?**, the note offers **Undo**, like the automatic **Marked Finished** note.
+- The finish question also comes for readers who scroll without touching the story text, such as screen reader users, after a longer stay at the end. Screen readers announce it when it appears.
+- On phones the **Marked Finished** toast sits centred with even margins and shows the status's own dot.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
