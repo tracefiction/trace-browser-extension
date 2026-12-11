@@ -302,7 +302,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         return mailbox()?.handle(payload, holder: holder) ?? ["ok": false, "error": "storage_unavailable"]
     }
 
-    /// "Read my AO3 subscriptions": whether the app says Safari may read them, and a whole read handed over.
+    /// "Also copy stories I subscribe to on AO3": whether the app says Safari may read them, and a whole read handed over.
     static func subscriptionsResponse(_ payload: [String: Any], type: String,
                                       inbox: @autoclosure () -> TraceKeepACopySubscriptionsInbox? = TraceKeepACopySubscriptionsInbox()) -> [String: Any]? {
         guard TraceKeepACopySubscriptionsInbox.messageTypes.contains(type) else { return nil }

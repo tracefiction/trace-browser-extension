@@ -68,7 +68,7 @@ It fetches from the background script rather than your tab: the story's page and
 
 It takes turns with the History import, so the two never ask AO3 at the same time. When AO3 asks one of them to wait, the other waits too.
 
-If you turn on **Read my AO3 subscriptions** in Trace, Keep a Copy also reads the works on your AO3 Subscriptions page (`/users/<you>/subscriptions?type=works`), every page, with your AO3 sign-in, at the same pace, about once a day. It sends Trace the AO3 work numbers on it and the time it began reading, and nothing else from the page: no titles, no series or author subscriptions, and not your AO3 username. It only sends a read that got through every page. A read cut short, because AO3 was busy or you were signed out, isn't sent. When you turn the switch off in Trace, it stops reading and forgets what it read.
+If you turn on **Also copy stories I subscribe to on AO3** under **Which stories** in Trace's Keep a Copy and save, Keep a Copy also reads the works on your AO3 Subscriptions page (`/users/<you>/subscriptions?type=works`), every page, with your AO3 sign-in, at the same pace, about once a day. It sends Trace the AO3 work numbers on it and the time it began reading, and nothing else from the page: no titles, no series or author subscriptions, and not your AO3 username. It only sends a read that got through every page. A read cut short, because AO3 was busy or you were signed out, isn't sent. When you turn that off and save, it stops reading and forgets what it read, and Trace deletes the list it holds. Deleting your Trace account deletes the list too. Turning Keep a Copy off on one device only stops that device reading it.
 
 Apart from that list, nothing Keep a Copy reads or saves is sent to Trace. Trace's server has a switch that can stop it for everyone, in case AO3 ever needs me to. Your files stay where they are.
 
@@ -85,7 +85,7 @@ When you save a story, read one, or change something with Trace's buttons on AO3
 - that you reached the end of the last posted chapter, for stories already in your library
 - stories you've chosen to hide from Trace's lists (this only hides them in Trace, not on AO3 or FanFiction.net)
 - AO3 filters you've saved
-- if you turn on **Read my AO3 subscriptions** in Trace: the AO3 work numbers on your AO3 Subscriptions page, and when they were read (see [Keep a Copy](#keep-a-copy))
+- if you turn on **Also copy stories I subscribe to on AO3** in Keep a Copy in Trace: the AO3 work numbers on your AO3 Subscriptions page, and when they were read (see [Keep a Copy](#keep-a-copy))
 - from an AO3 History import, for the stories you choose to add: the story details read from your History, as listed above, and each story's last-visited date, which Trace uses as the last-read date (the visit count is sent with the import but not kept)
 - a key from your Trace sign-in, so the server knows it's you. It only works for the extension's own requests
 - on Chrome, Edge and Safari, the extension's version and roughly what browser you're on (phone or computer), so I can see when a release breaks something. Firefox sends none of this

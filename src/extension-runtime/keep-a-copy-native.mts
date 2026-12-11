@@ -403,7 +403,7 @@ export class NativeCopyHandoff {
   }
 
   /**
-   * "Read my AO3 subscriptions": read only while the app says the reader
+   * "Also copy stories I subscribe to on AO3": read only while the app says the reader
    * said yes. A whole read waiting is handed over; otherwise one is started
    * when due (a day after the last, an hour after one cut short), as the
    * reader signed in to AO3 in the open tab.
@@ -411,7 +411,7 @@ export class NativeCopyHandoff {
   async askSubscriptions(): Promise<void> {
     this.#lastSubscriptionsAt = this.deps.clock.now();
     const answer = await this.#send({ type: KEEP_COPY_NATIVE.subscriptions });
-    // An app without "Read my AO3 subscriptions" says nothing: nothing is read.
+    // An app without the AO3 subscriptions message says nothing: nothing is read.
     if (!isRecord(answer) || answer.ok !== true || typeof answer.read !== "boolean") return;
     if (!answer.read) return this.engine.stopSubscriptions();
     if (await this.#handOverSubscriptions()) return;
