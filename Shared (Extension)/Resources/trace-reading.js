@@ -150,9 +150,10 @@
   }
 
   // A place worth offering: some way in, and not at the very end.
+  var PLACE_MIN_SHARE = 0.03;
   function placeWorthOffering(place) {
     if (!place) return false;
-    return place.cf >= 0.03 && place.cf < 0.97;
+    return place.cf >= PLACE_MIN_SHARE && place.cf < 0.97;
   }
 
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -825,6 +826,9 @@
     if (!where) return;
     var place = cleanPlace(where.place);
     if (!place) return;
+    // Still above the chapter text (the header, the notes, the first lines):
+    // that's never offered back, so it mustn't replace a place that would be.
+    if (place.cf < PLACE_MIN_SHARE) return;
     page.place = place;
     storageUpdate(KEYS.places, function (current) {
       return rememberPlace(current, story.workKey, place, PLACE_CAP);
@@ -1316,9 +1320,10 @@
       + 'background:#FFFFFF;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .2s ease;');
     button.appendChild(knob);
     // The visible switch is 31 pt; the tap area around it is 44 pt.
-    var hit = el('span', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:51px;min-height:44px;');
+    var hit = el('span', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:51px;min-height:44px;cursor:pointer;');
     hit.appendChild(button);
-    button.addEventListener('click', function (event) {
+    // On the wrapper, so a tap anywhere in the 44 pt area counts.
+    hit.addEventListener('click', function (event) {
       event.preventDefault();
       event.stopPropagation();
       onToggle(!on);

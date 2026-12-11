@@ -350,6 +350,22 @@ test("a page that opens at the top and isn't scrolled doesn't overwrite your pla
   }
 });
 
+test("scrolling the bar away above the chapter text keeps your place", async () => {
+  const place = { ch: 1, p: 20, f: 0.5, n: 34, cf: 0.46, t: Date.now() - DAY };
+  const page = await openChapter({ places: { [WORK]: place } });
+  try {
+    assert.ok(page.document.querySelector("[data-trace-place-bar]"));
+    page.layout.readerScrollsTo(400); // past the bar, the reading line still above the text
+    assert.equal(page.document.querySelector("[data-trace-place-bar]"), null);
+    page.window.dispatchEvent(new page.window.Event("pagehide"));
+    await sleep(20);
+    assert.equal(page.storage.writes.length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(page.storage.state.traceReadingPlacesV1[WORK])), place);
+  } finally {
+    page.window.close();
+  }
+});
+
 test("the story sheet adds how far into the chapter, and time left once calibrated", async () => {
   const samples = Array.from({ length: 5 }, (_, i) => ({ w: 3000, ms: 600_000, t: 1 + i }));
   const page = await openChapter({
@@ -487,6 +503,21 @@ test("AO3 list offers Fold once there are three stories you've finished or dropp
     await sleep(30);
     assert.equal(page.document.querySelectorAll("[data-trace-folded]").length, 0, "off unfolds everything");
     assert.equal(page.document.querySelector("[data-trace-fold-line]").getAttribute("data-trace-fold-line"), "off");
+  } finally {
+    page.window.close();
+  }
+});
+
+test("the fold switch answers a tap anywhere in its 44 pt area", async () => {
+  const page = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: AO3_ENTRIES });
+  try {
+    const toggle = page.document.querySelector("[data-trace-fold-line] [role='switch']");
+    const hit = toggle.parentElement;
+    assert.match(hit.getAttribute("style"), /min-height:\s*44px/);
+    hit.dispatchEvent(new page.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await sleep(30);
+    assert.equal(page.storage.state.traceListFoldV1.on, true);
+    assert.equal(page.document.querySelectorAll("[data-trace-folded='1']").length, 3);
   } finally {
     page.window.close();
   }
