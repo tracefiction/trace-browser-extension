@@ -1953,6 +1953,7 @@ function traceRefreshPageTokens() {
         catchupState: normalizeCatchupState(raw.catchupState),
         newChapterCount: normalizeNewChapterCount(raw.newChapterCount),
         rating: normalizeRating(raw.rating),
+        lastReadAt: typeof raw.lastReadAt === "string" ? raw.lastReadAt : undefined,
         __traceStatusPending: raw.__traceStatusPending === true,
         __traceStatusTarget: typeof raw.__traceStatusTarget === "string" ? raw.__traceStatusTarget : undefined,
         __traceStatusError: raw.__traceStatusError || undefined,
@@ -2080,14 +2081,6 @@ function traceRefreshPageTokens() {
   function statusOnlyDisplay(entry) {
     var status = entryDisplayStatusValue(entry);
     return status ? statusChoiceLabel(status) : null;
-  }
-
-  function progressOnlyDisplay(entry) {
-    var status = entryDisplayStatusValue(entry);
-    if (status === "PLANNING" || status === "SAVED") return "Not started";
-    var chapters = chaptersForStatusDisplay(status, entry && entry.chapters);
-    if (!chapters || typeof chapters.current !== "number") return "Not started";
-    return chapters.current + "/" + (chapters.total == null ? "?" : chapters.total);
   }
 
   function lensHeadline(entry) {
@@ -2967,12 +2960,39 @@ function traceRefreshPageTokens() {
     };
   }
 
+  function surfaceReadWhenText(entry, now) {
+    var time = Date.parse(entry && typeof entry.lastReadAt === "string" ? entry.lastReadAt : "");
+    if (!Number.isFinite(time)) return null;
+    var read = new Date(time);
+    var today = now || new Date();
+    var days = Math.round(
+      (Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) -
+        Date.UTC(read.getFullYear(), read.getMonth(), read.getDate())) / 86400000,
+    );
+    if (days <= 0) return "today";
+    if (days === 1) return "yesterday";
+    if (days < 7) return days + " days ago";
+    if (days < 14) return "a week ago";
+    if (days < 28) return Math.floor(days / 7) + " weeks ago";
+    var options = { day: "numeric", month: "short" };
+    if (read.getFullYear() !== today.getFullYear()) options.year = "numeric";
+    return read.toLocaleDateString(undefined, options);
+  }
+
   function surfacePositionBlock(entry) {
     var status = entryDisplayStatusValue(entry);
     var chapters = chaptersForStatusDisplay(status, entry && entry.chapters);
-    if (!chapters || typeof chapters.current !== "number") return null;
+    var placed = !!(
+      chapters &&
+      typeof chapters.current === "number" &&
+      (status !== "SAVED" || chapters.current > 0)
+    );
+    var when = surfaceReadWhenText(entry);
+    // A Saved story Trace saw opened: "Opened chapter 1 · today", never "Not started".
+    var opened = !placed && status === "SAVED" && when ? "Opened chapter 1 · " + when : null;
+    if (!placed && !opened) return null;
     var percent = null;
-    if (typeof chapters.total === "number" && chapters.total > 0) {
+    if (placed && typeof chapters.total === "number" && chapters.total > 0) {
       percent = Math.max(0, Math.min(100, Math.round((chapters.current / chapters.total) * 100)));
     }
 
@@ -2987,15 +3007,19 @@ function traceRefreshPageTokens() {
     var value = document.createElement("span");
     value.className = "chap";
     value.style.cssText = "font:500 calc(14px*var(--trace-page-scale,1))/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";font-variant-numeric:tabular-nums";
-    var big = document.createElement("span");
-    big.className = "big";
-    big.textContent = "Chapter " + chapters.current;
-    var small = document.createElement("span");
-    small.className = "sm";
-    small.textContent = " of " + (chapters.total == null ? "?" : chapters.total);
-    small.style.cssText = "font-weight:400;color:" + OVERLAY_TONES.ink3;
-    value.appendChild(big);
-    value.appendChild(small);
+    if (placed) {
+      var big = document.createElement("span");
+      big.className = "big";
+      big.textContent = "Chapter " + chapters.current;
+      var small = document.createElement("span");
+      small.className = "sm";
+      small.textContent = " of " + (chapters.total == null ? "?" : chapters.total);
+      small.style.cssText = "font-weight:400;color:" + OVERLAY_TONES.ink3;
+      value.appendChild(big);
+      value.appendChild(small);
+    } else {
+      value.textContent = opened;
+    }
     top.appendChild(value);
 
     var side = document.createElement("span");
@@ -3005,6 +3029,14 @@ function traceRefreshPageTokens() {
     side.textContent = catchup || (percent == null ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
     position.appendChild(top);
+    if (placed && when) {
+      var lastRead = document.createElement("div");
+      lastRead.className = "when";
+      lastRead.setAttribute("data-trace-action-last-read", "1");
+      lastRead.textContent = "Last read " + when;
+      lastRead.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
+      position.appendChild(lastRead);
+    }
 
     return position;
   }

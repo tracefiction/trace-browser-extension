@@ -597,7 +597,11 @@ function isAo3EntireWorkView() {
   } catch (_) {
     isEntireWork = /(?:\?|&)view_full_work=true(?:&|$)/.test(location.search || "");
   }
-  return isEntireWork;
+  if (isEntireWork) return true;
+  // AO3's "Show the whole work by default" preference renders every chapter
+  // at /works/<id>, with no view_full_work in the address.
+  if (!/\/works\/\d+\/?$/.test(location.pathname || "")) return false;
+  return qsa(document, "#chapters .chapter[id^='chapter-']").length > 1;
 }
 
 function ao3EntireWorkRenderedChapterCount() {
@@ -1009,6 +1013,7 @@ function storyOverlayTransientPatch(entry) {
     "__traceAutoTrackPending",
     "__traceAutoTrackError",
     "__traceAutoTrackWaiting",
+    "__traceAutoTrackHeld",
     "__traceObservedChapters",
   ].forEach(function (key) {
     if (entry && Object.prototype.hasOwnProperty.call(entry, key)) {
@@ -1023,6 +1028,7 @@ function clearStoryOverlayTransientState(entry) {
   delete next.__traceAutoTrackPending;
   delete next.__traceAutoTrackError;
   delete next.__traceAutoTrackWaiting;
+  delete next.__traceAutoTrackHeld;
   delete next.__traceObservedChapters;
   delete next.__traceStatusPending;
   delete next.__traceStatusTarget;
@@ -4308,6 +4314,7 @@ function startDwellTimer(attempt) {
     });
   }
   maybeBackfillWorkSummary(validStory);
+  watchEntireWorkChapters(validStory);
   if (shouldSkipRecentAutoTrack(validStory)) {
     inheritOpenAutoTrack(validStory);
     return;
@@ -4322,7 +4329,7 @@ function startDwellTimer(attempt) {
         if (shouldSkipRecentAutoTrack(validStory)) {
           return;
         }
-        sendAutoTrackForStory(validStory, {
+        sendOrHoldAutoTrackForStory(validStory, {
           pendingAlreadySet: pendingAlreadySet,
         });
         return;
@@ -4334,7 +4341,7 @@ function startDwellTimer(attempt) {
       if (shouldSkipRecentAutoTrack(validStory)) {
         return;
       }
-      sendAutoTrackForStory(validStory, {
+      sendOrHoldAutoTrackForStory(validStory, {
         pendingAlreadySet: pendingAlreadySet,
       });
     },
@@ -4348,6 +4355,313 @@ function startDwellTimer(attempt) {
 function scheduleAutoTrackForCurrentPage(attempt) {
   if (shouldDisableTraceContentScript()) return;
   queueAutoTrackWhenVisible(attempt);
+}
+
+// Reading progress. A chapter is logged as soon as it opens only when it's the
+// reader's next chapter or an earlier one, or the story has no place yet. A
+// jump further ahead (a "new chapter" link, a peek at the ending) waits for
+// reading evidence first, and the handle says "Opened ch 12" meanwhile.
+// Whether Trace's server keeps the furthest chapter or follows a move back is
+// decided there, not here.
+var ENTIRE_WORK_NEXT_CHAPTER_SETTLE_MS = 10_000;
+var ENTIRE_WORK_JUMP_SETTLE_MS = 30_000;
+var autoTrackHold = null;
+var readingEvidenceState = Object.create(null);
+var entireWorkChapterWatch = null;
+var chapterOneReadState = Object.create(null);
+
+function storyReadingPlace(entry) {
+  if (!entry || typeof entry !== "object" || !entryStatus(entry)) return null;
+  var current = storyEntryChapterCurrent(entry);
+  if (current != null && current >= 1) return Math.trunc(current);
+  // A Saved story Trace saw opened was opened at chapter 1.
+  return storyEntrySyncTime(entry.lastReadAt) != null ? 1 : null;
+}
+
+function storyReadingPlaceWithPage(workKey, entry) {
+  var place = storyReadingPlace(entry);
+  var pageEntry = optimisticStoryPageEntries[workKey];
+  var pagePlace =
+    pageEntry && optimisticStoryEntryHasLibraryState(pageEntry)
+      ? storyReadingPlace(pageEntry)
+      : null;
+  if (pagePlace != null && (place == null || pagePlace > place)) return pagePlace;
+  return place;
+}
+
+// Calls back with the story's place (a chapter number), null when the story
+// has none, or undefined when Trace couldn't say.
+function readStoryReadingPlace(workKey, cb) {
+  var settled = false;
+  function settle(place) {
+    if (settled) return;
+    settled = true;
+    cb(place);
+  }
+  if (KERNEL_SESSION_ACTIVE) {
+    sendCollectorMessage(
+      { type: ACCOUNT_PROJECTION_GET_MESSAGE, workKeys: [workKey] },
+      function (response) {
+        var entries =
+          response && response.ok === true && response.projection && response.projection.entries;
+        if (!entries || typeof entries !== "object") {
+          settle(undefined);
+          return;
+        }
+        settle(storyReadingPlaceWithPage(workKey, entries[workKey]));
+      },
+    );
+    return;
+  }
+  try {
+    ext.storage.local.get(
+      [OVERLAY_CACHE_KEY, "authToken", TRACE_ACCOUNT_ID_KEY, TRACE_API_BASE_STORAGE_KEY],
+      function (res) {
+        if (ext.runtime.lastError || !res) {
+          settle(undefined);
+          return;
+        }
+        var cache = overlayCacheForRuntimeContext(res[OVERLAY_CACHE_KEY], res);
+        var entries = cache && cache.entries;
+        settle(storyReadingPlaceWithPage(workKey, entries && entries[workKey]));
+      },
+    );
+  } catch (_) {
+    settle(undefined);
+  }
+}
+
+function autoTrackJumpsAhead(chapter, place) {
+  return (
+    typeof place === "number" &&
+    Number.isSafeInteger(chapter) &&
+    chapter > place + 1
+  );
+}
+
+function sendOrHoldAutoTrackForStory(validStory, options) {
+  var chapter = validStory && validStory.chn;
+  var workKey = overlayWorkKeyFromItem(validStory);
+  // Chapters 1 and 2 are never more than one past a place.
+  if (!workKey || !Number.isSafeInteger(chapter) || chapter <= 2) {
+    sendAutoTrackForStory(validStory, options);
+    return;
+  }
+  var key = autoTrackFingerprint(validStory);
+  if (autoTrackHold && autoTrackHold.key === key) {
+    if (options && options.pendingAlreadySet === true) clearAutoTrackPendingForStory(validStory);
+    return;
+  }
+  readStoryReadingPlace(workKey, function (place) {
+    if (!autoTrackJumpsAhead(chapter, place)) {
+      sendAutoTrackForStory(validStory, options);
+      return;
+    }
+    holdAutoTrackUntilRead(validStory, workKey);
+  });
+}
+
+function setStoryAutoTrackHeld(workKey, chapter) {
+  var next = Object.assign({}, optimisticStoryPageEntries[workKey] || {});
+  if (chapter == null) delete next.__traceAutoTrackHeld;
+  else next.__traceAutoTrackHeld = { chapter: chapter };
+  if (Object.keys(next).length === 0) delete optimisticStoryPageEntries[workKey];
+  else optimisticStoryPageEntries[workKey] = next;
+  rerenderStoryHandleForWorkKey(workKey);
+}
+
+function holdAutoTrackUntilRead(item, workKey) {
+  clearAutoTrackPendingForStory(item);
+  var hold = { key: autoTrackFingerprint(item), workKey: workKey };
+  autoTrackHold = hold;
+  setStoryAutoTrackHeld(workKey, item.chn);
+  waitForReadingEvidence(workKey, function () {
+    if (autoTrackHold !== hold) return;
+    autoTrackHold = null;
+    var pageEntry = optimisticStoryPageEntries[workKey];
+    // Something else (an account change) already dropped the hold.
+    if (!pageEntry || !pageEntry.__traceAutoTrackHeld) return;
+    setStoryAutoTrackHeld(workKey, null);
+    sendAutoTrackIfStillEnabled(item);
+  });
+}
+
+function sendAutoTrackIfStillEnabled(item) {
+  if (tracePageManualMode()) return;
+  try {
+    ext.storage.local.get(["prefAutoTrackEnabled"], function (res) {
+      if (!ext.runtime.lastError && res && res.prefAutoTrackEnabled === false) return;
+      if (shouldSkipRecentAutoTrack(item)) return;
+      sendAutoTrackForStory(item);
+    });
+  } catch (_) {
+  }
+}
+
+function ensureReadingEvidenceWatch(workKey) {
+  var state = readingEvidenceState[workKey];
+  if (state) return state;
+  var detector = window.TraceFinishQualify && window.TraceFinishQualify.onReadingEvidence;
+  var bodyEl = finishQualifyBodyElement();
+  if (typeof detector !== "function" || !bodyEl) return null;
+  state = { met: false, subscribers: [], cleanup: null };
+  readingEvidenceState[workKey] = state;
+  var cleanup = detector(bodyEl, function () {
+    state.met = true;
+    state.cleanup = null;
+    var subscribers = state.subscribers.splice(0);
+    subscribers.forEach(function (subscriber) { subscriber(); });
+  });
+  if (!state.met) state.cleanup = cleanup;
+  return state;
+}
+
+// Returns a cancel function, or null when this page can't watch for reading.
+function waitForReadingEvidence(workKey, onRead) {
+  var state = ensureReadingEvidenceWatch(workKey);
+  if (!state) return null;
+  if (state.met) {
+    onRead();
+    return function () {};
+  }
+  state.subscribers.push(onRead);
+  return function () {
+    var index = state.subscribers.indexOf(onRead);
+    if (index >= 0) state.subscribers.splice(index, 1);
+  };
+}
+
+// The automatic Finished (or Caught up) on a story's last chapter needs the
+// same reading evidence when the reader jumped straight there.
+function finishQualifyJumpedToEnd(decision) {
+  return autoTrackJumpsAhead(
+    finishQualifyCurrentChapterCount(decision && decision.item),
+    storyReadingPlace(decision && decision.entry),
+  );
+}
+
+function waitForFinishQualifyEvidenceAndReading(workKey, needsReading, onReady) {
+  if (!needsReading) return waitForFinishQualifyEvidence(workKey, onReady);
+  var cancelled = false;
+  var cancelReading = null;
+  if (!ensureReadingEvidenceWatch(workKey)) return waitForFinishQualifyEvidence(workKey, onReady);
+  var cancelEnd = waitForFinishQualifyEvidence(workKey, function () {
+    if (cancelled) return;
+    cancelReading = waitForReadingEvidence(workKey, function () {
+      if (!cancelled) onReady();
+    });
+  });
+  return function () {
+    cancelled = true;
+    if (typeof cancelEnd === "function") cancelEnd();
+    if (typeof cancelReading === "function") cancelReading();
+  };
+}
+
+// AO3's Entire Work view shows every chapter on one page. Trace sends the
+// chapter the reader has settled in (its heading scrolled past the top for
+// about 10 s, 30 s when it's more than one past their place), and again as
+// they move on. A fast scroll sends nothing, and nothing goes backwards.
+function watchEntireWorkChapters(item) {
+  if (!isAO3() || !isAo3EntireWorkView() || tracePageManualMode()) return;
+  if (entireWorkChapterWatch && entireWorkChapterWatch.href === location.href) return;
+  var detector = window.TraceFinishQualify && window.TraceFinishQualify.onChapterSettled;
+  var workKey = overlayWorkKeyFromItem(item);
+  var chapters = qsa(document, "#chapters .chapter[id^='chapter-']");
+  if (typeof detector !== "function" || !workKey || chapters.length < 2) return;
+  if (entireWorkChapterWatch && typeof entireWorkChapterWatch.cleanup === "function") {
+    entireWorkChapterWatch.cleanup();
+  }
+  var watch = { href: location.href, workKey: workKey, place: null, sent: 1, cleanup: null };
+  entireWorkChapterWatch = watch;
+  readStoryReadingPlace(workKey, function (place) {
+    if (typeof place === "number") watch.place = place;
+  });
+  watch.cleanup = detector(chapters, function (chapter) {
+    if (entireWorkChapterWatch !== watch || getWorkKeyFromUrl() !== workKey) return;
+    if (chapter <= entireWorkBaseChapter(watch)) return;
+    watch.sent = Math.max(watch.sent, chapter);
+    var story = collectStoryForAutoTrack() || item;
+    sendAutoTrackIfStillEnabled(Object.assign({}, story, { chn: chapter, chu: null }));
+  }, {
+    settleMsFor: function (chapter) {
+      var base = entireWorkBaseChapter(watch);
+      if (chapter <= base) return -1;
+      return chapter === base + 1
+        ? ENTIRE_WORK_NEXT_CHAPTER_SETTLE_MS
+        : ENTIRE_WORK_JUMP_SETTLE_MS;
+    },
+  });
+}
+
+function entireWorkBaseChapter(watch) {
+  var pagePlace = storyReadingPlaceWithPage(watch.workKey, null) || 0;
+  return Math.max(watch.place || 1, watch.sent, pagePlace);
+}
+
+// Reading to the end of chapter 1 of a longer story counts it as Reading,
+// chapter 1, using the end-of-chapter check the finish question uses.
+// Opening chapter 1 without reading it leaves the story Saved.
+function setupChapterOneRead(view, workKey) {
+  var state = chapterOneReadState[workKey];
+  if (state) {
+    state.view = view;
+    return;
+  }
+  if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode()) return;
+  var entry = view.entry;
+  if (!entry || !entry.entryId || !readerStatusProgressPatch(entry, "READING")) return;
+  var item = storySheetCurrentItem();
+  if (!item || item.ctx !== "story" || (isAO3() && isAo3EntireWorkView())) return;
+  var posted = finishQualifyPostedChapterCount(item);
+  if (finishQualifyCurrentChapterCount(item) !== 1 || posted == null || posted < 2) return;
+  if (!window.TraceFinishQualify || typeof window.TraceFinishQualify.onReachEnd !== "function") return;
+  var bodyEl = finishQualifyBodyElement();
+  if (!bodyEl) return;
+  state = { view: view, done: false, cleanup: null };
+  chapterOneReadState[workKey] = state;
+  var cleanup = watchFinishQualifyEnd(
+    {
+      bodyEl: bodyEl,
+      fallbackEndEl: isAO3() ? finishQualifyAo3FallbackEndElement(bodyEl) : null,
+    },
+    function () {
+      state.cleanup = null;
+      markChapterOneRead(workKey, state);
+    },
+  );
+  if (!state.done) state.cleanup = cleanup;
+}
+
+function markChapterOneRead(workKey, state) {
+  if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode()) return;
+  var view = state.view;
+  var entry = view && view.entry;
+  var patch = entry && entry.entryId ? readerStatusProgressPatch(entry, "READING") : null;
+  if (!patch || !view.hasAuth || !view.canMutate) return;
+  state.done = true;
+  try {
+    ext.storage.local.get(["prefAutoTrackEnabled"], function (res) {
+      if (!ext.runtime.lastError && res && res.prefAutoTrackEnabled === false) return;
+      sendCollectorMessage(
+        {
+          type: "TRACE_SET_READER_STATUS",
+          payload: {
+            workKey: workKey,
+            entryId: entry.entryId,
+            status: "READING",
+            progress: patch.progress,
+          },
+        },
+        function (response) {
+          if (!response || response.ok !== true) return;
+          updateOptimisticReaderStatus(workKey, "READING", patch.chapters);
+          renderQuickAddButton(workKey);
+        },
+      );
+    });
+  } catch (_) {
+  }
 }
 
 if (!shouldDisableTraceContentScript()) {
@@ -4731,9 +5045,8 @@ function entryStatus(entry) {
   );
 }
 
-function storyLastReadText(entry, now) {
-  if (!entry || entryStatus(entry) === "SAVED") return null;
-  var time = storyEntrySyncTime(entry.lastReadAt);
+function storyReadWhenText(entry, now) {
+  var time = storyEntrySyncTime(entry && entry.lastReadAt);
   if (time == null) return null;
   var read = new Date(time);
   var today = now || new Date();
@@ -4741,14 +5054,27 @@ function storyLastReadText(entry, now) {
     (Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) -
       Date.UTC(read.getFullYear(), read.getMonth(), read.getDate())) / 86400000,
   );
-  if (days <= 0) return "Last read today";
-  if (days === 1) return "Last read yesterday";
-  if (days < 7) return "Last read " + days + " days ago";
-  if (days < 14) return "Last read a week ago";
-  if (days < 28) return "Last read " + Math.floor(days / 7) + " weeks ago";
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 7) return days + " days ago";
+  if (days < 14) return "a week ago";
+  if (days < 28) return Math.floor(days / 7) + " weeks ago";
   var options = { day: "numeric", month: "short" };
   if (read.getFullYear() !== today.getFullYear()) options.year = "numeric";
-  return "Last read " + read.toLocaleDateString(undefined, options);
+  return read.toLocaleDateString(undefined, options);
+}
+
+// A Saved story Trace saw opened, with no chapter yet: "Opened chapter 1 · today".
+function storyOpenedPlaceText(entry, now) {
+  if (!entry || entryStatus(entry) !== "SAVED" || storySavedRecordPlace(entry)) return null;
+  var when = storyReadWhenText(entry, now);
+  return when ? "Opened chapter 1 · " + when : null;
+}
+
+function storyLastReadText(entry, now) {
+  if (!entry || storyOpenedPlaceText(entry, now)) return null;
+  var when = storyReadWhenText(entry, now);
+  return when ? "Last read " + when : null;
 }
 
 function progressDisplay(entry) {
@@ -4911,6 +5237,19 @@ function storyHandlePresentation(view) {
     return { kind: "hidden", label: "Hidden", theme: TRACE_INLINE_THEMES.hidden, dot: false, spinner: false, status: null, progress: null };
   }
   var status = entryStatus(entry);
+  var heldChapter = entry && entry.__traceAutoTrackHeld && entry.__traceAutoTrackHeld.chapter;
+  if (status && Number.isSafeInteger(heldChapter)) {
+    return {
+      kind: "opened",
+      label: "Opened ch " + heldChapter,
+      accessibleLabel: "Trace: opened chapter " + heldChapter + ". Your place moves here once you’ve read some of it.",
+      theme: TRACE_INLINE_THEMES[status] || TRACE_INLINE_THEMES.muted,
+      dot: true,
+      spinner: false,
+      status: null,
+      progress: null,
+    };
+  }
   if (status) {
     var savedPlace = status === "SAVED" ? storySavedRecordPlace(entry) : "";
     return {
@@ -4988,6 +5327,7 @@ function applyStoryInlineHandleState(handle, presentation) {
     if (chapters) accessible += ", chapter " + chapters[1] + (chapters[2] === "?" ? "" : " of " + chapters[2]);
   }
   accessible += storyHandleSpokenExtras(presentation);
+  if (presentation && presentation.accessibleLabel) accessible = presentation.accessibleLabel;
   handle.setAttribute("aria-label", accessible);
   handle.setAttribute("data-trace-story-handle-state", presentation && presentation.kind ? presentation.kind : "unknown");
   if (presentation && presentation.status) {
@@ -5046,7 +5386,7 @@ function applyStoryInlineHandleState(handle, presentation) {
   }
 
   var kind = presentation && presentation.kind;
-  if (["status", "saved", "hidden", "full", "error", "update-error", "waiting"].indexOf(kind) >= 0) {
+  if (["status", "saved", "opened", "hidden", "full", "error", "update-error", "waiting"].indexOf(kind) >= 0) {
     var chev = document.createElement("span");
     chev.setAttribute("aria-hidden", "true");
     chev.style.cssText = traceStoryHandleChevronCss();
@@ -7359,7 +7699,11 @@ function renderStorySheet(sheet, view, workKey) {
     positionSmall.textContent = "of " + (chapters.total == null ? "?" : chapters.total);
     positionValue.appendChild(positionSmall);
   } else {
-    positionValue.textContent = progress || "Not started";
+    positionValue.textContent =
+      progress ||
+      storySavedRecordPlace(view.entry) ||
+      storyOpenedPlaceText(view.entry) ||
+      "Not started";
   }
   positionStatus.textContent = positionPercent == null ? "" : positionPercent + "%";
   positionTop.appendChild(positionValue);
@@ -8076,7 +8420,8 @@ function setupFinishQualify(view, workKey) {
     cleanup: null,
   };
   finishQualifyWatchState[workKey] = watchState;
-  var cleanup = waitForFinishQualifyEvidence(workKey, function () {
+  var needsReading = !!decision.sourceWorkState && finishQualifyJumpedToEnd(decision);
+  var cleanup = waitForFinishQualifyEvidenceAndReading(workKey, needsReading, function () {
     if (
       !finishQualifyFlowIsCurrent(workKey, watchState) ||
       finishQualifyWasDismissed(decision.sessionKey)
@@ -8298,6 +8643,7 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
 
     renderStorySheet(sheet, view, workKey);
     setupFinishQualify(view, workKey);
+    setupChapterOneRead(view, workKey);
 }
 
 function clearKernelProjectionRetry(workKey) {
