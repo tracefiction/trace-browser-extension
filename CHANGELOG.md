@@ -9,7 +9,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 ## 1.0.13
 
 - Keep a Copy follows your Keep a Copy filter in Trace, once Trace offers one: it copies the stories the filter picks. A story it stops copying keeps its file, which isn't updated any more. Without a filter it copies every story except Dropped, as before.
-- If you turn on **Read my AO3 subscriptions** in Trace, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers for the Subscribed on AO3 filter. It sends nothing else from the page, and only a read that got through every page.
+- If you turn on **Also copy stories I subscribe to on AO3** under **Which stories** in Trace's Keep a Copy and save, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers, so it can copy the ones in your Library and Trace can show them under Subscribed on AO3. It sends nothing else from the page, and only a read that got through every page.
 - If an automatic progress save can't reach Trace, Trace keeps it and sends it later instead of dropping it. The story page and the popup say **Will save when online** while you're offline, or **Will save soon** if Trace is busy, in place of **Not saved**.
 - When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
 
