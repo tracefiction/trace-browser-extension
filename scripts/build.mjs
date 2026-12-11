@@ -249,6 +249,7 @@ if (NATIVE_IMPORT_HANDOFF) {
 // registrations are renewed.
 const MINIFIED_PAGE_SCRIPTS = [
   "trace-finish-qualify.js",
+  "trace-reading.js",
   "collector.js",
   "library-overlay-keys.js",
   "library-overlay.js",
@@ -275,6 +276,7 @@ for (const name of MINIFIED_PAGE_SCRIPTS) {
 }
 const savedFiltersScript = minifiedName("ao3-saved-filters.js");
 const finishQualifyScript = minifiedName("trace-finish-qualify.js");
+const readingScript = minifiedName("trace-reading.js");
 const collectorScript = minifiedName("collector.js");
 const overlayKeysScript = minifiedName("library-overlay-keys.js");
 const overlayScript = minifiedName("library-overlay.js");
@@ -285,6 +287,7 @@ const archiveContentScript = {
   js: [
     "content-config.js",
     finishQualifyScript,
+    readingScript,
     collectorScript,
     overlayKeysScript,
     overlayScript,
@@ -337,8 +340,9 @@ const earnedPermissionOptionalRegistrations = [
 // Raise the dynamic version whenever a registration changes: an installed
 // extension renews its registered scripts only when the stored version differs.
 // 5: saved filters run only on story lists; page scripts load minified.
+// 6: story pages and lists also load trace-reading.min.js.
 const earnedPermissionRuntimeConfig = {
-  version: IOS_EARNED_PERMISSION_ONBOARDING ? 5 : 3,
+  version: IOS_EARNED_PERMISSION_ONBOARDING ? 6 : 4,
   registrationMode: IOS_EARNED_PERMISSION_ONBOARDING ? "dynamic" : "static",
   origins: MINIMIZED_SITE_HOST_MATCHES,
   registrations: earnedPermissionRegistrations,
@@ -499,6 +503,7 @@ const earnedCompatibilityContentScripts = [
     js: [
       "popup-config.js",
       finishQualifyScript,
+      readingScript,
       collectorScript,
       overlayKeysScript,
       overlayScript,

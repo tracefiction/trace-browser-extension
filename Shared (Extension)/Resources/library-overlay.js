@@ -4180,7 +4180,7 @@ function traceRefreshPageTokens() {
       document.querySelectorAll("[" + WRAP_ATTR + "]").forEach(function (el) {
         el.remove();
       });
-      document.querySelectorAll("span[" + ATTR + "]").forEach(function (el) {
+      document.querySelectorAll("span[" + ATTR + "], [data-trace-pace-estimate]").forEach(function (el) {
         el.remove();
       });
       document.querySelectorAll("a[" + ATTR + "]").forEach(function (a) {
@@ -4280,10 +4280,27 @@ function traceRefreshPageTokens() {
     };
   }
 
+  // "Fold what I've read" and time at your pace live in trace-reading.js.
+  // It folds rows with the same code as Hide. Lists work the same without it.
+  function applyReadingListExtras(rows) {
+    var reading = globalThis.TraceReading;
+    if (!reading || typeof reading.applyListFold !== "function") return;
+    try {
+      reading.applyListFold(rows, {
+        collapse: collapseListingRow,
+        restore: restoreListingRow,
+        status: entryDisplayStatusValue,
+        rating: entryRatingValue,
+      });
+    } catch {
+    }
+  }
+
   function decorate(entries, workPreferences, showQuickAdd) {
     const anchors = document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]');
     const decoratedKeys = new Set();
     const decoratedRows = new WeakSet();
+    const readingRows = [];
     for (const a of anchors) {
       if (a.hasAttribute(ATTR)) continue;
       const href = a.getAttribute("href");
@@ -4352,7 +4369,17 @@ function traceRefreshPageTokens() {
       if (entry && entry.hidden && listingRow) {
         collapseListingRow(listingRow, wrap);
       }
+      if (listingRow) {
+        readingRows.push({
+          row: listingRow,
+          entry: entry,
+          workKey: info.key,
+          platform: info.platform,
+          title: (a.textContent || "").trim(),
+        });
+      }
     }
+    applyReadingListExtras(readingRows);
   }
 
   function visibleWorkKeys() {

@@ -9,6 +9,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RESOURCES = path.join(ROOT, "Shared (Extension)", "Resources");
 const PAGE_SCRIPTS = [
   "trace-finish-qualify.js",
+  "trace-reading.js",
   "collector.js",
   "library-overlay-keys.js",
   "library-overlay.js",
@@ -42,7 +43,7 @@ test("the registered page scripts are the minified copies", () => {
   for (const file of files) {
     assert.ok(fs.existsSync(path.join(RESOURCES, file)), `${file} ships`);
   }
-  assert.equal(config.version, 5, "a changed registration raises the version so installed copies renew theirs");
+  assert.equal(config.version, 6, "a changed registration raises the version so installed copies renew theirs");
 });
 
 test("background.js is minified and its release records stay readable", () => {

@@ -4,6 +4,10 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- **Where you stopped**: open a chapter, or the Entire Work page, at the top and Trace offers to jump back to the paragraph you were reading, with how far in you were and when. Opened from the Trace app, it goes straight there. On an earlier chapter of a story you're reading, it offers **Continue** to the chapter you're on. Your place stays on your device.
+- **Fold what I've read** on AO3 and FanFiction.net lists folds stories you've finished or dropped to one line, with **Show** to open one again. Trace offers it once, on a page with three or more. It's a setting on this device and nothing is sent.
+- After about five chapters, Trace knows your reading pace: the story sheet says about how long is left, and lists show **≈ 9 h for you** beside Words. Only word counts and times are kept, on your device.
+- The note at the end of a story asks **How was it?** with five stars, and on AO3 offers **Read next** for the next part of a series you haven't finished. If you pass the stars by three times running, the note goes back to how it was.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13

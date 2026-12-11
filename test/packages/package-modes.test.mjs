@@ -273,6 +273,7 @@ async function assertIphoneBundleFollowsTheGrant(bundle, builtManifest) {
     files: [
       "content-config.js",
       "trace-finish-qualify.min.js",
+      "trace-reading.min.js",
       "collector.min.js",
       "library-overlay-keys.min.js",
       "library-overlay.min.js",
@@ -473,7 +474,7 @@ test("each build ships the right background, permissions and scripts", async () 
       iphoneContext,
     );
     const iphoneOnboarding = iphoneContext.TRACE_IOS_EARNED_PERMISSION_ONBOARDING;
-    assert.equal(iphoneOnboarding.version, 5);
+    assert.equal(iphoneOnboarding.version, 6);
     assert.equal(iphoneOnboarding.registrationMode, "dynamic");
     assert.deepEqual(Array.from(iphoneOnboarding.origins), MINIMIZED_SITE_HOST_MATCHES);
     assert.equal(iphoneOnboarding.registrations.length, 2);

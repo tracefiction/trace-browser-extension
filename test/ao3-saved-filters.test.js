@@ -232,6 +232,7 @@ test("manifest loads AO3 saved filters with archive scripts", () => {
   );
   assert.deepEqual(archiveEntry.js.slice(1), [
     "trace-finish-qualify.min.js",
+    "trace-reading.min.js",
     "collector.min.js",
     "library-overlay-keys.min.js",
     "library-overlay.min.js",
