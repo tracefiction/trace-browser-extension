@@ -2598,6 +2598,8 @@ function traceRefreshPageTokens() {
     style.textContent =
       "[" + ACTION_SURFACE_ATTR + "] :focus-visible{" +
         "outline:3px solid var(--trace-page-teal)!important;outline-offset:2px!important}" +
+      "[" + ACTION_SURFACE_ATTR + "] #trace-listing-sheet-title:focus," +
+      "[" + ACTION_SURFACE_ATTR + "] #trace-listing-sheet-title:focus-visible{outline:none!important}" +
       "@media (max-width:640px),(pointer:coarse){" +
         "[" + ACTION_SURFACE_CLOSE_ATTR + "]{min-width:44px!important;min-height:44px!important}}" +
       "@media (prefers-reduced-motion:reduce){" +
@@ -2658,10 +2660,20 @@ function traceRefreshPageTokens() {
     });
   }
 
+  // As on the story sheet: the sheet opens on its title (tabindex=-1, no
+  // ring), so the selected chip's selection ring doesn't get a focus ring on
+  // top. After a status is chosen from the keyboard, focus goes back to the
+  // chosen chip once it can take it again (the chip is disabled while the
+  // status saves, so the wish carries over to the next redraw).
   function focusListingSurface(surface) {
     if (!surface || !surface.isConnected) return;
+    var chosen = surface.__traceStatusHadFocus === true
+      ? surface.querySelector("[data-trace-status-selected='1']")
+      : null;
+    surface.__traceStatusHadFocus = !!(chosen && chosen.disabled);
     var target =
-      surface.querySelector("[data-trace-status-selected='1']:not([disabled])") ||
+      (chosen && !chosen.disabled ? chosen : null) ||
+      surface.querySelector("#trace-listing-sheet-title[tabindex='-1']") ||
       surface.querySelector("[" + ACTION_SURFACE_CLOSE_ATTR + "]") ||
       listingModalFocusable(surface)[0] ||
       surface;
@@ -3020,7 +3032,9 @@ function traceRefreshPageTokens() {
     }
     var first = focusable[0];
     var last = focusable[focusable.length - 1];
-    if (e.shiftKey && (document.activeElement === first || !surface.contains(document.activeElement))) {
+    // The title is focused on open but isn't in the Tab order, so Shift-Tab
+    // from it wraps to the last control too.
+    if (e.shiftKey && focusable.indexOf(document.activeElement) <= 0) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && document.activeElement === last) {
@@ -3549,6 +3563,12 @@ function traceRefreshPageTokens() {
   function renderListingActionSurface(trigger, entry, workKey, showActions, rerender, platform, anchor, preserveModal) {
     var existingSurface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
     var freshOpen = !existingSurface;
+    var focusedBefore = document.activeElement;
+    var statusHadFocus = !!existingSurface && (
+      existingSurface.__traceStatusHadFocus === true ||
+      !!(focusedBefore && existingSurface.contains(focusedBefore) &&
+        focusedBefore.hasAttribute && focusedBefore.hasAttribute("data-trace-status-choice"))
+    );
     var inheritedPending = !!(
       (existingSurface && existingSurface.getAttribute("data-trace-modal-pending") === "1") ||
       (preserveModal === true && listingActionSurfacePending)
@@ -3562,6 +3582,7 @@ function traceRefreshPageTokens() {
     surface.setAttribute("role", "dialog");
     surface.setAttribute("aria-labelledby", "trace-listing-sheet-title");
     surface.setAttribute("aria-describedby", "trace-listing-sheet-description");
+    if (statusHadFocus) surface.__traceStatusHadFocus = true;
     if (inheritedPending || (entry && entry.__traceStatusPending)) {
       surface.setAttribute("data-trace-modal-pending", "1");
       surface.setAttribute("aria-busy", "true");
@@ -3628,6 +3649,7 @@ function traceRefreshPageTokens() {
     var title = document.createElement("div");
     title.className = "ti";
     title.id = "trace-listing-sheet-title";
+    title.tabIndex = -1;
     title.textContent = listingMeta.title || lensHeadline(entry);
     title.style.cssText = "font:600 calc(17px*var(--trace-page-scale,1))/1.25 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink + ";overflow-wrap:anywhere";
     var caption = document.createElement("div");
@@ -3636,6 +3658,8 @@ function traceRefreshPageTokens() {
       ? String(listingMeta.author).replace(/^by\s+/i, "") + " · " + siteName
       : siteName;
     caption.style.cssText = "margin-top:2px;color:" + OVERLAY_TONES.ink3 + ";font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + OVERLAY_TONES.font + ";overflow-wrap:anywhere";
+    // The Trace mark, as on Trace's other page cards (P26).
+    text.appendChild(traceMarkEyebrow());
     text.appendChild(title);
     text.appendChild(caption);
     header.appendChild(text);

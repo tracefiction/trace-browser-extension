@@ -735,7 +735,9 @@
         opts.onAction();
       }
     });
-    var close = el('button', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:40px;height:44px;cursor:pointer;background:transparent;color:' + tok('tertiary') + ';');
+    // A 44 pt target that takes the room of the old 40 pt one (2 pt into
+    // the gap and the padding on each side), so the × doesn't move.
+    var close = el('button', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:44px;height:44px;margin:0 -2px;cursor:pointer;background:transparent;color:' + tok('tertiary') + ';');
     close.type = 'button';
     close.setAttribute('aria-label', 'Close');
     close.setAttribute('data-trace-place-close', '1');
@@ -1355,7 +1357,9 @@
     line.appendChild(text);
     line.appendChild(switchEl(plan.line === 'on', 'Fold what I’ve read', handlers.toggle));
     if (plan.line === 'offer') {
-      var close = el('button', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:32px;height:44px;margin-right:-6px;cursor:pointer;background:transparent;color:' + tok('tertiary') + ';');
+      // A 44 pt target in the room of the old 32 pt one: 6 pt into the gap
+      // before it and 12 pt into the line's padding, so the × doesn't move.
+      var close = el('button', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:44px;height:44px;margin:0 -12px 0 -6px;cursor:pointer;background:transparent;color:' + tok('tertiary') + ';');
       close.type = 'button';
       close.setAttribute('aria-label', 'Not now');
       close.setAttribute('data-trace-fold-dismiss', '1');

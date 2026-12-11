@@ -569,6 +569,58 @@ test("the bar's Review sends the History, or points at the toolbar", async () =>
   }
 });
 
+test("with Increase Contrast, the bar takes the page panels' contrast greys", async () => {
+  const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
+  const savedMatchMedia = globalThis.matchMedia;
+  const savedComputed = globalThis.getComputedStyle;
+  let more = true;
+  globalThis.matchMedia = (query) => ({ matches: more && query === "(prefers-contrast: more)" });
+  const tokenValue = (tokens, name) => [...tokens.matchAll(new RegExp(`${name}:([^;]+)`, "g"))].at(-1)?.[1];
+  try {
+    const light = ao3Page([{ stop: true, view: finished }]);
+    try {
+      ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000);
+      await settle();
+      const shown = bar(light.window);
+      assert.equal(tokenValue(shown.tokens, "--text-2"), "#4a5561", "secondary ink: the app's Increase Contrast grey");
+      assert.equal(tokenValue(shown.tokens, "--edge"), "#6b7681", "control edge, as on the status chips");
+      assert.equal(tokenValue(shown.tokens, "--rule"), "#d8e0e7", "dividers stay");
+      assert.match(shown.css, /\.close span\{[^}]*box-shadow:inset 0 0 0 1px var\(--edge\)/);
+      assert.match(shown.css, /\.act\{[^}]*box-shadow:inset 0 0 0 1px var\(--edge\)/);
+      assert.match(shown.css, /\.act\[data-emphasis=primary\]\{[^}]*box-shadow:none/, "the filled primary keeps no edge");
+    } finally {
+      light.restore();
+    }
+    const dark = ao3Page([{ stop: true, view: finished }]);
+    dark.window.document.body.style.backgroundColor = "rgb(34, 34, 34)";
+    globalThis.getComputedStyle = dark.window.getComputedStyle.bind(dark.window);
+    try {
+      ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000);
+      await settle();
+      const shown = bar(dark.window);
+      assert.equal(tokenValue(shown.tokens, "--text-2"), "#cbd2da");
+      assert.equal(tokenValue(shown.tokens, "--edge"), "#9aa3ae");
+    } finally {
+      globalThis.getComputedStyle = savedComputed;
+      dark.restore();
+    }
+    more = false;
+    const plain = ao3Page([{ stop: true, view: finished }]);
+    try {
+      ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000);
+      await settle();
+      const shown = bar(plain.window);
+      assert.equal(tokenValue(shown.tokens, "--text-2"), "#5f6b76", "without it, the usual grey");
+      assert.equal(tokenValue(shown.tokens, "--edge"), "transparent");
+    } finally {
+      plain.restore();
+    }
+  } finally {
+    if (savedMatchMedia === undefined) delete globalThis.matchMedia;
+    else globalThis.matchMedia = savedMatchMedia;
+  }
+});
+
 test("the bar takes its colours from the page, not the phone", async () => {
   const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
   const light = ao3Page([{ stop: true, view: finished }]);

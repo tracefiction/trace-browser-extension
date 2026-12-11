@@ -881,6 +881,9 @@ function noteStoryAccountBinding(response) {
 
 function resetStoryAccountState() {
   storyAccountGeneration += 1;
+  // A jump ahead held for the old account mustn't stop this page logging
+  // progress for the new one.
+  autoTrackHold = null;
   Object.keys(finishQualifyWatchState).forEach(function (key) {
     finishQualifyClearFlow(key, true);
     delete finishQualifyWatchState[key];
@@ -8040,6 +8043,8 @@ function renderStorySheet(sheet, view, workKey) {
   author.className = "au";
   author.textContent = storySheetBylineText(item);
   author.style.cssText = "margin-top:2px;font:400 calc(15px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary);overflow-wrap:anywhere";
+  // The Trace mark, as on Trace's other page cards (P26).
+  headText.appendChild(traceMarkEyebrow());
   headText.appendChild(title);
   if (author.textContent) headText.appendChild(author);
   var close = storySheetCloseButton();

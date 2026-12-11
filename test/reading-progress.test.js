@@ -73,10 +73,12 @@ function entryFor(status, chapters, extra = {}) {
   );
 }
 
-function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false, incognito = false }) {
+function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false, incognito = false, binding }) {
   const dom = new JSDOM(html, { url, contentType: "text/html", runScripts: "outside-only" });
   const { window } = dom;
   const sent = [];
+  const storageListeners = [];
+  const account = { binding };
   const clock = { now: 50_000, timers: new Map(), nextId: 1 };
   let scrollY = 0;
 
@@ -143,6 +145,7 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
             ok: true,
             snapshot: { state: "connected", reason: "none", canExecuteAuthenticated: true },
             projection: { entries: storage.libraryOverlayCache.entries, workPreferences: {}, syncVersion: null },
+            ...(account.binding === undefined ? {} : { binding: account.binding }),
           });
           return;
         }
@@ -166,7 +169,7 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
           if (callback) callback();
         },
       },
-      onChanged: { addListener() {} },
+      onChanged: { addListener(listener) { storageListeners.push(listener); } },
     },
   };
   if (incognito) chrome.extension = { inIncognitoContext: true };
@@ -222,11 +225,21 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
     const target = window.document.querySelector("[role='article'] p");
     target.dispatchEvent(new window.Event("touchend", { bubbles: true }));
   }
+  // Another account signs in: the background's Library changes under the page.
+  let revision = 0;
+  function switchAccount(nextBinding, nextEntry) {
+    account.binding = nextBinding;
+    storage.libraryOverlayCache = { entries: nextEntry ? { [WORK_KEY]: nextEntry } : {} };
+    revision += 1;
+    for (const listener of storageListeners) {
+      listener({ traceAccountProjectionRevisionV1: { newValue: revision } }, "local");
+    }
+  }
   const handle = () => window.document.querySelector("[data-trace-story-handle]");
   const ofType = (type) => sent.filter((message) => message.type === type);
   const tracked = () => ofType("TRACE_AUTO_TRACK").map((message) => message.payload.item.chn);
   return { dom, window, document: window.document, sent, advance, scrollTo, scrollIntoChapter, touchText,
-    handle, ofType, tracked, storage };
+    handle, ofType, tracked, storage, switchAccount };
 }
 
 // P1 (a): AO3's "Show the whole work by default" preference.
@@ -375,10 +388,11 @@ test("Entire Work tracking stays off with Automatic progress off", () => {
 
 // P6: jumps ahead wait for reading.
 
-function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel, incognito } = {}) {
+function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel, incognito, binding } = {}) {
   return openStory({
     kernel,
     incognito,
+    binding,
     url: `https://archiveofourown.org/works/${WORK_ID}/chapters/${chapterId(current)}`,
     html: ao3Html({ posted, total: complete ? posted : null, complete, rendered: [current], current }),
     entry,
@@ -425,6 +439,23 @@ test("a jump ahead waits when the background holds the Library too", () => {
   page.advance(30_000);
   page.scrollTo(400);
   assert.deepEqual(page.tracked(), [12]);
+});
+
+test("a jump held when the account changes can still be logged for the new account", () => {
+  const page = chapterPage(12, {
+    kernel: true,
+    binding: "1.first",
+    entry: entryFor("READING", { current: 5, total: null }),
+  });
+  assert.deepEqual(page.tracked(), []);
+  assert.match(page.handle().textContent, /Opened ch 12/);
+
+  page.switchAccount("2.second", entryFor("READING", { current: 5, total: null }));
+  // Safari brings the page back (pageshow): Trace looks at the chapter again.
+  page.window.dispatchEvent(new page.window.Event("pageshow"));
+  page.advance(30_000);
+  page.scrollTo(400);
+  assert.deepEqual(page.tracked(), [12], "the new account's jump waits for reading, then is logged");
 });
 
 test("scrolling soon after a jump still waits out the 30 s", () => {

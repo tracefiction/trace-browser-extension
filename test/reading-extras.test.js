@@ -236,6 +236,12 @@ test("a chapter opened at the top offers where you stopped, and Jump goes there"
     assert.equal(bar.querySelector("[data-trace-place-title]").textContent, "Where you stopped");
     assert.equal(bar.querySelector("[data-trace-place-detail]").textContent, "Ch 1 · 46% in · Today");
     assert.match(bar.getAttribute("style"), /position:\s*fixed/);
+    // The × is a 44 × 44 target, pulled into the gap and padding so it sits where the 40 pt one did.
+    const close = bar.querySelector("[data-trace-place-close]");
+    assert.equal(close.style.width, "44px");
+    assert.equal(close.style.height, "44px");
+    assert.equal(close.style.marginLeft, "-2px");
+    assert.equal(close.style.marginRight, "-2px");
     const jump = bar.querySelector("[data-trace-place-action]");
     assert.equal(jump.textContent, "Jump");
     jump.click();
@@ -544,7 +550,13 @@ test("Not now isn't asked again, and Hide keeps its own placeholder", async () =
   const page = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries });
   try {
     assert.ok(page.document.querySelector("#work_99100016 [data-trace-hidden-placeholder]"));
-    page.document.querySelector("[data-trace-fold-dismiss]").click();
+    // Not now (×) is a 44 × 44 target, pulled into the gap and padding so it sits where the 32 pt one did.
+    const notNow = page.document.querySelector("[data-trace-fold-dismiss]");
+    assert.equal(notNow.style.width, "44px");
+    assert.equal(notNow.style.height, "44px");
+    assert.equal(notNow.style.marginLeft, "-6px");
+    assert.equal(notNow.style.marginRight, "-12px");
+    notNow.click();
     await sleep(20);
     assert.equal(page.document.querySelector("[data-trace-fold-line]"), null);
     assert.deepEqual(JSON.parse(JSON.stringify(page.storage.state.traceListFoldV1)), { on: false, answered: true, everOn: false });

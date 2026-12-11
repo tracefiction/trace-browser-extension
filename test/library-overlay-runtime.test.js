@@ -1267,7 +1267,8 @@ test("library-overlay bottom sheet traps and restores focus", async () => {
 
   const focusables = Array.from(surface.querySelectorAll("button:not([disabled]), a[href]"));
   assert.ok(focusables.length > 2);
-  assert.equal(window.document.activeElement.getAttribute("data-trace-status-choice"), "READING");
+  // Focus lands on the sheet's title, not the selected chip (P33).
+  assert.equal(window.document.activeElement.id, "trace-listing-sheet-title");
   const firstRating = surface.querySelector("[data-trace-rating-choice='1']");
   assert.equal(firstRating.getAttribute("aria-label"), "Set rating to 1 out of 5");
   assert.equal(firstRating.getAttribute("aria-pressed"), "false");
@@ -1298,6 +1299,72 @@ test("library-overlay bottom sheet traps and restores focus", async () => {
   assert.equal(outsideClick.defaultPrevented, true);
   assert.equal(window.document.querySelector("[data-trace-action-surface]"), null);
 });
+
+async function listSheetForFocus(sendMessage) {
+  return renderOverlayListing({
+    mobile: true,
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99877896'>Focus Work</a></h4></li></ol></body></html>",
+    cache: {
+      entries: {
+        "ao3:99877896": {
+          status: "READING",
+          readerStatus: "READING",
+          entryId: "entry-list-focus",
+          chapters: { current: 4, total: 12 },
+        },
+      },
+      syncVersion: "v-list-focus",
+    },
+    sendMessage,
+  });
+}
+
+test("P33: the list sheet opens on its title, without a focus ring", async () => {
+  const window = await listSheetForFocus();
+  const { surface } = openTraceLens(window);
+  await sleep(20);
+  const doc = window.document;
+  assert.equal(doc.activeElement.id, "trace-listing-sheet-title");
+  assert.equal(doc.activeElement.getAttribute("tabindex"), "-1");
+  // The header carries the Trace mark, above the title (P26).
+  const mark = surface.querySelector("[data-trace-management-header] [data-trace-mark]");
+  assert.equal(mark?.textContent, "Trace");
+  assert.equal(mark.nextElementSibling.id, "trace-listing-sheet-title");
+  assert.ok(surface.querySelector("[data-trace-status-selected='1']"), "the selected chip is still shown");
+  assert.notEqual(doc.activeElement.getAttribute("data-trace-status-selected"), "1");
+  const styles = Array.from(doc.querySelectorAll("style")).map((style) => style.textContent).join("");
+  assert.match(styles, /#trace-listing-sheet-title:focus-visible\{outline:none!important\}/);
+  assert.match(styles, /\[data-trace-action-surface\] :focus-visible\{outline:3px solid var\(--trace-page-teal\)/,
+    "keyboard rings stay");
+
+  // Shift-Tab from the title wraps to the last control.
+  const focusables = Array.from(surface.querySelectorAll("button:not([disabled]), a[href]"));
+  surface.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+  assert.equal(doc.activeElement, focusables.at(-1));
+});
+
+for (const answer of ["at once", "after a moment"]) {
+  test(`P33: after a list sheet status is chosen from the keyboard, focus stays on the chosen chip (save answers ${answer})`, async () => {
+    const window = await listSheetForFocus((message, callback) => {
+      if (message.type !== "TRACE_SET_READER_STATUS") return;
+      const reply = () => callback({ ok: true, entryId: "entry-list-focus", status: message.payload.status });
+      if (answer === "at once") reply();
+      else setTimeout(reply, 30);
+    });
+    openTraceLens(window);
+    await sleep(20);
+    const doc = window.document;
+    const chip = doc.querySelector("[data-trace-action-surface] [data-trace-status-choice='PAUSED']");
+    chip.focus();
+    chip.click();
+    await sleep(80);
+    const active = doc.activeElement;
+    assert.ok(active.hasAttribute("data-trace-status-choice"), "focus is on a status chip, not the title");
+    assert.equal(active.getAttribute("data-trace-status-choice"), "PAUSED");
+    assert.equal(active.getAttribute("data-trace-status-selected"), "1");
+  });
+}
 
 test("library-overlay popover closes when its lens scrolls away", async () => {
   const window = await renderOverlayListing({
