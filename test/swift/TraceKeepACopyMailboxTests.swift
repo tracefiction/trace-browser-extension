@@ -312,7 +312,7 @@ private func epub(_ size: Int = 4_096) -> Data {
     }
 
 
-    /// "Read my AO3 subscriptions": a whole read is kept only while the app says yes.
+    /// AO3 subscriptions: a whole read is kept only while the app says yes.
     static func subscriptions(_ folder: URL) {
         typealias Inbox = TraceKeepACopySubscriptionsInbox
         let place = folder.appendingPathComponent("subscriptions-\(UUID().uuidString)")

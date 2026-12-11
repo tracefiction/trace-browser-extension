@@ -1115,11 +1115,11 @@ function traceRefreshPageTokens() {
 
   // List-row "+ Add to Trace" and "Hide" keep their look and get a pressed
   // state. In AO3's own action row (margin 7px above, 10px below) their tap
-  // area also grows into that empty space: 7px up toward AO3's fandom links,
-  // 10px down toward its tags (about 37px tall in all), and 8px to each side
-  // so the two never overlap across the 16px gap between them. Other
-  // placements sit closer to titles and links, so they keep the button's own
-  // hit area.
+  // area, and the In Library badge's, also grows into that empty space: 7px
+  // up toward AO3's fandom links, 10px down toward its tags (about 37px tall
+  // in all), and 8px to each side so two never overlap across the 16px gap
+  // between them. Other placements sit closer to titles and links, so they
+  // keep the button's own hit area.
   var LISTING_ROW_ACTION_SELECTORS = [
     "[" + WRAP_ATTR + "] > button[data-trace-quick-add]",
     "[" + WRAP_ATTR + "] > button[data-trace-hidden-action]",
@@ -1127,6 +1127,7 @@ function traceRefreshPageTokens() {
   var LISTING_ROW_HIT_AREA_SELECTORS = [
     "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[data-trace-quick-add]",
     "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[data-trace-hidden-action]",
+    "[" + WRAP_ATTR + "][data-trace-placement=\"ao3-action-row\"] > button[" + LENS_ATTR + "]",
   ];
 
   function listingRowActionRule(suffix, body, selectors) {
@@ -1141,6 +1142,7 @@ function traceRefreshPageTokens() {
     style.setAttribute("data-trace-listing-action-styles", "1");
     style.textContent =
       listingRowActionRule("", "position:relative!important") +
+      listingRowActionRule("", "position:relative!important", LISTING_ROW_HIT_AREA_SELECTORS.slice(2)) +
       listingRowActionRule(
         "::before",
         "content:\"\"!important;position:absolute!important;" +
@@ -1411,12 +1413,46 @@ function traceRefreshPageTokens() {
     return /\/works\/\d+(\/|$)/.test(p) || /\/s\/\d+(\/|$)/.test(p);
   }
 
+  // The story's own address, without a collection prefix or chapter.
+  function ao3ListingWorkUrl(anchor) {
+    var u = new URL(anchor.getAttribute("href"), document.baseURI);
+    u.pathname = u.pathname.replace(AO3_COLLECTION_PREFIX, "");
+    return u.href.replace(/\/chapters\/\d+.*$/, "");
+  }
+
+  // Every rel="author" link ("A, B"); with none, the byline's own text
+  // ("Anonymous"), without the title or a gift recipient.
+  function ao3ListingAuthorText(row, anchor) {
+    var heading = row.querySelector("h4.heading");
+    if (!heading) return null;
+    var names = [];
+    heading.querySelectorAll('a[rel="author"]').forEach(function (link) {
+      var name = (link.textContent || "").replace(/\s+/g, " ").trim();
+      if (name && names.indexOf(name) < 0) names.push(name);
+    });
+    if (names.length) return names.join(", ");
+    var text = "";
+    var titleLink = anchor && heading.contains(anchor) ? anchor : null;
+    var seenTitle = !titleLink;
+    for (var node = heading.firstChild; node; node = node.nextSibling) {
+      if (node === titleLink) {
+        seenTitle = true;
+        continue;
+      }
+      if (!seenTitle) continue;
+      if (node.nodeType === 3) text += node.nodeValue || "";
+      else if (node.nodeType === 1 && !node.hasAttribute(ATTR) && !node.hasAttribute(WRAP_ATTR)) text += node.textContent || "";
+    }
+    var match = text.replace(/\s+/g, " ").trim().match(/^by\s+(.+?)(?:\s+for\s+.*)?$/i);
+    var byline = match ? match[1].trim() : "";
+    return byline && byline.length <= 200 ? byline : null;
+  }
+
   function scrapeAO3ListingRow(anchor) {
     var row = anchor.closest('li.work.blurb, li.work[id^="work_"], .work.blurb');
     if (!row) return null;
     var title = (anchor.textContent || "").trim();
-    var authorEl = row.querySelector('h4.heading a[rel="author"]');
-    var author = authorEl ? (authorEl.textContent || "").trim() : null;
+    var author = ao3ListingAuthorText(row, anchor);
     var ratingEl = row.querySelector(".required-tags .rating");
     var rating = ratingEl
       ? (ratingEl.getAttribute("title") || ((ratingEl.textContent || "").trim() || null))
@@ -1545,7 +1581,7 @@ function traceRefreshPageTokens() {
     return {
       src: "ao3",
       ctx: "listing",
-      u: new URL(anchor.getAttribute("href"), document.baseURI).href.replace(/\/chapters\/\d+.*$/, ""),
+      u: ao3ListingWorkUrl(anchor),
       t: title || "",
       a: author || "",
       r: rating,
@@ -2011,6 +2047,10 @@ function traceRefreshPageTokens() {
     return pub - cap;
   }
 
+  // Collection and challenge listings link stories as
+  // /collections/<name>/works/<id>; the background reads the same prefix.
+  const AO3_COLLECTION_PREFIX = /^\/collections\/[A-Za-z0-9_]{1,255}(?=\/works\/)/;
+
   function isDecoratableWorkLink(absUrl, info) {
     try {
       const u = new URL(absUrl);
@@ -2019,7 +2059,7 @@ function traceRefreshPageTokens() {
         path = path.slice(0, -1);
       }
       if (info.platform === "ao3") {
-        return /^\/works\/\d+$/.test(path);
+        return /^\/works\/\d+$/.test(path.replace(AO3_COLLECTION_PREFIX, ""));
       }
       if (info.platform === "ffn") {
         return /^\/s\/\d+\/\d+(?:\/|$)/.test(u.pathname);
@@ -2117,6 +2157,50 @@ function traceRefreshPageTokens() {
       );
     }
     return compact ? "New" : "New chapters";
+  }
+
+  // Chapters after the reader's place, when Trace knows how many.
+  function newChapterCountValue(entry) {
+    if (!entry || entry.catchupState !== "BEHIND") return 0;
+    var count = entry.newChapterCount;
+    if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
+    return Math.trunc(count);
+  }
+
+  function newChaptersSpoken(count) {
+    return count + (count === 1 ? " new chapter" : " new chapters");
+  }
+
+  // The hiatus/abandoned challenge's "+N new" is left out when the row
+  // already says how many chapters are new after the reader's place.
+  function workMarkChallengeText(entry) {
+    var challenge = entry && entry.workMark && entry.workMark.challenge;
+    if (!challenge || newChapterCountValue(entry) > 0) return null;
+    return challenge.chapterDelta ? "+" + challenge.chapterDelta + " new" : "Updated";
+  }
+
+  // What VoiceOver reads for a row's badge: "Caught up, chapter 12 of 15,
+  // 3 new chapters, marked on hiatus".
+  function lensSpokenLabel(entry) {
+    if (!entry || entry.__traceStatusPending || entry.__traceStatusError || entry.hidden) {
+      return lensHeadline(entry);
+    }
+    var status = entryDisplayStatusValue(entry);
+    if (!status) return lensHeadline(entry);
+    var parts = [statusChoiceLabel(status) + progressClause(status, entry.chapters)];
+    var count = newChapterCountValue(entry);
+    if (count > 0) parts.push(newChaptersSpoken(count));
+    var mark = entry.workMark;
+    if (mark && (mark.kind === "hiatus" || mark.kind === "abandoned")) {
+      parts.push(mark.kind === "hiatus" ? "marked on hiatus" : "marked abandoned");
+      var challenge = mark.challenge;
+      if (challenge && workMarkChallengeText(entry)) {
+        parts.push(challenge.chapterDelta
+          ? newChaptersSpoken(challenge.chapterDelta) + " since you marked it"
+          : "updated since you marked it");
+      }
+    }
+    return parts.join(", ");
   }
 
   function catchupLabel(entry) {
@@ -3516,6 +3600,7 @@ function traceRefreshPageTokens() {
   function lensEl(entry, workKey, showActions, rerender, platform, anchor) {
     traceRefreshPageTokens();
     ensureListingFocusStyles();
+    ensureListingActionStyles();
     var theme = lensTheme(entry);
     var btn = document.createElement("button");
     btn.setAttribute(ATTR, "1");
@@ -3527,7 +3612,7 @@ function traceRefreshPageTokens() {
     if (newChaptersDisplay(entry, false)) btn.setAttribute("data-trace-new-chapters", "1");
     btn.type = "button";
     btn.title = "Open Trace actions";
-    btn.setAttribute("aria-label", "Open Trace actions: " + lensHeadline(entry));
+    btn.setAttribute("aria-label", "Open Trace actions: " + lensSpokenLabel(entry));
     btn.setAttribute("aria-haspopup", "dialog");
     btn.setAttribute("aria-controls", ACTION_SURFACE_ID);
     btn.setAttribute("aria-expanded", "false");
@@ -3575,6 +3660,14 @@ function traceRefreshPageTokens() {
       progressEl.style.cssText = "flex:0 0 auto;font:500 calc(12.5px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";font-variant-numeric:tabular-nums;color:var(--trace-page-secondary)";
       btn.appendChild(progressEl);
     }
+    var newCount = newChapterCountValue(entry);
+    if (newCount > 0 && !(entry.__traceStatusPending || entry.__traceStatusError || entry.hidden)) {
+      var newEl = document.createElement("span");
+      newEl.textContent = "+" + newCount + " new";
+      newEl.setAttribute("data-trace-inline-new-chapters", String(newCount));
+      newEl.style.cssText = "flex:0 0 auto;font:600 calc(12.5px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";font-variant-numeric:tabular-nums;color:var(--trace-page-ink)";
+      btn.appendChild(newEl);
+    }
     var workMark = workMarkCopy(entry);
     if (workMark) {
       var markEl = document.createElement("span");
@@ -3582,9 +3675,10 @@ function traceRefreshPageTokens() {
       markEl.setAttribute("data-trace-inline-work-mark", entry.workMark.kind);
       markEl.style.cssText = "flex:0 0 auto;padding-left:7px;border-left:1px solid " + OVERLAY_TONES.lineStrong + ";font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";color:" + OVERLAY_TONES.ink3;
       btn.appendChild(markEl);
-      if (entry.workMark.challenge) {
+      var challengeText = workMarkChallengeText(entry);
+      if (challengeText) {
         var challengeEl = document.createElement("span");
-        challengeEl.textContent = entry.workMark.challenge.chapterDelta ? "+" + entry.workMark.challenge.chapterDelta + " ch" : "Updated";
+        challengeEl.textContent = challengeText;
         challengeEl.setAttribute("data-trace-inline-work-mark-challenge", "1");
         challengeEl.style.cssText = "flex:0 0 auto;font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font + ";color:var(--trace-page-ink)";
         btn.appendChild(challengeEl);
@@ -3884,6 +3978,7 @@ function traceRefreshPageTokens() {
       "align-items:center",
       "gap:9px",
       "box-sizing:border-box",
+      "min-width:0",
       "max-width:100%",
       "padding:2px 0",
       "border:0",
@@ -3893,17 +3988,35 @@ function traceRefreshPageTokens() {
       "letter-spacing:0",
       "white-space:nowrap",
     ].join(";");
+    // "You hid <title> · Show": the reader decided, and the title tells
+    // several hidden rows apart. A long title is cut to one line.
     var label = document.createElement("span");
-    label.textContent = "Hidden by Trace";
-    label.style.cssText = "font-weight:500;color:" + OVERLAY_TONES.ink3;
+    label.setAttribute("data-trace-hidden-label", "1");
+    label.style.cssText = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:" + OVERLAY_TONES.ink3;
+    if (title) {
+      label.appendChild(document.createTextNode("You hid "));
+      var titleEl = document.createElement("span");
+      titleEl.setAttribute("data-trace-hidden-title", "1");
+      titleEl.textContent = title;
+      label.appendChild(titleEl);
+      label.title = title;
+    } else {
+      label.textContent = "You hid this story";
+    }
     box.appendChild(label);
     if (!showActions) return box;
+
+    var separator = document.createElement("span");
+    separator.setAttribute("aria-hidden", "true");
+    separator.textContent = "\u00b7";
+    separator.style.cssText = "flex:0 0 auto;margin:0 -4px;color:" + OVERLAY_TONES.ink3;
+    box.appendChild(separator);
 
     var undo = document.createElement("button");
     undo.type = "button";
     undo.setAttribute("data-trace-hidden-action", "undo");
-    undo.textContent = "Unhide";
-    undo.setAttribute("aria-label", "Unhide " + (title || "this story") + " in Trace");
+    undo.textContent = "Show";
+    undo.setAttribute("aria-label", "Show " + (title || "this story") + " in this list again");
     undo.style.cssText = [
       "border:0",
       "border-bottom:0",
@@ -3911,6 +4024,7 @@ function traceRefreshPageTokens() {
       "background:transparent",
       "color:" + OVERLAY_TONES.forest,
       "padding:2px 0",
+      "flex:0 0 auto",
       "font:500 calc(12px*min(var(--trace-page-scale,1),1.647))/1.3 " + OVERLAY_TONES.font,
       "cursor:pointer",
     ].join(";");
@@ -3918,7 +4032,7 @@ function traceRefreshPageTokens() {
       e.preventDefault();
       e.stopPropagation();
       undo.disabled = true;
-      undo.textContent = "Unhiding…";
+      undo.textContent = "Showing…";
       ext.runtime.sendMessage(
         {
           type: "TRACE_SET_HIDDEN_WORK",
@@ -3988,20 +4102,71 @@ function traceRefreshPageTokens() {
     return false;
   }
 
+  // A list Add that failed keeps saying so, with a short reason, until the
+  // reader taps it again, even if the row is drawn again meanwhile. An Add
+  // tapped while offline waits on this page and goes when Safari is back
+  // online.
+  var quickAddFailures = Object.create(null);
+  var waitingOnlineAdds = Object.create(null);
+  var waitingOnlineListening = false;
+
+  function browserOffline() {
+    try {
+      return navigator.onLine === false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function waitForOnlineAdd(workKey) {
+    waitingOnlineAdds[workKey] = true;
+    if (waitingOnlineListening) return;
+    waitingOnlineListening = true;
+    window.addEventListener("online", sendWaitingOnlineAdds);
+  }
+
+  function sendWaitingOnlineAdds() {
+    var keys = waitingOnlineAdds;
+    waitingOnlineAdds = Object.create(null);
+    document.querySelectorAll("button[data-trace-quick-add]").forEach(function (btn) {
+      if (!keys[btn.getAttribute("data-trace-quick-add")]) return;
+      if (typeof btn.__traceSendWaitingAdd === "function") btn.__traceSendWaitingAdd();
+    });
+  }
+
+  function quickAddFailureReason(error) {
+    if (error === "free_limit_reached") return { reason: "Library full", title: "Your Library is full. See Trace Unlimited for no limit." };
+    if (error === "invalid_request") return { reason: "Open the story to add it", title: "Trace couldn’t read this story here. Open the story to add it." };
+    if (error === "unconfirmed") return { reason: "Trace didn’t confirm", title: "Trace didn’t confirm this was saved. Try again." };
+    if (error === "ao3_unavailable") return { reason: "AO3 didn’t answer", title: "AO3 didn’t answer. Try again in a moment." };
+    if (error === "ao3_not_found") return { reason: "Open the story to add it", title: "Trace couldn’t find this story on AO3. Open the story to add it." };
+    return { reason: "Trace didn’t answer", title: "Trace didn’t answer. Tap to try again." };
+  }
+
   function quickAddBtnEl(platform, anchor, workKey) {
     traceRefreshPageTokens();
+    var storyTitle = (anchor && anchor.textContent || "").trim() || "this story";
     var btn = document.createElement("button");
     btn.setAttribute(ATTR, "1");
     btn.setAttribute("data-trace-quick-add", workKey);
     btn.type = "button";
     btn.textContent = "+ Add to Trace";
     btn.title = "Add to your Library";
-    btn.setAttribute("aria-label", "Add " + ((anchor && anchor.textContent || "").trim() || "this story") + " to Trace");
+    btn.setAttribute("aria-label", "Add " + storyTitle + " to Trace");
     btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
     ensureListingActionStyles();
     bindPressedLook(btn, function () {
       quickAddTimingMark("press");
     });
+    btn.__traceSendWaitingAdd = function () {
+      if (btn.getAttribute("data-trace-quick-add-waiting") !== "1") return;
+      startQuickAdd();
+    };
+    if (waitingOnlineAdds[workKey]) {
+      showQuickAddWaiting();
+    } else if (quickAddFailures[workKey]) {
+      showQuickAddFailure(quickAddFailures[workKey]);
+    }
 
     btn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -4011,6 +4176,7 @@ function traceRefreshPageTokens() {
         showCapacityRecoveryNotice(null, true);
         return;
       }
+      if (btn.getAttribute("data-trace-quick-add-waiting") === "1" && browserOffline()) return;
 
       if (btn.getAttribute("data-trace-connect-action") === "1") {
         setQuickAddCheckingAction(btn);
@@ -4034,6 +4200,15 @@ function traceRefreshPageTokens() {
       }
 
       quickAddTimingMark("tap");
+      if (browserOffline()) {
+        showQuickAddWaiting();
+        return;
+      }
+      startQuickAdd();
+    });
+
+    function startQuickAdd() {
+      clearQuickAddNotes();
       btn.style.cssText = quickAddStyle("busy") + ";cursor:wait";
       setButtonInlineContent(btn, "spin", "Adding…");
       btn.disabled = true;
@@ -4043,13 +4218,71 @@ function traceRefreshPageTokens() {
         quickAddTimingMark("painted");
         readAndSendQuickAdd();
       });
-    });
+    }
+
+    function clearQuickAddNotes() {
+      delete quickAddFailures[workKey];
+      delete waitingOnlineAdds[workKey];
+      btn.removeAttribute("data-trace-quick-add-failed");
+      btn.removeAttribute("data-trace-quick-add-waiting");
+      btn.setAttribute("aria-label", "Add " + storyTitle + " to Trace");
+    }
 
     function restoreQuickAddButton() {
+      clearQuickAddNotes();
       btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
       btn.textContent = "+ Add to Trace";
       btn.title = "Add to your Library";
       btn.disabled = false;
+    }
+
+    // "Will add when online": kept on this page and sent from the "online"
+    // event. Leaving the page drops it, like any unsent tap.
+    function showQuickAddWaiting() {
+      delete quickAddFailures[workKey];
+      btn.removeAttribute("data-trace-quick-add-failed");
+      waitForOnlineAdd(workKey);
+      btn.setAttribute("data-trace-quick-add-waiting", "1");
+      btn.style.cssText = quickAddStyle("busy") + ";cursor:pointer";
+      btn.textContent = "Will add when online";
+      btn.title = "You’re offline. Trace adds this story when you’re back online.";
+      btn.setAttribute("aria-label", "Will add " + storyTitle + " to Trace when you’re back online");
+      btn.disabled = false;
+    }
+
+    // "Couldn’t add · <reason>" stays until the next tap, which tries again.
+    // Library full isn't carried into a redraw: after the reader removes a
+    // story or upgrades, the redrawn button must be able to add again.
+    function showQuickAddFailure(failure) {
+      if (failure.error === "free_limit_reached") delete quickAddFailures[workKey];
+      else quickAddFailures[workKey] = failure;
+      delete waitingOnlineAdds[workKey];
+      btn.removeAttribute("data-trace-quick-add-waiting");
+      btn.setAttribute("data-trace-quick-add-failed", failure.error || "unavailable");
+      btn.style.cssText = quickAddStyle(failure.error === "free_limit_reached" ? "full" : "error") + ";cursor:pointer";
+      setButtonInlineContent(btn, null, "Couldn’t add");
+      var why = document.createElement("span");
+      why.setAttribute("data-trace-quick-add-reason", "1");
+      why.textContent = "\u00b7 " + failure.reason;
+      why.style.cssText = "min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--trace-page-secondary)";
+      btn.appendChild(why);
+      btn.title = failure.title;
+      btn.setAttribute(
+        "aria-label",
+        "Couldn’t add " + storyTitle + ": " + failure.reason +
+          (failure.error === "free_limit_reached" ? "" : ". Tap to try again"),
+      );
+      if (failure.error === "free_limit_reached") btn.setAttribute("data-trace-capacity-blocked", "1");
+      btn.disabled = false;
+    }
+
+    function failQuickAdd(error) {
+      if ((error === "unavailable" || error === "no_answer" || error === "ao3_unavailable") && browserOffline()) {
+        showQuickAddWaiting();
+        return;
+      }
+      var failure = quickAddFailureReason(error);
+      showQuickAddFailure({ error: error, reason: failure.reason, title: failure.title });
     }
 
     function readAndSendQuickAdd() {
@@ -4070,12 +4303,7 @@ function traceRefreshPageTokens() {
           sendQuickAdd(read);
           return;
         }
-        btn.style.cssText = quickAddStyle("error");
-        btn.textContent = "Couldn’t add";
-        btn.title = reason === "unavailable"
-          ? "AO3 didn’t answer. Try again in a moment."
-          : "Trace couldn’t find this story on AO3. Open the story to add it.";
-        setTimeout(restoreQuickAddButton, 2500);
+        failQuickAdd(reason === "unavailable" ? "ao3_unavailable" : "ao3_not_found");
       });
     }
 
@@ -4087,13 +4315,7 @@ function traceRefreshPageTokens() {
         function (response) {
           quickAddTimingMark("answered");
           if (ext.runtime.lastError || !response) {
-            btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
-            btn.textContent = "Couldn’t add";
-            btn.disabled = false;
-            setTimeout(function () {
-              btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
-              btn.textContent = "+ Add to Trace";
-            }, 2500);
+            failQuickAdd("no_answer");
             return;
           }
           if (response.ok) {
@@ -4105,13 +4327,11 @@ function traceRefreshPageTokens() {
                 ? normalizeOverlayEntry(response.state.entry)
                 : null;
             if (!confirmedEntry || !entryDisplayStatusValue(confirmedEntry)) {
-              btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
-              btn.textContent = "Couldn’t add";
-              btn.title = "Trace didn’t confirm this was saved. Try again.";
-              btn.disabled = false;
+              failQuickAdd("unconfirmed");
               scheduleRun(250);
               return;
             }
+            clearQuickAddNotes();
             rememberConfirmedQuickAdd(workKey, confirmedEntry);
             btn.style.cssText = [
               "display:inline-flex",
@@ -4135,22 +4355,13 @@ function traceRefreshPageTokens() {
             btn.disabled = true;
             scheduleRun(250);
           } else if (response.error === "free_limit_reached") {
-            btn.style.cssText = quickAddStyle("full");
-            btn.textContent = "Full";
-            btn.title = "Your Library is full. See Trace Unlimited for no limit.";
-            btn.setAttribute("data-trace-capacity-blocked", "1");
-            btn.disabled = false;
+            failQuickAdd("free_limit_reached");
             showCapacityRecoveryNotice(response.capacity, true);
           } else if (response.error === "not_authenticated" || response.error === "auth_expired") {
+            clearQuickAddNotes();
             setQuickAddAuthAction(btn, response.error);
           } else {
-            btn.style.cssText = quickAddStyle("error") + ";cursor:pointer";
-            btn.textContent = "Couldn’t add";
-            btn.disabled = false;
-            setTimeout(function () {
-              btn.style.cssText = quickAddStyle("add") + ";cursor:pointer";
-              btn.textContent = "+ Add to Trace";
-            }, 2500);
+            failQuickAdd(typeof response.error === "string" ? response.error : "unavailable");
           }
         },
       );
