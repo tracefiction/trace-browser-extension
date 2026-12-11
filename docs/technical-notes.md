@@ -99,6 +99,12 @@ The readiness report says whether Trace in Safari can save by itself. It answers
 
 To name the story it's confirming, the popup may ask the open page for its title, author and site. That answer is only shown in the popup.
 
+## Colours on AO3 and FanFiction.net pages
+
+Trace's actions on AO3 and FanFiction.net pages use teal (`--trace-page-teal`: #176E72 on light pages, #8BCDC8 on dark ones). That covers "+ Add to Trace", "Open in Trace", Undo, the story sheet, the list sheet, the finish card and saved filters. The popup and the Trace app use vermilion (#C24C22 light, #FC6A38 dark) for actions.
+
+The split is deliberate (decided 11 Dec 2026): vermilion beside AO3's own red reads as part of AO3's page, while teal reads as Trace on someone else's page. Don't switch page actions to vermilion. New page UI takes its colours from the page-luminance tokens, not from the phone's dark mode. The History import bar is the one exception and still uses vermilion for its own actions.
+
 ## Committed build files
 
 `Shared (Extension)/Resources/background.js`, `popup-config.js` and `content-config.js` are generated, but they're committed because Safari uses the files in `Shared (Extension)/Resources` as they are. `background.js` is `src/extension-runtime/index.mts` bundled with what it uses, and its header records the API and web addresses it was built for, so a release can be checked. The Chrome and Firefox builds go into `dist/`, which isn't committed.
