@@ -3679,6 +3679,8 @@ function traceHostPageTokens() {
     "status-saved": "#666E68", "status-reading": "#246DCC",
     "status-caught-up": "#4C6F88", "status-paused": "#82651E",
     "status-finished": "#197A5B", "status-dropped": "#7C5282",
+    // The saved-filters sheet's scrim (ao3-saved-filters.js pageTokens).
+    scrim: "rgba(13, 20, 26, 0.32)",
   };
   var dark = {
     ground: "#07090C", surface: "#121418", raised: "#1D1F23", rule: "#212429", control: "#686D75",
@@ -3688,6 +3690,7 @@ function traceHostPageTokens() {
     "status-saved": "#B5B9C0", "status-reading": "#86B8EC",
     "status-caught-up": "#93BCCB", "status-paused": "#C9BE96",
     "status-finished": "#8ACDB2", "status-dropped": "#BBA6CB",
+    scrim: "rgba(0, 0, 0, 0.5)",
   };
   function background(element) {
     if (!element || typeof window.getComputedStyle !== "function") return null;
@@ -4795,7 +4798,7 @@ function handleDisplay(view) {
   ) {
     return "Reconnect";
   }
-  if (view.entry && view.entry.__traceAutoTrackError) return "Not saved";
+  if (view.entry && view.entry.__traceAutoTrackError && !storyChapterSaveFailed(view.entry)) return "Not saved";
   if (view.entry && view.entry.__traceAutoTrackWaiting) return autoTrackWaitingLabel();
   if (view.entry && view.entry.__traceStatusPending) return "Saving…";
   if (view.entry && view.entry.__traceStatusError) return "Update failed";
@@ -4856,7 +4859,8 @@ function storyHandlePresentation(view) {
   ) {
     return { kind: "auth-expired", label: "Reconnect", theme: TRACE_INLINE_THEMES.action, dot: false, spinner: false, status: null, progress: null };
   }
-  if (entry && entry.__traceAutoTrackError) {
+  var chapterNotSaved = storyChapterSaveFailed(entry);
+  if (entry && entry.__traceAutoTrackError && !chapterNotSaved) {
     return { kind: "error", label: "Not saved", theme: TRACE_INLINE_THEMES.error, dot: false, spinner: false, status: null, progress: null };
   }
   if (entry && entry.__traceAutoTrackWaiting) {
@@ -4884,6 +4888,7 @@ function storyHandlePresentation(view) {
       status: status,
       progress: storyInlineProgressDisplay(entry),
       workMark: entry && entry.workMark ? entry.workMark : null,
+      chapterNotSaved: chapterNotSaved,
     };
   }
   return {
@@ -4911,6 +4916,7 @@ function applyStoryInlineHandleState(handle, presentation) {
     var chapters = String(presentation.progress).match(/^(\d+)\/(\d+|\?)$/);
     if (chapters) accessible += ", chapter " + chapters[1] + (chapters[2] === "?" ? "" : " of " + chapters[2]);
   }
+  if (presentation && presentation.chapterNotSaved) accessible += ". This chapter isn’t saved yet";
   handle.setAttribute("aria-label", accessible);
   handle.setAttribute("data-trace-story-handle-state", presentation && presentation.kind ? presentation.kind : "unknown");
   if (presentation && presentation.status) {
@@ -4997,10 +5003,12 @@ function ensureStorySheetModalStyles() {
   style.textContent =
     "[" + TRACE_STORY_SHEET_ATTR + "] :focus-visible{" +
       "outline:3px solid var(--trace-page-teal)!important;outline-offset:2px!important}" +
+    "[" + TRACE_STORY_SHEET_ATTR + "] [tabindex='-1']:focus," +
+    "[" + TRACE_STORY_SHEET_ATTR + "] [tabindex='-1']:focus-visible{outline:none!important}" +
     "@media (max-width:640px),(pointer:coarse){" +
       "[" + TRACE_STORY_SHEET_CLOSE_ATTR + "]{min-width:44px!important;min-height:44px!important}}" +
     "@media (prefers-reduced-motion:reduce){" +
-      "[" + TRACE_STORY_SHEET_ATTR + "],[" + TRACE_STORY_SHEET_ATTR + "] *{" +
+      "[" + TRACE_STORY_SHEET_ATTR + "] *{" +
         "animation-duration:0.001ms!important;animation-iteration-count:1!important;" +
         "transition-duration:0.001ms!important;scroll-behavior:auto!important}}";
   (document.head || document.documentElement).appendChild(style);
@@ -5057,10 +5065,19 @@ function storySheetFocusable(sheet) {
   });
 }
 
-function focusStorySheet(sheet) {
+// The sheet opens with focus on its title, so VoiceOver starts at the
+// story's name and the selected status chip never shows a focus ring over
+// its selection ring. Tab goes on from there to the controls. When the
+// sheet redraws while a status chip had focus (a status was just chosen),
+// focus stays with the chosen status.
+function focusStorySheet(sheet, redraw) {
   if (!sheet || !sheet.isConnected || sheet.getAttribute("data-trace-open") !== "1") return;
+  var statusHadFocus = sheet.__traceStatusHadFocus === true;
+  sheet.__traceStatusHadFocus = false;
   var target =
-    sheet.querySelector("[data-trace-status-selected='1']:not([disabled])") ||
+    (redraw === true && statusHadFocus &&
+      sheet.querySelector("[data-trace-status-selected='1']:not([disabled])")) ||
+    sheet.querySelector("#trace-story-sheet-title[tabindex='-1']") ||
     sheet.querySelector("[" + TRACE_STORY_SHEET_CLOSE_ATTR + "]") ||
     storySheetFocusable(sheet)[0] ||
     sheet;
@@ -5121,7 +5138,9 @@ function storySheetKeydown(event) {
   }
   var first = focusable[0];
   var last = focusable[focusable.length - 1];
-  if (event.shiftKey && (document.activeElement === first || !sheet.contains(document.activeElement))) {
+  // The title is focused on open but isn't in the Tab order, so Shift-Tab
+  // from it wraps to the last control too.
+  if (event.shiftKey && focusable.indexOf(document.activeElement) <= 0) {
     event.preventDefault();
     last.focus();
   } else if (!event.shiftKey && document.activeElement === last) {
@@ -5178,13 +5197,20 @@ function removeStorySheetModalListeners() {
   }
 }
 
-function applySheetVisibility(sheet, open) {
+function applySheetVisibility(sheet, open, options) {
   if (!sheet) return;
   var wasOpen = sheet.getAttribute("data-trace-open") === "1";
   var handle = document.querySelector("[" + TRACE_STORY_HANDLE_ATTR + "]");
+  var bottomPlacement = sheet.getAttribute("data-trace-story-sheet-placement") === "bottom";
   if (open) {
-    var bottomSheet = sheet.getAttribute("data-trace-story-sheet-placement") === "bottom";
+    var bottomSheet = bottomPlacement;
     sheet.style.display = "block";
+    sheet.style.pointerEvents = "";
+    if (bottomSheet) {
+      presentTraceSheetFrame(sheet, "story", { animate: !wasOpen, zIndex: 2147483646 });
+    } else {
+      dismissTraceSheetFrame(sheet, "story");
+    }
     sheet.setAttribute("aria-hidden", "false");
     sheet.setAttribute("aria-modal", bottomSheet ? "true" : "false");
     sheet.setAttribute("data-trace-open", "1");
@@ -5201,11 +5227,28 @@ function applySheetVisibility(sheet, open) {
       );
     }
     if (!wasOpen || !sheet.contains(document.activeElement)) {
-      setTimeout(function () { focusStorySheet(sheet); }, 0);
+      setTimeout(function () { focusStorySheet(sheet, wasOpen); }, 0);
     }
     return;
   }
-  sheet.style.display = "none";
+  if (wasOpen && bottomPlacement && options && options.animate === true && sheet.isConnected) {
+    // The sheet slides away (from the finger, after a drag) while it is
+    // already closed for everything else, then leaves the page.
+    sheet.style.pointerEvents = "none";
+    dismissTraceSheetFrame(sheet, "story", {
+      animate: true,
+      fromOffset: options.fromOffset,
+      done: function () {
+        if (sheet.getAttribute("data-trace-open") !== "1") {
+          sheet.style.display = "none";
+          sheet.style.pointerEvents = "";
+        }
+      },
+    });
+  } else {
+    dismissTraceSheetFrame(sheet, "story");
+    sheet.style.display = "none";
+  }
   sheet.setAttribute("aria-hidden", "true");
   sheet.setAttribute("aria-modal", "false");
   sheet.setAttribute("data-trace-open", "0");
@@ -5224,12 +5267,15 @@ function applySheetVisibility(sheet, open) {
   }
 }
 
-function requestStorySheetClose(sheet) {
+function requestStorySheetClose(sheet, options) {
   if (sheet && sheet.getAttribute("data-trace-modal-pending") === "1") {
     announceStorySheet("Saving is still in progress.");
     return false;
   }
-  applySheetVisibility(sheet, false);
+  applySheetVisibility(sheet, false, {
+    animate: true,
+    fromOffset: options && options.fromOffset,
+  });
   return true;
 }
 
@@ -5347,6 +5393,152 @@ function unlockStoryBottomSheetPageScroll() {
   }
 }
 
+// One sheet frame for Trace's page sheets on a phone: the story sheet here
+// and the list action sheet in library-overlay.js (which reaches it through
+// globalThis.__traceSheetFrame). It matches the saved-filters sheet: full
+// width up to 430 px, 20 pt top corners, the 32% page scrim (a tap on it
+// closes the sheet), a 340 ms slide on the iOS sheet curve with the scrim
+// fading alongside, and a 150 ms fade under Reduce Motion.
+var TRACE_SHEET_MOTION_ATTR = "data-trace-sheet-motion";
+var TRACE_SHEET_SCRIM_ATTR = "data-trace-sheet-scrim";
+var TRACE_SHEET_MOTION_MS = 340;
+var TRACE_SHEET_REDUCED_MOTION_MS = 150;
+var TRACE_SHEET_CURVE = "cubic-bezier(.32,.72,0,1)";
+
+function traceSheetMotionMs() {
+  return storySheetPrefersReducedMotion() ? TRACE_SHEET_REDUCED_MOTION_MS : TRACE_SHEET_MOTION_MS;
+}
+
+function ensureTraceSheetFrameStyles() {
+  if (document.querySelector("style[data-trace-sheet-frame-styles]")) return;
+  var style = document.createElement("style");
+  style.setAttribute("data-trace-sheet-frame-styles", "1");
+  var motion = "[" + TRACE_SHEET_MOTION_ATTR + "='in']";
+  var motionOut = "[" + TRACE_SHEET_MOTION_ATTR + "='out']";
+  var scrim = "[" + TRACE_SHEET_SCRIM_ATTR + "]";
+  style.textContent =
+    "@keyframes trace-sheet-in{from{transform:translateY(100%)}to{transform:translateY(0)}}" +
+    "@keyframes trace-sheet-out{from{transform:translateY(var(--trace-sheet-drag,0px))}to{transform:translateY(100%)}}" +
+    "@keyframes trace-sheet-fade-in{from{opacity:0}to{opacity:1}}" +
+    "@keyframes trace-sheet-fade-out{from{opacity:1}to{opacity:0}}" +
+    motion + "{animation:trace-sheet-in " + TRACE_SHEET_MOTION_MS + "ms " + TRACE_SHEET_CURVE + " both}" +
+    motionOut + "{animation:trace-sheet-out " + TRACE_SHEET_MOTION_MS + "ms " + TRACE_SHEET_CURVE + " both}" +
+    scrim + motion + "{animation:trace-sheet-fade-in " + TRACE_SHEET_MOTION_MS + "ms " + TRACE_SHEET_CURVE + " both}" +
+    scrim + motionOut + "{animation:trace-sheet-fade-out " + TRACE_SHEET_MOTION_MS + "ms " + TRACE_SHEET_CURVE + " both}" +
+    "@media (prefers-reduced-motion:reduce){" +
+      motion + "," + scrim + motion + "{animation:trace-sheet-fade-in " + TRACE_SHEET_REDUCED_MOTION_MS + "ms ease both!important}" +
+      motionOut + "," + scrim + motionOut + "{animation:trace-sheet-fade-out " + TRACE_SHEET_REDUCED_MOTION_MS + "ms ease both!important}}";
+  (document.head || document.documentElement).appendChild(style);
+}
+
+// The scrim sits right under its sheet: the page shows through at 32%
+// (50% on a dark page), and a tap on it reaches the sheet's outside-click
+// handler, which closes the sheet.
+function traceSheetScrim(owner, zIndex) {
+  var scrim = document.querySelector("[" + TRACE_SHEET_SCRIM_ATTR + "='" + owner + "']");
+  if (!scrim) {
+    scrim = document.createElement("div");
+    scrim.setAttribute(TRACE_SHEET_SCRIM_ATTR, owner);
+    scrim.setAttribute("aria-hidden", "true");
+  }
+  scrim.style.cssText = [
+    "position:fixed",
+    "inset:0",
+    "z-index:" + zIndex,
+    "margin:0",
+    "padding:0",
+    "border:0",
+    "background:var(--trace-page-scrim,rgba(13,20,26,0.32))",
+    "-webkit-tap-highlight-color:transparent",
+  ].join(";");
+  if (scrim.parentElement !== document.documentElement) document.documentElement.appendChild(scrim);
+  return scrim;
+}
+
+function removeTraceSheetScrim(owner) {
+  var scrim = document.querySelector("[" + TRACE_SHEET_SCRIM_ATTR + "='" + owner + "']");
+  if (scrim) scrim.remove();
+}
+
+function clearTraceSheetMotion(element) {
+  if (!element) return;
+  if (element.__traceSheetMotionTimer) {
+    clearTimeout(element.__traceSheetMotionTimer);
+    element.__traceSheetMotionTimer = null;
+  }
+  element.removeAttribute(TRACE_SHEET_MOTION_ATTR);
+}
+
+// Shows the scrim and, when the sheet was closed before, slides it up.
+function presentTraceSheetFrame(surface, owner, options) {
+  if (!surface) return;
+  ensureTraceSheetFrameStyles();
+  var zIndex = (options && options.zIndex) || 2147483646;
+  var scrim = traceSheetScrim(owner, zIndex - 1);
+  if (!options || options.animate !== true) return;
+  var ms = traceSheetMotionMs();
+  // Reopened while a drag-close was still sliding away: start clean.
+  surface.style.removeProperty("--trace-sheet-drag");
+  surface.style.transform = "";
+  surface.style.transition = "";
+  [surface, scrim].forEach(function (element) {
+    clearTraceSheetMotion(element);
+    element.setAttribute(TRACE_SHEET_MOTION_ATTR, "in");
+    // The finished animation holds its end frame, which would override a
+    // drag's inline transform, so it comes off as soon as it ends.
+    element.__traceSheetMotionTimer = setTimeout(function () {
+      element.__traceSheetMotionTimer = null;
+      if (element.getAttribute(TRACE_SHEET_MOTION_ATTR) === "in") {
+        element.removeAttribute(TRACE_SHEET_MOTION_ATTR);
+      }
+    }, ms + 40);
+  });
+}
+
+// Slides the sheet down (from where a drag let go, when it did) while the
+// scrim fades, then calls done. Without animate, it is immediate.
+function dismissTraceSheetFrame(surface, owner, options) {
+  var done = options && typeof options.done === "function" ? options.done : null;
+  var scrim = document.querySelector("[" + TRACE_SHEET_SCRIM_ATTR + "='" + owner + "']");
+  if (!surface || !options || options.animate !== true) {
+    clearTraceSheetMotion(surface);
+    removeTraceSheetScrim(owner);
+    if (done) done();
+    return;
+  }
+  ensureTraceSheetFrameStyles();
+  var ms = traceSheetMotionMs();
+  var from = options && Number.isFinite(options.fromOffset) ? Math.max(0, options.fromOffset) : 0;
+  surface.style.setProperty("--trace-sheet-drag", from + "px");
+  [surface, scrim].forEach(function (element) {
+    if (!element) return;
+    clearTraceSheetMotion(element);
+    element.setAttribute(TRACE_SHEET_MOTION_ATTR, "out");
+  });
+  // A sheet reopened mid-fade gets a fresh scrim; this one goes on its
+  // own timer whatever happens to the sheet.
+  if (scrim) {
+    scrim.setAttribute(TRACE_SHEET_SCRIM_ATTR, owner + "-closing");
+    scrim.__traceSheetMotionTimer = setTimeout(function () { scrim.remove(); }, ms);
+  }
+  surface.__traceSheetMotionTimer = setTimeout(function () {
+    surface.__traceSheetMotionTimer = null;
+    if (surface.getAttribute(TRACE_SHEET_MOTION_ATTR) === "out") {
+      surface.removeAttribute(TRACE_SHEET_MOTION_ATTR);
+      surface.style.removeProperty("--trace-sheet-drag");
+      surface.style.transform = "";
+      surface.style.transition = "";
+    }
+    if (done) done();
+  }, ms);
+}
+
+globalThis.__traceSheetFrame = {
+  present: presentTraceSheetFrame,
+  dismiss: dismissTraceSheetFrame,
+  removeScrim: removeTraceSheetScrim,
+};
+
 function createStoryBottomSheetGrabber() {
   var zone = document.createElement("div");
   zone.className = "grab";
@@ -5372,7 +5564,7 @@ function bindStoryBottomSheetDragClose(sheet, handle) {
   if (!sheet || !handle) return;
   var startY = 0;
   var dragging = false;
-  var restingTransform = "translateX(-50%)";
+  var restingTransform = "";
   function pointerY(e) {
     if (e && e.touches && e.touches.length) return e.touches[0].clientY;
     if (e && e.changedTouches && e.changedTouches.length) return e.changedTouches[0].clientY;
@@ -5388,6 +5580,7 @@ function bindStoryBottomSheetDragClose(sheet, handle) {
     startY = pointerY(e);
     if (e && e.cancelable) e.preventDefault();
     if (e && e.stopPropagation) e.stopPropagation();
+    clearTraceSheetMotion(sheet);
     sheet.style.transition = "none";
     if (handle.setPointerCapture && e && e.pointerId != null) {
       try { handle.setPointerCapture(e.pointerId); } catch (_) {}
@@ -5398,23 +5591,24 @@ function bindStoryBottomSheetDragClose(sheet, handle) {
     var delta = Math.max(0, pointerY(e) - startY);
     if (e && e.cancelable) e.preventDefault();
     if (e && e.stopPropagation) e.stopPropagation();
-    sheet.style.transform = restingTransform + " translateY(" + delta + "px)";
+    sheet.style.transform = "translateY(" + delta + "px)";
   }
   function end(e) {
     if (!dragging) return;
     if (e && e.cancelable) e.preventDefault();
     if (e && e.stopPropagation) e.stopPropagation();
     var delta = Math.max(0, pointerY(e) - startY);
+    // Past the threshold the sheet keeps going down from the finger.
     if (delta >= 56) {
-      resetDrag();
-      requestStorySheetClose(sheet);
-      return;
+      dragging = false;
+      sheet.style.transition = "";
+      if (requestStorySheetClose(sheet, { fromOffset: delta })) return;
     }
     if (storySheetPrefersReducedMotion()) {
       resetDrag();
     } else {
       sheet.style.transition = "transform 160ms ease";
-      sheet.style.transform = restingTransform + " translateY(0)";
+      sheet.style.transform = "translateY(0)";
       window.setTimeout(resetDrag, 180);
     }
   }
@@ -5431,10 +5625,6 @@ function bindStoryBottomSheetDragClose(sheet, handle) {
 }
 
 function storySheetCss(mobile) {
-  var mobileWidth = Math.max(
-    320,
-    Math.min(500, (window.innerWidth || document.documentElement.clientWidth || 430) - 8),
-  );
   var base = [
     "z-index:2147483646",
     "box-sizing:border-box",
@@ -5451,15 +5641,16 @@ function storySheetCss(mobile) {
     "-webkit-font-smoothing:antialiased",
   ];
   if (mobile) {
+    // The shared sheet frame: edge to edge on a phone, like the
+    // saved-filters sheet, centred at 430 px on anything wider.
     return [
       "position:fixed",
-      "left:50%",
-      "right:auto",
+      "left:0",
+      "right:0",
       "bottom:0",
-      "width:" + mobileWidth + "px",
-      "transform:translateX(-50%)",
+      "width:100%",
       "margin:0 auto",
-      "max-width:calc(100vw - 8px)",
+      "max-width:430px",
       "padding-bottom:env(safe-area-inset-bottom,0px)",
     ].concat(base).join(";");
   }
@@ -5535,6 +5726,7 @@ function placeStorySheet(sheet, wrap, handle) {
   sheet.style.cssText = storySheetCss(mobile);
   sheet.style.display = sheet.getAttribute("data-trace-open") === "1" ? "block" : "none";
   if (!mobile) {
+    removeTraceSheetScrim("story");
     positionDesktopStorySheet(sheet, handle);
   } else {
     sheet.removeAttribute("data-trace-popover-side");
@@ -5583,8 +5775,11 @@ function storySheetCloseButton() {
   return close;
 }
 
+// The story sheet uses three sizes (before Dynamic Type scales them): 17
+// semibold for the title, 15 for anything read or tapped, 13 for labels
+// and captions.
 function storySheetLabelCss() {
-  return "font:600 calc(12px*var(--trace-page-scale,1))/1.3 -apple-system,system-ui,'Segoe UI',sans-serif;color:var(--trace-page-secondary)";
+  return "font:600 calc(13px*var(--trace-page-scale,1))/1.3 -apple-system,system-ui,'Segoe UI',sans-serif;color:var(--trace-page-secondary)";
 }
 
 function storySheetTextActionCss(color) {
@@ -5607,12 +5802,13 @@ function storySheetTextActionCss(color) {
   ].join(";");
 }
 
+// Sheet actions read at 15; the page's own "+ Add to Trace" keeps its 14.
 function storySheetPrimaryButtonCss() {
-  return storySheetTextActionCss("var(--trace-page-teal)");
+  return storySheetTextActionCss("var(--trace-page-teal)") + ";font-size:calc(15px*var(--trace-page-scale,1))";
 }
 
 function storySheetGhostButtonCss() {
-  return storySheetTextActionCss("var(--trace-page-secondary)");
+  return storySheetTextActionCss("var(--trace-page-secondary)") + ";font-size:calc(15px*var(--trace-page-scale,1))";
 }
 
 function storySheetIconButtonCss() {
@@ -5667,7 +5863,7 @@ function storySheetNoteText(text) {
   var note = document.createElement("span");
   note.className = "note";
   note.textContent = text;
-  note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 calc(14px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
+  note.style.cssText = "display:block;flex:1;min-width:0;text-align:left;padding-left:10px;box-shadow:inset 2px 0 0 var(--trace-page-authored);font:400 calc(15px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-ink);overflow-wrap:anywhere";
   return note;
 }
 
@@ -5675,14 +5871,19 @@ function storySheetTagPill(text, collectionTone) {
   var tag = document.createElement("span");
   tag.className = collectionTone ? "x-utag coll" : "x-utag";
   if (text && String(text).length > 24) tag.title = text;
+  // One line per tag: a long tag ends in an ellipsis instead of taking two.
   tag.style.cssText = [
     "display:inline-block",
     "box-sizing:border-box",
+    "flex:0 1 auto",
+    "min-width:0",
     "max-width:100%",
     "padding:2px 0",
     "border:0",
-    "font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font,
-    "overflow-wrap:anywhere",
+    "font:500 calc(15px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font,
+    "white-space:nowrap",
+    "overflow:hidden",
+    "text-overflow:ellipsis",
     "background:transparent",
     "color:var(--trace-page-ink)",
   ].join(";");
@@ -5699,7 +5900,7 @@ function storySheetTagMore(text) {
   var more = document.createElement("span");
   more.className = "x-utag-more";
   more.textContent = text;
-  more.style.cssText = "display:inline-block;padding:2px 0;font:500 calc(13px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  more.style.cssText = "display:inline-block;flex:0 0 auto;padding:2px 0;font:500 calc(15px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
   return more;
 }
 
@@ -5711,7 +5912,7 @@ function traceRecordWell() {
   well.setAttribute("aria-label", "Your record, only you can see it");
   well.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--trace-page-record-well);box-shadow:inset 0 0 0 1px var(--trace-page-record-well-edge)";
   var head = document.createElement("div");
-  head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-private-record)";
+  head.style.cssText = "display:flex;align-items:center;gap:5px;font:500 calc(13px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-private-record)";
   head.appendChild(traceLockSvg());
   var label = document.createElement("span");
   label.textContent = "Your record";
@@ -5727,7 +5928,7 @@ function traceRecordWell() {
 function traceStatedRating(rating) {
   var line = document.createElement("div");
   line.setAttribute("data-trace-rating-stated", String(rating));
-  line.style.cssText = "display:flex;align-items:center;gap:6px;font:500 calc(14px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
+  line.style.cssText = "display:flex;align-items:center;gap:6px;font:500 calc(15px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-ink)";
   var star = document.createElement("span");
   star.setAttribute("aria-hidden", "true");
   star.style.cssText = "color:var(--trace-page-authored)";
@@ -5827,6 +6028,79 @@ function storyCatchupProgressPatch(entry) {
     progress: { unit: "CHAPTER", value: target, total: total },
     chapters: { current: target, total: total },
   };
+}
+
+// Where the story sheet can take the reader, from their saved place and the
+// chapter this page shows: the first unread chapter when new chapters are
+// out, otherwise their saved chapter when this page is earlier than it.
+function storySheetChapterJump(entry, pageChapter, postedChapters) {
+  if (!entry || !entryStatus(entry)) return null;
+  var page = Number(pageChapter);
+  if (!Number.isFinite(page) || page < 1) return null;
+  page = Math.trunc(page);
+  var chapters = entry.chapters;
+  var saved = chapters && typeof chapters.current === "number" ? Math.trunc(chapters.current) : 0;
+  if (!Number.isFinite(saved) || saved < 1) return null;
+  var posted = Number(postedChapters);
+  var known = Number.isFinite(posted) && posted >= 1 ? Math.trunc(posted) : null;
+  var newCount = Number(entry.newChapterCount);
+  if (entry.catchupState === "BEHIND" && Number.isFinite(newCount) && newCount > 0) {
+    var firstUnread = saved + 1;
+    if (known != null && firstUnread > known) return null;
+    return page < firstUnread ? { kind: "read", chapter: firstUnread } : null;
+  }
+  if (canonicalReaderStatus(entryStatus(entry)) === "FINISHED") return null;
+  if (known != null && saved > known) return null;
+  return page < saved ? { kind: "continue", chapter: saved } : null;
+}
+
+function storySheetChapterJumpLabel(jump) {
+  if (!jump) return "";
+  return (jump.kind === "read" ? "Read chapter " : "Continue at chapter ") + jump.chapter;
+}
+
+// The chapter's address, built from the page alone: AO3's chapter menu
+// holds each chapter's id; FanFiction.net numbers chapters in the path.
+function storySheetChapterUrl(chapter) {
+  var n = Math.trunc(Number(chapter));
+  if (!Number.isFinite(n) || n < 1) return null;
+  if (isFFN()) {
+    var ffn = location.pathname.match(/^\/s\/(\d+)(?:\/\d+)?(?:\/([^/?#]+))?/);
+    if (!ffn) return null;
+    return location.origin + "/s/" + ffn[1] + "/" + n + "/" + (ffn[2] || "");
+  }
+  var work = location.pathname.match(/\/works\/(\d+)/);
+  if (!work) return null;
+  var selects = qsa(document, "#selected_id, #chapter_index select");
+  for (var i = 0; i < selects.length; i += 1) {
+    var options = Array.prototype.slice.call((selects[i] && selects[i].options) || []).filter(function (option) {
+      var value = String(option.value || "").trim().toLowerCase();
+      return value && value !== "all";
+    });
+    var option = options[n - 1];
+    var id = option ? String(option.value || "").trim() : "";
+    if (/^\d+$/.test(id)) return location.origin + "/works/" + work[1] + "/chapters/" + id;
+  }
+  return null;
+}
+
+// An automatic save that failed for a story already in the Library only
+// missed this chapter: the story keeps its status, with a quiet note.
+// Sign-in and Library-full failures keep their own handling.
+function storyChapterSaveFailed(entry) {
+  if (!entry || !entry.__traceAutoTrackError) return false;
+  var error = entry.__traceAutoTrackError;
+  if (error === "free_limit_reached" || error === "auth_expired" || error === "not_authenticated") return false;
+  return !!entryStatus(entry);
+}
+
+function storyChapterNotSavedText(entry, pageChapter) {
+  var saved = storyEntryChapterCurrent(entry);
+  var page = Number(pageChapter);
+  if (Number.isFinite(page) && page >= 1 && (saved == null || Math.trunc(page) > saved)) {
+    return "Chapter " + Math.trunc(page) + " not saved yet";
+  }
+  return "This visit isn’t saved yet";
 }
 
 function storyRatingButtonStyle(active, disabled) {
@@ -6039,10 +6313,12 @@ function appendStoryRatingControls(body, view, workKey) {
   var row = document.createElement("div");
   row.setAttribute("role", "group");
   row.setAttribute("aria-labelledby", label.id);
-  row.style.cssText = "display:flex;align-items:center;gap:0;padding-left:6px";
+  // Each star sits in a 44 pt box around a 22 pt glyph, so the row pulls
+  // 11 pt left to put the first glyph on the text edge of the well.
+  row.style.cssText = "display:flex;align-items:center;gap:0;padding-left:0;margin-left:-5px";
   var message = document.createElement("span");
   message.setAttribute("data-trace-rating-message", "1");
-  message.style.cssText = "margin-left:14px;font:500 calc(12px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  message.style.cssText = "margin-left:14px;font:500 calc(13px*var(--trace-page-scale,1))/1.3 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
 
   function renderStars(disabled) {
     clearElement(row);
@@ -6134,9 +6410,10 @@ function appendStoryCatchupAction(body, view, workKey) {
 
   var button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Catch up to " + patch.chapters.current;
-  button.setAttribute("aria-label", "Catch up: set progress to chapter " + patch.chapters.current);
-  button.style.cssText = storySheetPrimaryButtonCss() + ";flex:0 0 auto;margin-right:-8px;font-size:calc(13px*var(--trace-page-scale,1))";
+  // It marks chapters read; it doesn't go to them ("Read chapter N" does).
+  button.textContent = "Mark read to " + patch.chapters.current;
+  button.setAttribute("aria-label", "Mark read to " + patch.chapters.current + ". Set progress to chapter " + patch.chapters.current + ".");
+  button.style.cssText = storySheetPrimaryButtonCss() + ";flex:0 0 auto;margin-right:-8px";
   button.addEventListener("click", function (event) {
     event.preventDefault();
     event.stopPropagation();
@@ -6192,7 +6469,10 @@ function appendReaderStatusChoices(actions, view, workKey) {
   row.className = "x-seg";
   row.setAttribute("role", "radiogroup");
   row.setAttribute("aria-labelledby", label.id);
-  row.style.cssText = "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px";
+  // Laid out like the app's status grid (TraceReaderStatusControl): 8 pt
+  // gaps, three columns while each cell holds "Caught up" on one line at
+  // the reader's text size (104 pt, scaled), then two, then one.
+  row.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(max(calc(var(--trace-page-scale,1)*104px),calc((100% - 16px)/3)),1fr));gap:8px";
   var error = document.createElement("div");
   error.setAttribute(TRACE_STATUS_CHOICE_ERROR_ATTR, "1");
   error.id = "trace-story-status-error";
@@ -6224,25 +6504,26 @@ function appendReaderStatusChoices(actions, view, workKey) {
       "box-shadow:inset 0 0 0 " + (selected ? "2px var(--trace-page-ink)" : "1px var(--trace-page-control)"),
       "background:" + (selected ? "var(--trace-page-raised)" : "var(--trace-page-surface)"),
       "border-radius:12px",
-      "padding:6px 4px",
+      "padding:8px",
       "overflow:visible",
-      "font:" + (selected ? "600" : "500") + " calc(13px*var(--trace-page-scale,1))/1.15 " + TRACE_UI.font,
+      "font:" + (selected ? "600" : "500") + " calc(15px*var(--trace-page-scale,1))/1.15 " + TRACE_UI.font,
       "color:var(--trace-page-ink)",
       "cursor:pointer",
       "display:flex",
       "flex-direction:row",
       "align-items:center",
-      "justify-content:center",
-      "gap:6px",
-      "text-align:center",
+      "justify-content:flex-start",
+      "gap:7px",
+      "text-align:left",
     ].join(";");
     var dot = document.createElement("span");
     dot.setAttribute("aria-hidden", "true");
     dot.className = "d";
     dot.style.cssText = [
       "display:block",
-      "width:7px",
-      "height:7px",
+      "flex:0 0 auto",
+      "width:8px",
+      "height:8px",
       "border-radius:999px",
       "background:" + storyStatusAccent(status),
       "box-shadow:none",
@@ -6893,25 +7174,52 @@ function handleFirstStoryFocusAdd(sendResponse, attempt) {
   }, FIRST_STORY_FOCUS_RETRY_MS);
 }
 
+function storyHiddenListsSite() {
+  return isFFN() ? "FanFiction.net" : "AO3";
+}
+
+// On the story's own sheet, beside Close, a bare "Hide" reads as "hide
+// this sheet", so it says where: "Hide in lists". Once hidden, the footer
+// says so with an Undo (storyHiddenConfirmation).
 function resetStoryHiddenPreferenceBtn(btn, hidden) {
   clearElement(btn);
   btn.className = "x-pbtn x-pbtn-ghost";
-  btn.style.cssText = storySheetGhostButtonCss() + ";flex:0 0 auto";
+  btn.style.cssText = hidden
+    ? storySheetPrimaryButtonCss() + ";flex:0 0 auto;margin-left:-8px"
+    : storySheetGhostButtonCss() + ";flex:0 0 auto";
   btn.title = hidden
-    ? "Show this story in lists on " + (isFFN() ? "FanFiction.net" : "AO3") + " again"
-    : "Hide this story in lists on " + (isFFN() ? "FanFiction.net" : "AO3");
+    ? "Show this story in lists on " + storyHiddenListsSite() + " again"
+    : "Hide this story in lists on " + storyHiddenListsSite();
   if (hidden) {
-    btn.textContent = "Unhide";
+    btn.textContent = "Undo";
+    btn.setAttribute("aria-label", "Undo: show this story in " + storyHiddenListsSite() + " lists again");
   } else {
-    btn.setAttribute("aria-label", "Hide this story");
+    btn.setAttribute("aria-label", "Hide this story in " + storyHiddenListsSite() + " lists");
     btn.appendChild(storySheetSvgIcon("eyeoff"));
-    btn.appendChild(document.createTextNode("Hide"));
+    btn.appendChild(document.createTextNode("Hide in lists"));
   }
   btn.disabled = false;
   btn.setAttribute("data-trace-hidden-action", hidden ? "undo" : "hide");
   btn.removeAttribute("data-trace-connect-action");
   btn.removeAttribute("data-trace-connect-error");
   btn.removeAttribute("data-trace-connect-checking");
+}
+
+function storyHiddenConfirmation(btn) {
+  var wrap = document.createElement("span");
+  wrap.setAttribute("data-trace-hidden-confirmation", "1");
+  wrap.style.cssText = "display:inline-flex;align-items:center;flex:0 0 auto;margin-left:auto;white-space:nowrap";
+  var text = document.createElement("span");
+  text.textContent = "Hidden from " + storyHiddenListsSite() + " lists";
+  text.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+  var dot = document.createElement("span");
+  dot.setAttribute("aria-hidden", "true");
+  dot.textContent = "·";
+  dot.style.cssText = "padding:0 8px 0 6px;color:var(--trace-page-secondary)";
+  wrap.appendChild(text);
+  wrap.appendChild(dot);
+  wrap.appendChild(btn);
+  return wrap;
 }
 
 function updateOptimisticStoryHiddenPreference(workKey, entry, hidden) {
@@ -7075,6 +7383,11 @@ function renderStorySheet(sheet, view, workKey) {
   var placement = sheet.getAttribute("data-trace-story-sheet-placement");
   var item = storySheetCurrentItem();
   sheet.className = "x x-sheet" + (placement === "bottom" ? " is-bottom" : "");
+  var focused = document.activeElement;
+  sheet.__traceStatusHadFocus = !!(
+    focused && sheet.contains(focused) && focused.hasAttribute &&
+    focused.hasAttribute(TRACE_STATUS_CHOICE_ATTR)
+  );
   clearElement(sheet);
   if (wasPending || (view.entry && view.entry.__traceStatusPending)) {
     sheet.setAttribute("data-trace-modal-pending", "1");
@@ -7112,12 +7425,13 @@ function renderStorySheet(sheet, view, workKey) {
   var title = document.createElement("div");
   title.className = "ti";
   title.id = "trace-story-sheet-title";
+  title.tabIndex = -1;
   title.textContent = (item && item.t) || storyHeadline(view);
   title.style.cssText = "font:600 calc(17px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);overflow-wrap:anywhere";
   var author = document.createElement("div");
   author.className = "au";
   author.textContent = storySheetBylineText(item);
-  author.style.cssText = "margin-top:2px;font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary);overflow-wrap:anywhere";
+  author.style.cssText = "margin-top:2px;font:400 calc(15px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary);overflow-wrap:anywhere";
   headText.appendChild(title);
   if (author.textContent) headText.appendChild(author);
   var close = storySheetCloseButton();
@@ -7220,7 +7534,8 @@ function renderStorySheet(sheet, view, workKey) {
   }
   appendReaderStatusChoices(body, view, workKey);
   var gridShown = !!(view.canMutate && view.entry && view.entry.entryId);
-  if (view.entry && view.entry.__traceAutoTrackError) {
+  var chapterNotSaved = storyChapterSaveFailed(view.entry);
+  if (view.entry && view.entry.__traceAutoTrackError && !chapterNotSaved) {
     var autoError = view.entry.__traceAutoTrackError;
     var authFailure = autoError === "auth_expired" || autoError === "not_authenticated";
     body.appendChild(traceFailureLine(
@@ -7259,7 +7574,7 @@ function renderStorySheet(sheet, view, workKey) {
   positionTop.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
   var positionValue = document.createElement("span");
   positionValue.className = "chap";
-  positionValue.style.cssText = "font:500 calc(14px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);font-variant-numeric:tabular-nums";
+  positionValue.style.cssText = "font:500 calc(15px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);font-variant-numeric:tabular-nums";
   var positionSmall = document.createElement("span");
   positionSmall.className = "sm";
   positionSmall.style.cssText = "font-weight:400;color:var(--trace-page-secondary)";
@@ -7289,6 +7604,31 @@ function renderStorySheet(sheet, view, workKey) {
     positionWhen.textContent = lastRead;
     positionWhen.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     position.appendChild(positionWhen);
+  }
+  if (chapterNotSaved) {
+    // Quiet, under the place it didn't move: the story is still in the
+    // Library, only this chapter is missing.
+    var notSaved = document.createElement("div");
+    notSaved.setAttribute("data-trace-story-sheet-notice", "chapter-not-saved");
+    notSaved.textContent = storyChapterNotSavedText(view.entry, item && item.chn);
+    notSaved.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    position.appendChild(notSaved);
+  }
+  var jump = view.canMutate
+    ? storySheetChapterJump(view.entry, item && item.chn, item && item.cht)
+    : null;
+  var jumpUrl = jump ? storySheetChapterUrl(jump.chapter) : null;
+  if (jumpUrl) {
+    var jumpLink = document.createElement("a");
+    jumpLink.href = jumpUrl;
+    jumpLink.setAttribute("data-trace-chapter-jump", jump.kind);
+    jumpLink.appendChild(document.createTextNode(storySheetChapterJumpLabel(jump)));
+    var jumpChevron = createTraceChevronSvg();
+    jumpChevron.setAttribute("aria-hidden", "true");
+    jumpChevron.style.transform = "rotate(-90deg)";
+    jumpLink.appendChild(jumpChevron);
+    jumpLink.style.cssText = storySheetPrimaryButtonCss() + ";align-self:flex-start;justify-self:start;margin:-4px 0 -8px -8px;font-weight:600";
+    position.appendChild(jumpLink);
   }
   body.appendChild(position);
   appendStoryWorkMark(body, view.entry);
@@ -7324,18 +7664,12 @@ function renderStorySheet(sheet, view, workKey) {
     }
     meta.appendChild(tags);
   }
-  if (view.entry && view.entry.hidden) {
-    var hiddenLine = document.createElement("span");
-    hiddenLine.textContent = "Hidden from future listings";
-    hiddenLine.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
-    meta.appendChild(hiddenLine);
-  }
   if (meta.childNodes.length > wellHeaderCount) body.appendChild(meta);
   sheet.appendChild(body);
 
   var actions = document.createElement("div");
   actions.className = "x-sheet-foot";
-  actions.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 8px;background:var(--trace-page-surface);border-top:1px solid var(--trace-page-rule)";
+  actions.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 8px;padding:6px 8px 6px 8px;background:var(--trace-page-surface);border-top:1px solid var(--trace-page-rule)";
   var open = document.createElement("a");
   open.className = "x-pbtn x-pbtn-primary";
   open.setAttribute("data-trace-open-trace", "1");
@@ -7365,9 +7699,10 @@ function renderStorySheet(sheet, view, workKey) {
   if (view.canMutate) {
     var hiddenBtn = document.createElement("button");
     hiddenBtn.type = "button";
-    resetStoryHiddenPreferenceBtn(hiddenBtn, view.entry && view.entry.hidden === true);
+    var storyHidden = !!(view.entry && view.entry.hidden === true);
+    resetStoryHiddenPreferenceBtn(hiddenBtn, storyHidden);
     bindStoryHiddenPreferenceAction(hiddenBtn, workKey, view.entry || {});
-    actions.appendChild(hiddenBtn);
+    actions.appendChild(storyHidden ? storyHiddenConfirmation(hiddenBtn) : hiddenBtn);
   }
   sheet.appendChild(actions);
 
@@ -8168,7 +8503,9 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
       ? (browserIsOffline()
         ? "Trace will save this chapter when you’re online."
         : "Trace will save this chapter soon.")
-      : "Open Trace story sheet";
+      : storyChapterSaveFailed(info)
+        ? "Trace couldn’t save this chapter yet. Open Trace story sheet"
+        : "Open Trace story sheet";
     handle.disabled = autoTrackHandleDisabled(info);
     var opensStorySheet = !!(
       info && info.__traceAutoTrackError === "free_limit_reached"

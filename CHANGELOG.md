@@ -4,6 +4,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- On a phone, the story sheet and the sheet in story lists fill the width, dim the page behind them, and slide up and down (a quick fade with Reduce Motion). Tap the dimmed page to close. The story sheet uses the app's text sizes and status grid. It offers **Continue at chapter 6** when you open an earlier chapter, and **Read chapter 13** when new chapters are out. **Catch up to 14** is now **Mark read to 14**. **Hide** on the story sheet says **Hide in lists**, and afterwards **Hidden from AO3 lists · Undo**. If saving a chapter fails for a story already in your Library, it keeps its status and says **Chapter 10 not saved yet** instead of **Not saved**.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
