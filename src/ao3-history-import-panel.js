@@ -246,10 +246,10 @@
   }
 
   function render() {
-    place();
     var view = lastView || { status: "idle" };
     var status = view.status;
     var showCard = status !== "idle" || mode === "confirm-start";
+    place(showCard);
     root.hidden = !showCard && !startable;
     entry.hidden = showCard;
     entryHelp.hidden = showCard;
@@ -341,7 +341,16 @@
     setButton(tertiary, "Delete", "ask_delete");
   }
 
-  function place() {
+  // In the Safari reader view, the History entry lives with the other imports
+  // under "Add stories to Trace" (popup-add-stories-list). A History read that is
+  // under way stays in the main view, where the reader sees its progress.
+  function place(showCard) {
+    var list = document.getElementById("popup-add-stories-list");
+    var view = document.body ? document.body.dataset.traceReaderView : "";
+    if (list && (view === "add-stories" || ((view === "true" || view === "settings") && !showCard))) {
+      if (root.parentNode !== list) list.appendChild(root);
+      return;
+    }
     var extras = document.getElementById("popup-earned-extras");
     var settings = document.getElementById("popup-earned-settings-row");
     if (extras && !extras.hidden && settings && settings.parentNode === extras) {

@@ -4,6 +4,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- The **Automatic progress** setting is now called **Save as you read**: "Saves stories you open and updates your chapter". It always did both, so turning it off also stops new stories being saved.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13

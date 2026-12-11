@@ -4283,6 +4283,16 @@ function importTriggers(h) {
 }
 const ONE_IMPORT = ['{"type":"TRACE_IMPORT_TRIGGER"}'];
 
+// The imports sit one push away, under "Add stories to Trace".
+function openAddStories(h) {
+  const row = h.document.getElementById("popup-earned-add-row");
+  assert.equal(isDisplayed(h, row), true, "Add stories to Trace is offered");
+  row.click();
+  assert.equal(h.document.body.dataset.traceReaderView, "add-stories");
+  assert.equal(h.document.getElementById("popup-earned-settings-title").textContent, "Add stories to Trace");
+  return row;
+}
+
 test("iPhone reader view offers Import on a listing", async () => {
   const h = await iosReaderImportHarness({}, {
     importResponse: { ok: true, state: "ready_to_open", handoffID: HANDOFF_ID,
@@ -4293,15 +4303,24 @@ test("iPhone reader view offers Import on a listing", async () => {
   assert.equal(h.window.getComputedStyle(h.document.querySelector(".popup-actions")).display, "none");
 
   const button = h.document.getElementById("popup-import");
+  assert.equal(isDisplayed(h, button), false, "the list page itself shows no import tools");
+  const open = h.document.getElementById("popup-earned-open");
+  assert.equal(isDisplayed(h, open), true);
+  assert.equal(open.textContent, "Open Trace");
+  const settings = h.document.getElementById("popup-earned-settings-row");
+  assert.equal(isDisplayed(h, settings), true);
+  const row = h.document.getElementById("popup-earned-add-row");
+  assert.ok(open.compareDocumentPosition(row) & h.window.Node.DOCUMENT_POSITION_FOLLOWING, "Open Trace comes first");
+  assert.ok(row.compareDocumentPosition(settings) & h.window.Node.DOCUMENT_POSITION_FOLLOWING,
+    "Add stories sits above Settings");
+  assert.equal(h.document.getElementById("popup-earned-primary").hidden, true, "Import is not made the task");
+  openAddStories(h);
+  assert.equal(isDisplayed(h, settings), false);
   assert.equal(button.textContent.trim(), "Import from this page");
   assert.equal(button.hidden, false);
   assert.equal(button.disabled, false);
   assert.equal(isDisplayed(h, button), true, "the control is displayed, not only un-hidden");
-  const settings = h.document.getElementById("popup-earned-settings-row");
-  assert.equal(isDisplayed(h, settings), true);
-  assert.ok(button.compareDocumentPosition(settings) & h.window.Node.DOCUMENT_POSITION_FOLLOWING,
-    "Import sits above Settings");
-  assert.equal(h.document.getElementById("popup-earned-primary").hidden, true, "Import is not made the task");
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-import-open-tabs")), true);
 
   assert.deepEqual(importTriggers(h), []);
   button.click();
@@ -4320,6 +4339,48 @@ test("iPhone reader view offers Import on a listing", async () => {
   assert.deepEqual(h.createdTabs, []);
   assert.deepEqual(h.updatedTabs, [{ tabId: 7, url: `traceauth://open?destination=library-import&handoff=${HANDOFF_ID}` }]);
   assert.equal(h.closeCalled, false);
+
+  h.document.getElementById("popup-earned-settings-back").click();
+  assert.equal(h.document.body.dataset.traceReaderView, "true");
+  assert.equal(isDisplayed(h, settings), true);
+  assert.equal(isDisplayed(h, link), false);
+  assert.equal(h.document.activeElement, row, "Back returns to the row that opened it");
+});
+
+test("iPhone list page opens the Library in Trace", async () => {
+  const h = await iosReaderImportHarness();
+  h.document.getElementById("popup-earned-open").click();
+  for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+  assert.deepEqual(h.updatedTabs, [{ tabId: 7, url: "traceauth://open?destination=library" }]);
+});
+
+test("iPhone saved story offers Open in Trace, not the imports", async () => {
+  const h = await iosReaderImportHarness({ activeTab: STORY, activeWork: SAVED_STORY },
+    { activeTab: { id: 7, url: "https://archiveofourown.org/works/99055501/chapters/990777003" } });
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "in-library");
+  const open = h.document.getElementById("popup-earned-open");
+  assert.equal(isDisplayed(h, open), true);
+  assert.equal(open.textContent, "Open in Trace");
+  for (const id of ["popup-earned-add-row", "popup-import", "popup-import-open-tabs"]) {
+    assert.equal(isDisplayed(h, h.document.getElementById(id)), false, `${id} is not on a saved story`);
+  }
+  open.click();
+  for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+  assert.deepEqual(h.updatedTabs, [{ tabId: 7,
+    url: "traceauth://open?destination=story&entryId=00000000-0000-4000-8000-000000000123" }]);
+
+  // Settings still reaches the imports, without "Import from this page" for a saved story.
+  h.document.getElementById("popup-earned-settings-row").click();
+  assert.equal(h.document.body.dataset.traceReaderView, "settings");
+  const settingsRow = h.document.getElementById("popup-settings-add-row");
+  assert.equal(isDisplayed(h, settingsRow), true);
+  settingsRow.click();
+  assert.equal(h.document.body.dataset.traceReaderView, "add-stories");
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-import")), false);
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-import-open-tabs")), true);
+  h.document.getElementById("popup-earned-settings-back").click();
+  assert.equal(h.document.body.dataset.traceReaderView, "settings", "Back returns to Settings");
+  assert.equal(h.document.activeElement, settingsRow);
 });
 
 for (const page of [
@@ -4327,12 +4388,11 @@ for (const page of [
   { name: "a listing before the first story is saved", state: { firstSaveSeen: false, libraryCount: 0 }, code: "open-a-story" },
   { name: "a FanFiction.net listing", state: { activeTab: { kind: "supported_archive", site: "ffn", canImport: true } },
     code: "on-list" },
-  { name: "a saved story", state: { activeTab: STORY, activeWork: SAVED_STORY }, code: "in-library",
-    options: { activeTab: { id: 7, url: "https://archiveofourown.org/works/99055501/chapters/990777003" } } },
 ]) {
   test(`iPhone reader view shows Import on ${page.name} when the app has it`, async () => {
     const on = await iosReaderImportHarness(page.state, page.options);
     assert.equal(on.document.body.dataset.tracePopupStateCode, page.code);
+    openAddStories(on);
     const button = on.document.getElementById("popup-import");
     assert.equal(button.textContent.trim(), "Import from this page");
     assert.equal(isDisplayed(on, button), true);
@@ -4343,6 +4403,8 @@ for (const page of [
     for (const nativeImport of [false, undefined]) {
       const off = await iosReaderImportHarness({ ...page.state, nativeImport }, page.options);
       assert.equal(off.document.body.dataset.tracePopupStateCode, page.code);
+      assert.equal(isDisplayed(off, off.document.getElementById("popup-earned-add-row")), false,
+        "with nothing to add, there is no Add stories row");
       const hiddenButton = off.document.getElementById("popup-import");
       assert.equal(isDisplayed(off, hiddenButton), false, "a build without the Trace app's Import shows no control");
       assert.equal(isDisplayed(off, off.document.getElementById("popup-import-open-native")), false);
@@ -4380,15 +4442,20 @@ for (const page of [
   });
 }
 
-test("no iPhone reader Import in Settings or when disconnected", async () => {
+test("no iPhone reader Import on the Settings page itself or when disconnected", async () => {
   const h = await iosReaderImportHarness();
   const button = h.document.getElementById("popup-import");
+  openAddStories(h);
   assert.equal(isDisplayed(h, button), true);
+  h.document.getElementById("popup-earned-settings-back").click();
   h.document.getElementById("popup-earned-settings-row").click();
   assert.equal(h.document.body.dataset.traceReaderView, "settings");
   assert.equal(isDisplayed(h, button), false);
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-settings-add-row")), true);
   h.document.getElementById("popup-earned-settings-back").click();
-  assert.equal(isDisplayed(h, button), true);
+  assert.equal(h.document.body.dataset.traceReaderView, "true");
+  assert.equal(isDisplayed(h, button), false);
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-settings-add-row")), false);
 
   const signedOut = await iosReaderImportHarness({}, {
     sessionSnapshot: { state: "signed_out", accountId: null, canExecuteAuthenticated: false, reason: "none" },
@@ -4400,6 +4467,7 @@ test("no iPhone reader Import in Settings or when disconnected", async () => {
 test("failed iPhone reader import says so and can retry", async () => {
   const response = { ok: false, error: "collect_failed" };
   const h = await iosReaderImportHarness({}, { importResponse: response });
+  openAddStories(h);
   const button = h.document.getElementById("popup-import");
   const help = h.document.getElementById("popup-import-recovery-help");
   button.click();
@@ -4898,8 +4966,14 @@ test("first tap account states say only what is known", async () => {
   assert.deepEqual(sheet(), {
     state: "account-missing", kicker: null, heading: "Open the Trace app first",
     body: "Safari doesn’t have your Trace sign-in yet. Open the Trace app, then come back and tap Trace again.",
-    record: null, second: null, rule: null, primary: "Try again", secondary: null,
+    record: null, second: null, rule: null, primary: "Open Trace", secondary: "Try again",
   });
+  assert.equal(h.document.getElementById("popup-earned-primary").dataset.earnedAction, "open_connect");
+  assert.equal(h.document.getElementById("popup-earned-secondary").dataset.emphasis, "tertiary");
+  await click("popup-earned-primary");
+  assert.deepEqual(h.updatedTabs.map(({ url }) => url), ["traceauth://open?destination=extension-connect"],
+    "Open Trace opens the Trace app");
+  assert.equal(h.firstTap.commands.length, 2, "and asks the background nothing");
   h.emitStorageChange({ traceAccountProjectionRevisionV1: { newValue: "r2" } });
   for (let attempt = 0; attempt < 4; attempt += 1) await flush();
   assert.equal(h.firstTap.commands.at(-1), "open", "an account that connects is asked about without a tap");
@@ -4909,9 +4983,9 @@ test("first tap account states say only what is known", async () => {
   assert.deepEqual(sheet(), {
     state: "account-reconnect", kicker: null, heading: "Sign in again in the Trace app",
     body: "Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again.",
-    record: null, second: null, rule: null, primary: "Try again", secondary: null,
+    record: null, second: null, rule: null, primary: "Open Trace", secondary: "Try again",
   });
-  await click("popup-earned-primary");
+  await click("popup-earned-secondary");
   assert.equal(h.firstTap.commands.at(-1), "open", "Try again reads the account again");
   h.emitStorageChange({ traceAccountProjectionRevisionV1: { newValue: "r3" } });
   for (let attempt = 0; attempt < 4; attempt += 1) await flush();
@@ -4979,9 +5053,9 @@ test("first tap shows unsent only for saves never sent", async () => {
     assert.deepEqual(sheet(), {
       state: "save-reconnect", kicker: null, heading: "Sign in again in the Trace app",
       body: "Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again.",
-      record: null, second: null, rule: null, primary: "Try again", secondary: null,
+      record: null, second: null, rule: null, primary: "Open Trace", secondary: "Try again",
     });
-    await click("popup-earned-primary");
+    await click("popup-earned-secondary");
     assert.equal(h.firstTap.commands.at(-1), "save");
   }
   h.firstTap.show(failed("not_authenticated", "sent_unconfirmed"));
@@ -5059,9 +5133,9 @@ test("first tap with auto-save off saves only when asked", async () => {
   const off = await openFirstTapPopup();
   off.h.firstTap.show({ state: "awaiting_request", workKey: "ao3:99800123", preference: "off" });
   assert.deepEqual(off.sheet(), {
-    state: "automatic-saving-off", kicker: null, heading: "Automatic saving is off", body: null,
+    state: "automatic-saving-off", kicker: null, heading: "Save as you read is off", body: null,
     record: "This storyAO3", second: null, rule: null,
-    primary: "Save this story", secondary: "Turn automatic saving on",
+    primary: "Save this story", secondary: "Turn Save as you read on",
   });
   assert.deepEqual(off.h.firstTap.commands, ["open"]);
   await off.click("popup-earned-primary");
@@ -5278,26 +5352,26 @@ test("first tap shows each ask outcome in the background's words", async () => {
     [allowed, thatsIt],
     [{ ...allowed, handOver: "reload" }, thatsIt],
     [{ ...allowed, automaticSaving: "off" }, {
-      state: "access-allowed-automatic-saving-off", kicker: allowedKicker, heading: "Automatic saving is off",
+      state: "access-allowed-automatic-saving-off", kicker: allowedKicker, heading: "Save as you read is off",
       body: "Right now Trace only saves a story when you tap Save this story.", record: null, second: null, rule: null,
-      primary: "Turn automatic saving on", secondary: "Keep reading",
+      primary: "Turn Save as you read on", secondary: "Keep reading",
     }],
     [{ ...allowed, automaticSaving: "unknown" }, { state: "access-allowed-unconfirmed", ...justAllowed, secondary: null }],
     [{ ...allowed, account: "unknown" }, { state: "access-allowed-unconfirmed", ...justAllowed, secondary: null }],
     [{ ...allowed, account: "missing" }, {
       state: "access-allowed-account-missing", kicker: allowedKicker, heading: "Open the Trace app first",
       body: "Safari doesn’t have your Trace sign-in yet. Open the Trace app, then come back and tap Trace again.",
-      record: null, second: null, rule: null, primary: "Try again", secondary: "Keep reading",
+      record: null, second: null, rule: null, primary: "Open Trace", secondary: "Try again",
     }],
     [{ ...allowed, account: "reconnect_required" }, {
       state: "access-allowed-account-reconnect", kicker: allowedKicker, heading: "Sign in again in the Trace app",
       body: "Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again.",
-      record: null, second: null, rule: null, primary: "Try again", secondary: "Keep reading",
+      record: null, second: null, rule: null, primary: "Open Trace", secondary: "Try again",
     }],
     [{ ...allowed, account: "missing", automaticSaving: "off" }, {
       state: "access-allowed-account-missing", kicker: allowedKicker, heading: "Open the Trace app first",
       body: "Safari doesn’t have your Trace sign-in yet. Open the Trace app, then come back and tap Trace again.",
-      record: null, second: null, rule: null, primary: "Try again", secondary: "Keep reading",
+      record: null, second: null, rule: null, primary: "Open Trace", secondary: "Try again",
     }],
     [{ state: "registration_unknown" }, { state: "access-registration-unknown", ...justAllowed, secondary: "Check again" }],
     [{ state: "registration_failed" }, {
@@ -5423,7 +5497,7 @@ test("first tap Turn automatic saving on sets the preference", async () => {
   const granted = [...FIVE_STORY_SITES];
   const { h, click, sheet } = await openSavedFirstTapPopup({ grantedOrigins: granted, storageState: { prefAutoTrackEnabled: false } });
   h.firstTap.showAccess({ state: "allowed", account: "connected", automaticSaving: "off", handOver: "in_place" });
-  assert.equal(sheet().primary, "Turn automatic saving on");
+  assert.equal(sheet().primary, "Turn Save as you read on");
   const before = h.firstTap.commands.length;
   await click("popup-earned-primary");
   for (let attempt = 0; attempt < 6; attempt += 1) await flush();
@@ -5902,7 +5976,8 @@ test("first tap arrivals animate once per state", async () => {
   h.firstTap.show({ state: "saving", workKey: "ao3:99800123", startedAt: 0 });
   h.firstTap.show(FIRST_TAP_CONFIRMED);
   assert.deepEqual(moving(h), arrival);
-  assert.equal(h.document.getElementById("popup-earned-primary").textContent, ALLOW_BUTTON);
+  assert.equal(shown(), "saved-quiet", "after Don't Allow, the next save is confirmed without the ask");
+  assert.equal(h.document.getElementById("popup-earned-primary").textContent, "Keep reading");
 });
 
 test("first tap styles handle Reduce Motion and large text", () => {
@@ -5956,13 +6031,13 @@ test("Check again and Try again send one request per tap", async () => {
       "Trace couldn’t confirm this save. It may have saved anyway. Check again to find out."],
     ["a look that could not tell", { view: { state: "presence_unknown", workKey: "ao3:99800123" } }, "popup-earned-primary", "check", "Check again",
       "Trace still couldn’t check. Look for it in your Library in the Trace app, or check again later."],
-    ["no account", { view: { state: "account_missing", workKey: "ao3:99800123" } }, "popup-earned-primary", "open", "Try again",
+    ["no account", { view: { state: "account_missing", workKey: "ao3:99800123" } }, "popup-earned-secondary", "open", "Try again",
       "Open the Trace app first. Safari doesn’t have your Trace sign-in yet. Open the Trace app, then come back and tap Trace again."],
     ["a failed registration", { access: { state: "registration_failed" } }, "popup-earned-primary", "access_check", "Try again",
       "Automatic saving didn’t start. Safari said yes, but Trace couldn’t start saving. Try again."],
     ["an unread answer", { access: { state: "not_known" } }, "popup-earned-secondary", "access_check", "Check again",
       "Trace couldn’t tell what you chose. You may have allowed AO3 and FanFiction.net already. Tap Check again, or Allow to ask again."],
-    ["allowed with an account to reconnect", { access: allowed }, "popup-earned-primary", "access_check", "Try again",
+    ["allowed with an account to reconnect", { access: allowed }, "popup-earned-secondary", "access_check", "Try again",
       "AO3 and FanFiction.net allowed. Sign in again in the Trace app. Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again."],
   ]) {
     const opened = await openSavedFirstTapPopup({ grantedOrigins: command === "access_check" ? [...FIVE_STORY_SITES] : [] });
@@ -6159,7 +6234,7 @@ test("repeated taps on Turn automatic saving on send one request", async () => {
   const settle = async () => { for (let attempt = 0; attempt < 6; attempt += 1) await flush(); };
   h.firstTap.show({ state: "awaiting_request", workKey: "ao3:99800123", preference: "off" });
   await click("popup-earned-secondary");
-  assert.equal(text("popup-earned-secondary"), "Turn automatic saving on", "the button waits under its own name");
+  assert.equal(text("popup-earned-secondary"), "Turn Save as you read on", "the button waits under its own name");
   assert.equal(element("popup-earned-secondary").disabled, true);
   assert.equal(text("popup-earned-primary"), "Save this story");
   await tapRegardless(opened, "popup-earned-secondary", "first_tap_automatic_saving_on");
@@ -6581,6 +6656,7 @@ test("Import open tabs is offered on any page", async () => {
     importResponse: { ok: true, state: "ready_to_open", handoffID: HANDOFF_ID,
       expiresAtMs: Date.now() + 600000, snapshot: { state: "connected" }, found: { stories: 28, tabs: 30 } },
   });
+  openAddStories(h);
   const button = h.document.getElementById("popup-import-open-tabs");
   assert.equal(isDisplayed(h, button), true);
   assert.equal(button.textContent, "Import open tabs");
@@ -6610,6 +6686,7 @@ test(`failed rescan restores page import only if eligible (${error}, importable=
   const response = { ok: true, state: "ready_to_open", handoffID: HANDOFF_ID,
     expiresAtMs: Date.now() + 600000, snapshot: { state: "connected" } };
   const h = await iosReaderImportHarness(importable ? {} : { activeTab: { kind: "unsupported" } }, { importResponse: response });
+  openAddStories(h);
   const button = h.document.getElementById("popup-import-open-tabs");
   const pageImport = h.document.getElementById("popup-import");
   assert.equal(isDisplayed(h, pageImport), importable);
@@ -6679,7 +6756,7 @@ test("handoff re-asks for a session reply Safari drops", async () => {
   assert.equal(snapshotRequests(h), 2, "a reply that never came is asked for again, which wakes the background");
   assert.equal(h.document.body.dataset.tracePopupStateCode, "in-library", "the story is shown as it is in the Library");
   assert.doesNotMatch(earnedText(h), /Saving this story/);
-  assert.equal(isDisplayed(h, h.document.getElementById("popup-import-open-tabs")), true, "and Import open tabs is in reach");
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-earned-open")), true, "and Open in Trace is in reach");
 
   h.answerSnapshot({ ok: true, snapshot: { state: "verifying", reason: "none" } });
   await settleHandover(h);
@@ -6695,7 +6772,7 @@ test("handoff uses a late session reply when it still applies", async () => {
   h.answerSnapshot({ ok: true, snapshot: CONNECTED_AUTH });
   await settleHandover(h);
   assert.equal(h.document.body.dataset.tracePopupStateCode, "in-library", "the first reply, late, is taken");
-  assert.equal(isDisplayed(h, h.document.getElementById("popup-import-open-tabs")), true);
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-earned-open")), true);
   const asked = snapshotRequests(h);
 
   h.answerSnapshot({ ok: true, snapshot: { state: "verifying", reason: "none" } });
@@ -7136,4 +7213,220 @@ test("setup steps report the sheet opening and the access answer", async () => {
   });
   await settle(older);
   assert.deepEqual(setupSteps(older), []);
+});
+
+// P11 (E07): one name for the switch that saves stories and moves the chapter.
+test("Settings calls the automatic switch Save as you read, under the same preference", async () => {
+  const h = savedStoryReaderHarness({ libraryCount: 12 });
+  await settle(h);
+  const row = h.document.querySelector("label[for='pref-auto-track']");
+  assert.equal(row.querySelector("strong").textContent, "Save as you read");
+  assert.equal(row.querySelector("small").textContent, "Saves stories you open and updates your chapter");
+  assert.doesNotMatch(h.document.body.textContent, /Automatic progress/);
+  const input = h.document.getElementById("pref-auto-track");
+  input.checked = false;
+  input.dispatchEvent(new h.window.Event("change"));
+  assert.equal(h.store.prefAutoTrackEnabled, false, "the stored key is unchanged");
+
+  const off = await iosReaderImportHarness({ activeTab: STORY, autoTrackEnabled: false });
+  assert.equal(off.document.body.dataset.tracePopupStateCode, "auto-save-off");
+  assert.equal(earnedHeading(off), "Save as you read is off");
+  assert.equal(off.document.getElementById("popup-earned-secondary").textContent, "Turn Save as you read on");
+});
+
+// P3 (E03, UI-12): the push rows read as controls, in ink.
+test("reader push rows are ink and secondary actions are slabs", () => {
+  const css = fs.readFileSync(POPUP_CSS_PATH, "utf8");
+  assert.match(css, /\.popup-earned-settings-row \{[^}]*color: var\(--text\);/);
+  assert.match(css, /\.popup-earned-slab \{[^}]*background: var\(--raised\);[^}]*color: var\(--text\);/);
+  assert.match(css, /\.popup-sign-out-ask \{[^}]*color: var\(--warning\);/);
+});
+
+// P19 (E03, E08): after setup, a story still saving shows no setup kicker and no promised note.
+test("a story still saving after setup says what changes, and changes in place", async () => {
+  const popupState = {
+    ok: true, authState: { state: "connected" }, firstSaveSeen: true, libraryCount: 12, libraryLimit: 100, pro: false,
+    capacity: null, activeTab: STORY, activeWork: null, autoTrackEnabled: true, nativeImport: true,
+  };
+  const h = createPopupHarness({
+    sessionMode: "kernel", promiseRuntime: true, earnedPermissionOnboarding: true, userAgent: IPHONE_USER_AGENT,
+    popupUrl: "safari-web-extension://trace/popup.html", grantedOrigins: [...FULL_EARNED_ORIGINS],
+    storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 86_400_000 } },
+    sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true, reason: "none" },
+    activeTab: { id: 7, url: "https://archiveofourown.org/works/99055501" },
+    popupState,
+  });
+  await settle(h);
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "saving-story");
+  assert.equal(h.document.getElementById("popup-earned-kicker").hidden, true, "no setup kicker weeks after setup");
+  assert.equal(earnedHeading(h), "Saving this story…");
+  assert.equal(h.document.getElementById("popup-earned-lead").textContent,
+    "Keep reading. The Trace label under the title changes once it’s saved.");
+  assert.doesNotMatch(earnedText(h), /note on the page/);
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-import-open-tabs")), false, "no import tools on a story");
+
+  popupState.activeWork = SAVED_STORY;
+  h.emitStorageChange({ traceAccountProjectionRevisionV1: { newValue: "r2" } });
+  await settle(h);
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "story-saved", "the sheet becomes the saved story by itself");
+});
+
+test("the setup kicker still shows while setup is running", async () => {
+  const h = createPopupHarness({
+    sessionMode: "kernel", promiseRuntime: true, earnedPermissionOnboarding: true, userAgent: IPHONE_USER_AGENT,
+    grantedOrigins: [...FULL_EARNED_ORIGINS],
+    activeTab: { id: 7, url: "https://archiveofourown.org/works/99055501" },
+  });
+  await settle(h, 12);
+  assert.equal(h.document.body.dataset.tracePopupStateCode, "saving-story");
+  assert.equal(shownText(h.document.getElementById("popup-earned-kicker")), "AO3 and FanFiction.net allowed");
+  assert.equal(h.document.getElementById("popup-earned-lead").textContent,
+    "Keep reading. The Trace label under the title changes once it’s saved.");
+});
+
+// P18 (E01, E14): Don't Allow is remembered, and later saves are confirmed without the full ask.
+const QUIET_SAVED = {
+  state: "saved-quiet", kicker: "Saved to your Library", heading: "The Long Way", body: null, record: SAVED_RECORD,
+  second: null, rule: null, primary: "Keep reading", secondary: "Let Trace save by itself…",
+};
+
+test("first tap remembers Don't Allow", async () => {
+  const { h, sheet } = await openFirstTapPopup(RELEASE_SHEET);
+  h.firstTap.show(FIRST_TAP_CONFIRMED);
+  assert.equal(sheet().primary, ALLOW_BUTTON, "the first save still asks");
+  assert.equal(h.store.traceSiteAccessDeclinedV1, undefined);
+  h.firstTap.showAccess({ state: "not_allowed" });
+  await settle(h);
+  assert.equal(sheet().state, "access-not-allowed");
+  const decline = h.store.traceSiteAccessDeclinedV1;
+  assert.ok(Math.abs(decline.at - Date.now()) < 60_000);
+  assert.equal(decline.saves, 0);
+
+  h.firstTap.showAccess({ state: "allowed", account: "connected", automaticSaving: "on", handOver: "in_place" });
+  await settle(h);
+  assert.equal(h.store.traceSiteAccessDeclinedV1, null, "allowing later forgets the decline");
+});
+
+test("after Don't Allow a manual save is confirmed quietly, and the ask is one tap away", async () => {
+  const at = Date.now() - 60 * 60_000;
+  const { h, click, sheet, announced } = await openFirstTapPopup({ ...RELEASE_SHEET,
+    storageState: { traceSiteAccessDeclinedV1: { at, saves: 0 } } });
+  h.firstTap.show(FIRST_TAP_CONFIRMED);
+  assert.deepEqual(sheet(), QUIET_SAVED);
+  assert.equal(h.document.getElementById("popup-earned-primary").dataset.emphasis, "primary");
+  assert.equal(h.document.getElementById("popup-earned-secondary").dataset.emphasis, "tertiary");
+  assert.equal(await announced(), "Saved to your Library. The Long Way, by someone, on AO3. Reading. Chapter 3 of 40.");
+  await settle(h);
+  assert.deepEqual(plain(h.store.traceSiteAccessDeclinedV1), { at, saves: 1 }, "a manual save is counted once");
+  h.firstTap.show(FIRST_TAP_CONFIRMED);
+  await settle(h);
+  assert.deepEqual(plain(h.store.traceSiteAccessDeclinedV1), { at, saves: 1 });
+
+  await click("popup-earned-secondary");
+  assert.equal(sheet().state, "saved");
+  assert.equal(sheet().heading, "Let Trace save stories automatically");
+  assert.equal(sheet().primary, ALLOW_BUTTON);
+  assert.deepEqual(h.permissionRequests, [], "the full ask opens; Safari is asked only on Allow");
+});
+
+for (const [name, decline, provenance, quiet] of [
+  ["the fifth manual save", { at: Date.now() - 60_000, saves: 4 }, "saved_now", false],
+  ["14 days", { at: Date.now() - 14 * 86_400_000 - 1_000, saves: 0 }, "saved_now", false],
+  ["a story that was already saved", { at: Date.now() - 60_000, saves: 4 }, "already", true],
+]) {
+  test(`the full ask comes back after ${name}`, async () => {
+    const { h, sheet } = await openFirstTapPopup({ ...RELEASE_SHEET, storageState: { traceSiteAccessDeclinedV1: decline } });
+    h.firstTap.show({ ...FIRST_TAP_CONFIRMED, provenance });
+    await settle(h);
+    if (quiet) {
+      assert.match(sheet().state, /-quiet$/);
+      assert.deepEqual(plain(h.store.traceSiteAccessDeclinedV1), decline, "only a save made now is counted");
+      return;
+    }
+    assert.equal(sheet().state, "saved");
+    assert.equal(sheet().primary, ALLOW_BUTTON);
+    const restarted = h.store.traceSiteAccessDeclinedV1;
+    assert.equal(restarted.saves, 0, "and the quiet period starts over");
+    assert.ok(Date.now() - restarted.at < 60_000);
+    h.firstTap.show({ ...FIRST_TAP_CONFIRMED, provenance });
+    await settle(h);
+    assert.equal(sheet().primary, ALLOW_BUTTON, "the ask stays while this sheet is open");
+  });
+}
+
+// P28 (E07, UI-11): every iPhone state uses the reader sheet; signing out asks first.
+for (const [snapshot, heading, label, action] of [
+  [{ state: "degraded", reason: "verification_unavailable" }, "Trace couldn’t connect", "Try again", "retry"],
+  [{ state: "reconnect_required", reason: "storage_write_failed" }, "Reconnect Trace", "Reconnect", "reconnect"],
+]) {
+  test(`iPhone ${snapshot.state} is drawn in the reader sheet`, async () => {
+    const h = iosLinkedPopupHarness(null, {
+      promiseRuntime: true,
+      sessionSnapshot: { accountId: "account-a", canExecuteAuthenticated: false, ...snapshot },
+    });
+    await settle(h);
+    assert.equal(h.document.body.dataset.traceReaderView, "link");
+    assert.equal(h.document.body.dataset.tracePopupStateCode, `session-${snapshot.state}`);
+    assert.equal(earnedHeading(h), heading);
+    for (const selector of [".popup-sheet", ".popup-actions", ".popup-footer"]) {
+      assert.equal(isDisplayed(h, h.document.querySelector(selector)), false, `${selector} is not drawn`);
+    }
+    const primary = h.document.getElementById("popup-earned-primary");
+    assert.equal(primary.textContent, label);
+    assert.equal(primary.dataset.emphasis, "primary");
+    assert.equal(isDisplayed(h, h.document.getElementById("popup-session-secondary")), false, "no Disconnect here");
+    primary.click();
+    await settle(h);
+    assert.deepEqual(h.messages.filter(({ type }) => type === "TRACE_SESSION_ACTION").map((message) => message.action), [action]);
+  });
+}
+
+test("Settings ends with Sign Safari out of Trace, which asks first", async () => {
+  const h = savedStoryReaderHarness({ libraryCount: 12 });
+  await settle(h);
+  h.document.getElementById("popup-earned-settings-row").click();
+  assert.equal(h.document.body.dataset.traceReaderView, "settings");
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-session-secondary")), false, "no bare Disconnect");
+  const ask = h.document.getElementById("popup-sign-out-ask");
+  assert.equal(isDisplayed(h, ask), true);
+  assert.equal(ask.textContent, "Sign Safari out of Trace");
+  assert.equal(shownText(h.document.getElementById("popup-sign-out-note")),
+    "Stories stop saving in Safari. Your Library stays in the app.");
+  const actions = () => h.messages.filter(({ type }) => type === "TRACE_SESSION_ACTION");
+
+  ask.click();
+  assert.equal(actions().length, 0, "one tap does not sign out");
+  const question = h.document.getElementById("popup-sign-out-question");
+  assert.equal(shownText(question), "Sign Safari out of Trace?");
+  assert.equal(h.document.activeElement, question);
+  assert.equal(isDisplayed(h, ask), false);
+  h.document.getElementById("popup-sign-out-cancel").click();
+  assert.equal(isDisplayed(h, ask), true);
+  assert.equal(isDisplayed(h, question), false);
+  assert.equal(h.document.activeElement, ask);
+  assert.equal(actions().length, 0);
+
+  ask.click();
+  h.document.getElementById("popup-sign-out-yes").click();
+  await settle(h);
+  assert.deepEqual(actions().map((message) => message.action), ["disconnect"]);
+
+  h.document.getElementById("popup-earned-settings-back").click();
+  h.document.getElementById("popup-earned-settings-row").click();
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-sign-out-ask")), true, "Settings opens on the plain row again");
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-sign-out-confirm")), false);
+});
+
+test("signing out from Settings leaves Settings for the sign-in sheet", async () => {
+  const h = await iosReaderImportHarness({ activeTab: STORY, activeWork: SAVED_STORY }, {
+    sessionActionResponse: { ok: true, action: { kind: "disconnected" },
+      snapshot: { state: "signed_out", accountId: null, canExecuteAuthenticated: false, reason: "credential_absent" } },
+  });
+  h.document.getElementById("popup-earned-settings-row").click();
+  h.document.getElementById("popup-sign-out-ask").click();
+  h.document.getElementById("popup-sign-out-yes").click();
+  await settle(h, 12);
+  assert.notEqual(h.document.body.dataset.traceReaderView, "settings");
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-earned-settings-header")), false);
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-sign-out")), false);
 });
