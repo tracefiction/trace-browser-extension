@@ -59,6 +59,9 @@
     save: "Waiting while Trace saves your story.",
   };
 
+  var agent = (globalThis.navigator && globalThis.navigator.userAgent) || "";
+  var DEVICE = /iPhone/.test(agent) ? "this iPhone" : /iPad/.test(agent) ? "this iPad" : "this device";
+
   var lastView = null;
   var startable = false;
   var mode = "auto";
@@ -75,10 +78,9 @@
     return node;
   }
 
-  function button(className, emphasis, label, onClick) {
+  function button(className, label, onClick) {
     var node = element("button", className, label);
     node.type = "button";
-    if (emphasis) node.setAttribute("data-emphasis", emphasis);
     node.addEventListener("click", onClick);
     return node;
   }
@@ -91,9 +93,15 @@
     ".popup-history-card .popup-status{font-size:1em}",
     ".popup-history-track{height:3px;margin:6px 0 2px;border-radius:2px;background:var(--rule);overflow:hidden}",
     ".popup-history-fill{height:100%;width:0;border-radius:2px;background:var(--action);transition:width .3s}",
-    ".popup-history-buttons{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}",
-    ".popup-history-buttons .popup-cta{flex:1 0 100%}",
-    ".popup-history-buttons [data-tone=\"warning\"]{color:var(--warning)}",
+    // The popup's own buttons, as a ladder: primary, raised secondary, then a
+    // text tertiary. The ladder keeps room for all three while a History is
+    // being read, so Settings below stays put as the buttons change.
+    ".popup-history-buttons{display:flex;flex-direction:column;justify-content:flex-start;gap:8px;margin:10px 0 14px}",
+    ".popup-history-buttons[data-slots=\"fixed\"]{min-height:156px}",
+    ".popup-history-buttons[data-slots=\"inline\"]{flex-direction:row;flex-wrap:wrap;gap:0 20px;margin:2px 0 8px}",
+    ".popup-history-buttons[data-slots=\"inline\"] .popup-cta{width:auto;padding-left:0;padding-right:0}",
+    ".popup-history-buttons .popup-cta[data-tone=\"warning\"]{color:var(--warning)}",
+    ".popup-history-buttons .popup-cta[data-emphasis=\"primary\"][data-tone=\"warning\"]{background:var(--warning);color:var(--action-ink)}",
     ".popup-history .popup-import-recovery-help{margin:0 0 12px}",
     "@media (prefers-reduced-motion:reduce){.popup-history-fill{transition:none}}",
   ].join("");
@@ -104,7 +112,7 @@
   root.setAttribute("aria-labelledby", "popup-history-heading");
   root.hidden = true;
 
-  var entry = button("popup-import", null, "Import your whole History", function () {
+  var entry = button("popup-import", "Import your whole History", function () {
     mode = "confirm-start";
     note = "";
     render();
@@ -130,9 +138,9 @@
   noteLine.setAttribute("role", "status");
   noteLine.setAttribute("aria-live", "polite");
   var actions = element("div", "popup-history-buttons");
-  var primary = button("popup-cta", "primary", "", function () { act(primary.dataset.action); });
-  var secondary = button("popup-earned-status-control", null, "", function () { act(secondary.dataset.action); });
-  var tertiary = button("popup-earned-status-control", null, "", function () { act(tertiary.dataset.action); });
+  var primary = button("popup-cta", "", function () { act(primary.dataset.action); });
+  var secondary = button("popup-cta", "", function () { act(secondary.dataset.action); });
+  var tertiary = button("popup-cta", "", function () { act(tertiary.dataset.action); });
   actions.append(primary, secondary, tertiary);
   card.append(heading, lineOne, lineTwo, track, yearLine, noteLine, actions);
   root.append(entry, entryHelp, card);
@@ -230,12 +238,19 @@
     return raw === origin + "/import/history#handoff=" + handoffID ? raw : null;
   }
 
-  function setButton(node, label, action) {
-    delete node.dataset.tone;
+  function setButton(node, label, action, tone, emphasis) {
+    var slot = node === primary ? "primary" : node === secondary ? "secondary" : "tertiary";
+    node.setAttribute("data-emphasis", emphasis || slot);
+    if (tone) node.dataset.tone = tone;
+    else delete node.dataset.tone;
     node.hidden = !label;
     node.textContent = label || "";
     node.dataset.action = action || "";
     node.disabled = busy;
+  }
+
+  function deleteLabel(verb, works) {
+    return works > 0 ? verb + " " + plural(works, "story", "stories") : "Stop and delete";
   }
 
   function progressLine(view) {
@@ -256,18 +271,20 @@
     entry.disabled = busy;
     card.hidden = !showCard;
     track.hidden = true;
+    lineOne.hidden = false;
     lineTwo.hidden = true;
+    actions.dataset.slots = "fixed";
     yearLine.hidden = true;
     noteLine.hidden = !note;
     noteLine.textContent = note;
     if (!showCard) return;
 
     if (mode === "confirm-delete") {
-      heading.textContent = "Delete what Trace found?";
-      lineOne.textContent = plural(view.works || 0, "story", "stories") + " from your History will be removed from this device. Nothing in your Library changes.";
-      setButton(primary, "", "");
-      setButton(secondary, "Delete", "delete");
-      secondary.dataset.tone = "warning";
+      var finished = status === "finished";
+      heading.textContent = finished ? "Clear your History from " + DEVICE + "?" : "Delete what Trace found?";
+      lineOne.textContent = plural(view.works || 0, "story", "stories") + " from your History will be removed from " + DEVICE + ". Nothing in your Library changes.";
+      setButton(primary, deleteLabel(finished ? "Clear" : "Delete", view.works || 0), "delete", "warning");
+      setButton(secondary, "", "");
       setButton(tertiary, "Keep", "keep");
       return;
     }
@@ -282,7 +299,8 @@
       return;
     }
     if (handoff && handoff.year !== (status === "running")) handoff = null;
-    track.hidden = (view.pagesRead || 0) === 0 && status !== "finished";
+    // Once finished, a full track says nothing, so it goes.
+    track.hidden = (view.pagesRead || 0) === 0 || status === "finished";
     var total = typeof view.totalPages === "number" ? view.totalPages : 0;
     var share = status === "finished" ? 1 : total > 0 ? Math.min(1, (view.pagesRead || 0) / total) : 0;
     fill.style.width = Math.round(share * 1000) / 10 + "%";
@@ -310,7 +328,7 @@
       setButton(primary, year ? (handoff ? "Open in Trace" : busy && busyAction === "review_year" ? "Preparing…" : "Review " + year + " in Trace") : "",
         handoff ? "open" : "review_year");
       setButton(secondary, "Pause", "pause");
-      setButton(tertiary, "Stop and delete", "ask_delete");
+      setButton(tertiary, "Stop and delete…", "ask_delete", "warning");
       return;
     }
     if (status === "paused") {
@@ -321,9 +339,19 @@
         : reason[0];
       lineTwo.textContent = plural(view.works || 0, "story", "stories") + " found so far.";
       lineTwo.hidden = !view.works;
-      setButton(primary, reason === null || reason[1] ? (busy ? "Continuing…" : "Continue") : "", "resume");
-      setButton(secondary, view.works ? (handoff ? "Open in Trace" : "Review what it found") : "", handoff ? "open" : "review");
-      setButton(tertiary, "Stop and delete", "ask_delete");
+      setButton(primary, view.works ? (handoff ? "Open in Trace" : "Review what it found") : "", handoff ? "open" : "review");
+      setButton(secondary, reason === null || reason[1] ? (busy && busyAction === "resume" ? "Continuing…" : "Continue") : "", "resume");
+      setButton(tertiary, "Stop and delete…", "ask_delete", "warning");
+      return;
+    }
+    if (typeof view.handedOffAt === "number") {
+      // Handed to Trace: one line, until it's cleared here or after 7 days.
+      heading.textContent = "History sent to Trace · " + plural(view.works || 0, "story", "stories");
+      lineOne.hidden = true;
+      actions.dataset.slots = "inline";
+      setButton(primary, busy && busyAction === "review" ? "Preparing…" : "Review again", handoff ? "open" : "review", null, "tertiary");
+      setButton(secondary, "", "");
+      setButton(tertiary, "Clear", "ask_delete", "warning");
       return;
     }
     heading.textContent = "Your History is ready";
@@ -338,7 +366,7 @@
     lineTwo.hidden = false;
     setButton(primary, handoff ? "Open in Trace" : busy ? "Preparing…" : "Review in Trace", handoff ? "open" : "review");
     setButton(secondary, "", "");
-    setButton(tertiary, "Delete", "ask_delete");
+    setButton(tertiary, "Clear from " + DEVICE, "ask_delete", "warning");
   }
 
   function place() {

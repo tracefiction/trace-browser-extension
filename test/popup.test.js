@@ -7047,7 +7047,7 @@ test("ask shows Safari's prompt picture, hidden from VoiceOver", async () => {
   const picture = element("popup-earned-prompt");
   assert.ok(picture, "with the ask on the sheet");
   assert.equal(picture.previousElementSibling, element("popup-earned-lead"));
-  assert.equal(picture.parentNode, element("popup-earned-lead-row"), "beside the body, where the sheet is wide enough");
+  assert.equal(picture.parentNode, element("popup-earned-lead-row"), "under the body, which runs full width");
   assert.equal(picture.getAttribute("aria-hidden"), "true", "the body already says it");
   const buttons = [...picture.querySelectorAll(".popup-earned-prompt-button")];
   assert.deepEqual(buttons.map((node) => node.textContent), ["Allow for One Day", "Always Allow", "Don’t Allow"]);
@@ -7064,6 +7064,9 @@ test("ask shows Safari's prompt picture, hidden from VoiceOver", async () => {
   assert.equal(isDisplayed(large.h, large.element("popup-earned-prompt")), false);
 
   const css = fs.readFileSync(POPUP_CSS_PATH, "utf8");
+  assert.match(css, /\.popup-earned-lead-row \{[^}]*flex-direction: column;/, "the lead, then the picture below it");
+  assert.match(css, /\.popup-earned-lead-row > \.popup-earned-prompt \{[^}]*align-self: center;/, "centred");
+  assert.match(css, /\.popup-earned-prompt-sheet \{[^}]*font: 500 0\.7em\/1\.2/, "20% larger than before");
   for (const rule of css.match(/[^{}]*popup-earned-prompt[^{}]*\{[^}]*\}/g)) {
     assert.doesNotMatch(rule, /animation|transition/, rule);
   }

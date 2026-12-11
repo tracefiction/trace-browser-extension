@@ -43,6 +43,10 @@ The popup shows "Open in Trace" only after `ready_to_open`, and a fresh tap open
 traceauth://open?destination=history-import&handoff=<canonical-lowercase-UUID>
 ```
 
+The reading bar on the AO3 page offers **Review** once the History (or, on a computer, this year's part of it) is ready. A page can't open the app, so it sends `tab_review` to the background, which makes the same handoff and opens that link in the AO3 tab with `tabs.update`, the way the popup does. On a computer it opens the review page in a new tab. If either fails, the bar points the reader at the Trace button in the toolbar.
+
+When a finished History has been handed over, the run keeps `handedOffAt`. The popup then shows one line, "History sent to Trace", with **Review again** and **Clear**, and the background clears the History from the device 7 days after the last handoff.
+
 ## On a computer
 
 There is no app, so the sheet opens `<web origin>/import/history#handoff=<uuid>` and Trace's page asks for the History through `sync.js` (`src/extension-runtime/web-history-handoff.mts`).

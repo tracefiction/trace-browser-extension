@@ -28,6 +28,9 @@ export const SAVE_RECHECK_MS = 5_000;
 export const REQUEST_TIMEOUT_MS = 20_000;
 export const LOST_AFTER_MS = 30_000;
 export const MAX_PAGES = 5_000;
+// After a finished History reaches Trace, the popup keeps a one-line note of it
+// for this long, then clears what it found from the device.
+export const HANDED_OFF_KEEP_MS = 7 * 24 * 60 * 60_000;
 
 export function yearFirstDay(now: number): string {
   const today = new Date(now);
@@ -87,6 +90,7 @@ export interface HistoryRun {
     keptGapCount: number;
   };
   retry: { consecutive: number; code: RetryCode | null };
+  handedOffAt?: number | null;
 }
 
 export interface HistoryRunView {
@@ -105,6 +109,7 @@ export interface HistoryRunView {
   readonly finishedAt: number | null;
   readonly through: string | null;
   readonly yearFirst: string | null;
+  readonly handedOffAt: number | null;
 }
 
 export type LoopInstruction =
@@ -185,7 +190,7 @@ export function describeRun(run: HistoryRun | null, now: number, saving = false,
     return {
       status: "idle", reason: null, pagesRead: 0, totalPages: null, works: 0, later: 0, deleted: 0,
       unreadable: 0, waitingFor: null, waitingUntil: null, remainingMs: null, startedAt: null, finishedAt: null,
-      through: null, yearFirst: null,
+      through: null, yearFirst: null, handedOffAt: null,
     };
   }
   const running = run.status === "running";
@@ -222,6 +227,7 @@ export function describeRun(run: HistoryRun | null, now: number, saving = false,
     finishedAt: run.timing.finishedAt,
     through,
     yearFirst: yearFirst && running && passed ? since : null,
+    handedOffAt: run.status === "finished" && typeof run.handedOffAt === "number" ? run.handedOffAt : null,
   };
 }
 
@@ -250,6 +256,10 @@ export class Ao3HistoryImport {
     if (this.#run !== null) {
       const account = await this.#ports.account().catch(() => null);
       if (account !== null && account !== this.#run.account) await this.#forget();
+    }
+    const handedOffAt = this.#run?.status === "finished" ? this.#run.handedOffAt : null;
+    if (typeof handedOffAt === "number" && this.#ports.clock.now() - handedOffAt >= HANDED_OFF_KEEP_MS) {
+      await this.#forget();
     }
     return this.#run;
   }
@@ -372,6 +382,20 @@ export class Ao3HistoryImport {
       await this.#alarm(true);
       await this.#ensureLoop(this.#run?.tabId ?? null);
     }
+    return this.view();
+  }
+
+  // A finished History reached Trace: remember when, so the popup can say so
+  // and clear it after HANDED_OFF_KEEP_MS. A partial (year or paused) review
+  // leaves the run as it is.
+  async handedOff(): Promise<HistoryRunView> {
+    await this.#serial(async () => {
+      const run = await this.#load();
+      if (run === null || run.status !== "finished") return;
+      const next = clone(run);
+      next.handedOffAt = this.#ports.clock.now();
+      await this.#write(next);
+    });
     return this.view();
   }
 
