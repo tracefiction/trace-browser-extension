@@ -109,6 +109,7 @@ export interface RuntimeResponse {
     | "commands_unavailable"
     | "runtime_unavailable"
     | "auto_track_disabled"
+    | "private_browsing"
     | StoryCommandFailure
     | LibraryCommandFailure
     | MetadataContributionFailure;

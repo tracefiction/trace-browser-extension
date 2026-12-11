@@ -907,7 +907,24 @@
       return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
     });
     var luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
-    return luminance < 0.18 ? dark : light;
+    var tone = luminance < 0.18 ? dark : light;
+    // Increase Contrast, as in the popup and the other page scripts: control
+    // edges darken (#6B7681; dark #9AA3AE) and secondary and tertiary ink
+    // take the app's Increase Contrast greys. Dividers stay.
+    if (prefersMoreContrast()) {
+      tone.control = tone === dark ? "#9AA3AE" : "#6B7681";
+      tone.secondary = tone === dark ? "#CBD2DA" : "#4A5561";
+      tone.tertiary = tone === dark ? "#B8C0CA" : "#4A5561";
+    }
+    return tone;
+  }
+
+  function prefersMoreContrast() {
+    try {
+      return !!(window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches);
+    } catch (_) {
+      return false;
+    }
   }
 
   function applyPageTokens(root) {

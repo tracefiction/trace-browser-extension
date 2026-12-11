@@ -81,7 +81,7 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
 
 ### AO3 subscriptions
 
-"Read my AO3 subscriptions" is the reader's choice in the Trace app, for its Keep a Copy filter Subscribed on AO3. Safari reads the subscriptions only while the app says yes.
+"Also copy stories I subscribe to on AO3", under Which stories in Keep a Copy, is the reader's choice in the Trace app: it adds the Library stories they subscribe to on AO3 to what Keep a Copy copies. Safari reads the subscriptions only while the app says yes.
 
 - **When.** With each queue the app sends with `enabled: true`, the extension sends `KEEP_COPY_AO3_SUBSCRIPTIONS`.
   - The answer's `read` is `true` only while the app's `AO3SubscriptionsReading.json` says `{"read": true}`.
@@ -113,7 +113,7 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
 | `Received/<workId>-<updatedAt>.<format>` | handler | whole files for the app, `.epub` or `.html`; both may be there for one work |
 | `Skipped/` | handler | `KEEP_COPY_SKIPPED`, one file per report |
 | `AO3Lease.json` | both | who may ask AO3 now, and until when; kept when Keep a Copy is switched off, until it ends |
-| `AO3SubscriptionsReading.json` | app | `{"read": true, "since"}` while the reader has said yes to Read my AO3 subscriptions; `since` (ISO 8601) is when they did |
+| `AO3SubscriptionsReading.json` | app | `{"read": true, "since"}` while the reader has turned on Also copy stories I subscribe to on AO3; `since` (ISO 8601) is when they did |
 | `AO3Subscriptions-parts.json` | handler | a read's parts until its last arrives |
 | `AO3Subscriptions.json` | handler | the last whole read, for the app (`TraceKeepACopySubscriptionsInbox.swift`) |
 

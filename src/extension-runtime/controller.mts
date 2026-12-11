@@ -17,6 +17,7 @@ import {
   LibraryMutationService,
   MetadataContributionService,
   SavedFilterSyncService,
+  type FinishQualificationCommand,
   type FinishQualificationResult,
   type LibraryMutationCommand,
   type LibraryMutationResult,
@@ -70,6 +71,14 @@ import {
   WAITING_SAVE_CLEARED_MESSAGE,
 } from "./pending-progress.mjs";
 import {
+  FINISH_WAITING_CLEARED_MESSAGE,
+  keepsFinishAfterFailure,
+  PENDING_FINISH_ALARM,
+  pendingFinishLibraryStatus,
+  PendingFinishQueue,
+  retriesFailedFinish,
+} from "./pending-finish.mjs";
+import {
   archiveHostKindFromSender,
   isBlockedArchivePath,
   isStorySitePattern,
@@ -114,7 +123,7 @@ import {
 import {
   isSavedFilterSyncRequest,
 } from "./saved-filter-sync-sender.mjs";
-import { storyTrackCommandFromMessage } from "./story-command-sender.mjs";
+import { isPrivateBrowsingSender, storyTrackCommandFromMessage } from "./story-command-sender.mjs";
 import {
   BrowserTraceWebNavigation,
   traceWebNavigationRequestFromMessage,
@@ -325,6 +334,9 @@ export class SessionRuntimeController {
   readonly #pendingProgress: PendingProgressQueue;
   readonly #pendingProgressAlarm: PendingProgressAlarm;
   #pendingProgressFlight: Promise<void> | null = null;
+  readonly #pendingFinish: PendingFinishQueue;
+  readonly #pendingFinishAlarm: PendingProgressAlarm;
+  #pendingFinishFlight: Promise<void> | null = null;
   #initialization: Promise<void> | null = null;
   #storageFailure = false;
   #automaticVerificationRetry = false;
@@ -380,8 +392,16 @@ export class SessionRuntimeController {
       environment.runtime,
       environment.storageMode,
     );
+    this.#pendingFinish = new PendingFinishQueue(this.#database);
+    this.#pendingFinishAlarm = new PendingProgressAlarm(
+      environment.alarms,
+      environment.runtime,
+      environment.storageMode,
+      PENDING_FINISH_ALARM,
+    );
     // Signing out or a change of account throws away saves that were waiting to be sent.
     this.#accountCleanups.push(() => this.#dropPendingProgress());
+    this.#accountCleanups.push(() => this.#dropPendingFinish());
     this.#legacy = new LegacyAccountState(storage);
     this.#alarms = new KernelAlarmState(
       environment.alarms,
@@ -1014,6 +1034,7 @@ export class SessionRuntimeController {
       const waiting = await this.#progressWaiting(workKey, accountData);
       // A story page opening is a chance to send saves that are waiting.
       if (waiting || await this.#pendingProgress.any().catch(() => false)) void this.retryPendingProgress();
+      if (await this.#pendingFinish.any().catch(() => false)) void this.retryPendingFinish();
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
@@ -1023,6 +1044,7 @@ export class SessionRuntimeController {
     }
     if (!isPopupSender(sender, this.#runtime.id)) return null;
     void this.retryPendingProgress();
+    void this.retryPendingFinish();
     return this.#popupState();
   }
 
@@ -1222,15 +1244,54 @@ export class SessionRuntimeController {
         action,
       );
     }
-    return finishCommand === null
-      ? this.#libraryCommandResponse(
-          await this.#libraryMutations.execute(libraryCommand!),
-          action,
-        )
-      : this.#finishQualificationResponse(
-          await this.#finishQualification.execute(finishCommand),
-          action,
-        );
+    if (finishCommand === null) {
+      return this.#libraryCommandResponse(
+        await this.#libraryMutations.execute(libraryCommand!),
+        action,
+      );
+    }
+    const scope = this.#service.publicationScope();
+    // A fresh answer replaces one kept for the story.
+    if (finishCommand.state === "resolved" && scope !== null) {
+      await this.#pendingFinish.drop(scope.accountId, finishCommand.workKey).catch(() => false);
+    }
+    const result = await this.#finishQualification.execute(finishCommand);
+    const response = this.#finishQualificationResponse(result, action);
+    if (await this.#queueFailedFinish(scope, finishCommand, result)) {
+      return Object.freeze({ ...response, queued: true as const });
+    }
+    if (result.kind === "acknowledged") void this.retryPendingFinish();
+    return response;
+  }
+
+  /** Keeps a finish answer that couldn't reach Trace, to send when it can. */
+  async #queueFailedFinish(
+    scope: AccountScope | null,
+    command: FinishQualificationCommand,
+    result: FinishQualificationResult,
+  ): Promise<boolean> {
+    if (
+      this.#mode !== "kernel" ||
+      scope === null ||
+      result.kind !== "failed" ||
+      command.state !== "resolved" ||
+      !retriesFailedFinish(result.reason) ||
+      !sameAccountScope(this.#service.publicationScope(), scope)
+    ) {
+      return false;
+    }
+    try {
+      const entries = await this.#overlayEntries(scope, false);
+      const queued = await this.#pendingFinish.queue(
+        scope.accountId,
+        command,
+        entries === null ? null : pendingFinishLibraryStatus(entries[command.workKey]),
+      );
+      if (queued) await this.#schedulePendingFinish();
+      return queued;
+    } catch {
+      return false;
+    }
   }
 
   #pageBindingIsStale(claimed: unknown): boolean {
@@ -1246,6 +1307,11 @@ export class SessionRuntimeController {
   ): Promise<RuntimeResponse | null> {
     const admitted = storyTrackCommandFromMessage(message, sender);
     if (admitted === null) return null;
+    // Private Browsing: nothing is saved or moved on its own. The reader
+    // can still tap "+ Add to Trace" (a quick add) or change a status.
+    if (message.type === SESSION_MESSAGE_TYPES.autoTrack && isPrivateBrowsingSender(sender)) {
+      return this.#response(undefined, "private_browsing");
+    }
     await this.start();
     const tabId = sender?.tab?.id;
     const mode = this.#storyAdmission === null || typeof tabId !== "number"
@@ -1416,6 +1482,144 @@ export class SessionRuntimeController {
     }
   }
 
+  /**
+   * Sends finish answers that couldn't reach Trace. Runs on the same
+   * occasions as waiting progress saves, after them (a waiting save can
+   * change the story first), and on its own backing-off alarm.
+   */
+  retryPendingFinish(): Promise<void> {
+    if (this.#mode !== "kernel") return Promise.resolve();
+    if (this.#pendingFinishFlight !== null) return this.#pendingFinishFlight;
+    const progress = this.#pendingProgressFlight ?? Promise.resolve();
+    const flight = progress
+      .catch(() => undefined)
+      .then(() => this.#retryPendingFinishOnce())
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.#pendingFinishFlight === flight) this.#pendingFinishFlight = null;
+      });
+    this.#pendingFinishFlight = flight;
+    return flight;
+  }
+
+  async #retryPendingFinishOnce(): Promise<void> {
+    await this.start();
+    if (!(await this.#pendingFinish.any())) {
+      await this.#pendingFinishAlarm.clear();
+      return;
+    }
+    const preparation = await this.#prepareNativeAuthority();
+    const snapshot = this.snapshot();
+    const scope = this.#service.publicationScope();
+    if (snapshot.state === "signed_out") {
+      await this.#dropPendingFinish();
+      return;
+    }
+    if (!preparation.ready || snapshot.state !== "connected" || scope === null) {
+      await this.#schedulePendingFinish();
+      return;
+    }
+    await this.#pendingFinish.keepOnly(scope.accountId);
+    // Pages showing "Trace will mark this Finished…": what happened to each story's answer.
+    const cleared = new Map<string, FinishQualificationResult | null>();
+    try {
+      // A story removed since, already Finished, or whose status changed some
+      // other way is dropped, never sent. A status is worth the latest Library:
+      // when it can't be loaded, the stored copy may miss a change made
+      // elsewhere, so nothing is sent until it can.
+      this.#projection.invalidate();
+      const refreshed = await this.#projection.refreshIfNeeded(true).catch(() => null);
+      const latest = refreshed?.kind === "refreshed" && refreshed.overlay === "published"
+        ? await this.#overlayEntries(scope, false)
+        : null;
+      if (latest === null) {
+        const minutes = await this.#pendingFinish.failedAttempt();
+        if (minutes !== null) await this.#pendingFinishAlarm.schedule(minutes);
+        return;
+      }
+      for (const workKey of await this.#pendingFinish.prune(scope.accountId, latest)) cleared.set(workKey, null);
+      for (const { command, queuedAt } of await this.#pendingFinish.due(scope.accountId)) {
+        if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
+        const result = await this.#finishQualification.execute(command);
+        if (result.kind === "acknowledged") {
+          await this.#pendingFinish.remove(scope.accountId, command.workKey, queuedAt);
+          cleared.set(command.workKey, result);
+          continue;
+        }
+        if (!keepsFinishAfterFailure(result.reason)) {
+          await this.#pendingFinish.remove(scope.accountId, command.workKey, queuedAt);
+          cleared.set(command.workKey, null);
+          continue;
+        }
+        if (retriesFailedFinish(result.reason)) {
+          const minutes = await this.#pendingFinish.failedAttempt();
+          if (minutes !== null) await this.#pendingFinishAlarm.schedule(minutes);
+          return;
+        }
+        await this.#schedulePendingFinish();
+        return;
+      }
+      if (await this.#pendingFinish.any()) await this.#schedulePendingFinish();
+      else await this.#pendingFinishAlarm.clear();
+    } finally {
+      if (cleared.size > 0) {
+        this.#publishStatus();
+        await this.#tellPagesFinishCleared(cleared);
+      }
+    }
+  }
+
+  async #schedulePendingFinish(): Promise<void> {
+    const minutes = await this.#pendingFinish.nextRetryMinutes().catch(() => null);
+    if (minutes !== null) await this.#pendingFinishAlarm.schedule(minutes);
+  }
+
+  async #dropPendingFinish(): Promise<void> {
+    await this.#pendingFinish.clear().catch(() => undefined);
+    await this.#pendingFinishAlarm.clear();
+  }
+
+  /**
+   * Tells open pages of these stories what happened to their kept finish
+   * answer: its acknowledgement when it was sent, null when it was dropped.
+   */
+  async #tellPagesFinishCleared(results: ReadonlyMap<string, FinishQualificationResult | null>): Promise<void> {
+    try {
+      if (this.#permissions === undefined) return;
+      const grants = await extensionCall<{ origins?: string[] }>(
+        this.#permissions as unknown as Record<string, (...args: unknown[]) => unknown>,
+        "getAll",
+        [],
+        this.#runtime,
+        this.#storageMode,
+      ).catch(() => null);
+      const storySites = (grants?.origins ?? []).filter(isStorySitePattern);
+      if (storySites.length === 0) return;
+      const tabs = await this.#callTabsQuery({ url: storySites });
+      await Promise.all(tabs.map(async (tab) => {
+        const workKey = this.#storyWorkKey(tab.url);
+        if (typeof tab.id !== "number" || workKey === null || !results.has(workKey)) return;
+        const result = results.get(workKey) ?? null;
+        await extensionCall<unknown>(
+          this.#tabs as unknown as Record<string, (...args: unknown[]) => unknown>,
+          "sendMessage",
+          [
+            tab.id,
+            {
+              type: FINISH_WAITING_CLEARED_MESSAGE,
+              workKey,
+              finish: result !== null && result.kind === "acknowledged" ? result : null,
+            },
+            { frameId: 0 },
+          ],
+          this.#runtime,
+          this.#storageMode,
+        ).catch(() => undefined);
+      }));
+    } catch {
+    }
+  }
+
   /** The Library this extension holds for the account, or null when it doesn't know it. */
   async #overlayEntries(
     scope: AccountScope,
@@ -1434,6 +1638,13 @@ export class SessionRuntimeController {
     if (command.kind !== "entry_patch") return;
     if (command.patch.status === undefined && command.patch.progress === undefined) return;
     await this.#dropWaitingSave(command.workKey);
+    if (command.patch.status !== undefined) {
+      // The reader chose a status: a kept finish answer must not land over it.
+      const scope = this.#service.publicationScope();
+      if (scope !== null && await this.#pendingFinish.drop(scope.accountId, command.workKey).catch(() => false)) {
+        await this.#tellPagesFinishCleared(new Map([[command.workKey, null]]));
+      }
+    }
   }
 
   async #dropWaitingSave(workKey: string): Promise<void> {
@@ -1985,6 +2196,8 @@ export class SessionRuntimeController {
     if (command.kind === "confirmed" && scope !== null) {
       // A save that reaches this chapter or later makes a waiting one for the story unnecessary.
       await this.#pendingProgress.settled(scope.accountId, command.confirmation).catch(() => undefined);
+      await this.#pendingFinish.settled(scope.accountId, command.confirmation.workKey, command.confirmation.entry)
+        .catch(() => undefined);
     }
     if (command.kind === "confirmed" && command.projection === "published") {
       await this.#publishAccountProjectionRevision();
@@ -2519,11 +2732,16 @@ export function installSessionRuntime(environment: RuntimeEnvironment): SessionR
   if (environment.mode === "kernel") {
     new PendingProgressAlarm(environment.alarms, environment.runtime, environment.storageMode)
       .listen(() => void controller.retryPendingProgress());
+    new PendingProgressAlarm(environment.alarms, environment.runtime, environment.storageMode, PENDING_FINISH_ALARM)
+      .listen(() => void controller.retryPendingFinish());
     const online = globalThis as unknown as {
       addEventListener?: (type: string, listener: () => void) => void;
     };
     try {
-      online.addEventListener?.("online", () => void controller.retryPendingProgress());
+      online.addEventListener?.("online", () => {
+        void controller.retryPendingProgress();
+        void controller.retryPendingFinish();
+      });
     } catch {
     }
     void SavedFilterSyncAlarm.install(

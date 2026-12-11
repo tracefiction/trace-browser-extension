@@ -15,6 +15,7 @@ import {
 import {
   AO3_HISTORY_IMPORT_MESSAGE,
   Ao3HistoryImport,
+  HANDED_OFF_KEEP_MS,
   LOST_AFTER_MS,
   MAX_CONSECUTIVE_RETRIES,
   MAX_PAGE_GAP_MS,
@@ -698,6 +699,33 @@ test("another account's run is deleted on sight", async () => {
   assert.equal(left.store.works.size, 0);
 });
 
+test("a History handed to Trace is cleared after 7 days", async () => {
+  const h = harness({ answers: [ok([work(99800001), work(99800002)])] });
+  await h.history.start(USER, TAB);
+  await h.drive();
+  assert.equal((await h.history.view()).handedOffAt, null, "not until Trace has it");
+  h.clock.advance(30 * 24 * 60 * 60_000);
+  assert.equal((await h.history.view()).status, "finished", "a History never handed over stays until the reader clears it");
+  const handed = await h.history.handedOff();
+  assert.equal(handed.handedOffAt, h.clock.now());
+  assert.equal(h.store.run.handedOffAt, h.clock.now(), "kept with the run, for a restarted background");
+  h.clock.advance(HANDED_OFF_KEEP_MS - 1);
+  assert.equal((await h.history.view()).status, "finished");
+  assert.equal((await h.history.handedOff()).handedOffAt, h.clock.now(), "Review again starts the 7 days over");
+  h.clock.advance(HANDED_OFF_KEEP_MS);
+  const view = await h.history.view();
+  assert.equal(view.status, "idle", "then it clears itself");
+  assert.equal(h.store.run, null);
+  assert.deepEqual(await h.history.works(), []);
+
+  const reading = harness({ answers: [ok([work(99800003)], 2)] });
+  await reading.history.start(USER, TAB);
+  await reading.drive({ limit: 1 });
+  assert.equal((await reading.history.handedOff()).handedOffAt, null, "a year or part review leaves a run that is still reading alone");
+  reading.clock.advance(HANDED_OFF_KEEP_MS * 2);
+  assert.equal((await reading.history.view()).status, "running");
+});
+
 test("an unknown account keeps the run", async () => {
   const h = harness({ answers: [ok([work(99800001)], 2)] });
   await h.history.start(USER, TAB);
@@ -705,14 +733,19 @@ test("an unknown account keeps the run", async () => {
   assert.equal((await h.history.view()).status, "running");
 });
 
-function wiring({ tabUrl = "https://archiveofourown.org/works/99800001", scriptResult = () => "started", permitted = true, handOff, webHistory, reviewOnWeb } = {}) {
+function wiring({ tabUrl = "https://archiveofourown.org/works/99800001", scriptResult = () => "started", permitted = true, handOff, webHistory, reviewOnWeb, update } = {}) {
   const listeners = [];
+  const opened = [];
   const scripts = [];
   const cleanups = [];
   const store = new MemoryHistoryStore();
   const history = installAo3HistoryImport({
     runtime: { id: "trace-test", onMessage: { addListener: (listener) => listeners.push(listener) }, getURL: (p) => `safari-web-extension://trace-test/${p}` },
-    tabs: { async get(tabId) { return { id: tabId, url: tabUrl }; }, async query() { return []; }, async sendMessage() {}, async create() {} },
+    tabs: {
+      async get(tabId) { return { id: tabId, url: tabUrl }; }, async query() { return []; }, async sendMessage() {},
+      async create(details) { opened.push(["create", details.url]); },
+      async update(tabId, details) { if (update) await update(); opened.push(["update", tabId, details.url]); },
+    },
     scripting: { async executeScript(details) { scripts.push(details); return [{ result: scriptResult(details) }]; } },
     permissions: { async contains() { return permitted; } },
     alarms: { async clear() {}, async create() {}, onAlarm: { addListener() {} } },
@@ -732,7 +765,7 @@ function wiring({ tabUrl = "https://archiveofourown.org/works/99800001", scriptR
     }
     resolve(undefined);
   });
-  return { history, send, scripts, cleanups, store };
+  return { history, send, scripts, cleanups, store, opened };
 }
 
 const POPUP = { id: "trace-test", url: "safari-web-extension://trace-test/popup.html" };
@@ -975,4 +1008,51 @@ test("computer hands over the year's stories while still reading", async () => {
 
   const failed = await year(computer(`${thisYear - 1}-12-31`, { ok: false, error: "history_handoff_unavailable" }));
   assert.deepEqual([failed.error, failed.web], ["history_handoff_unavailable", true], "the sheet is told it was for Trace's page, not the app");
+});
+
+const finishedRun = () => ({
+  v: 1, runId: "r", account: ACCOUNT, user: USER, status: "finished", reason: "reached_last_page", tabId: TAB, nextPage: 2, totalPages: 1,
+  lastPageDigest: null, inFlight: null, counts: { pages: 1, works: 1, later: 0, deleted: 0, unreadable: 0, repeats: 0 },
+  timing: { startedAt: 0, finishedAt: 1, pausedAt: null, pausedMs: 0, dueAt: 0, gapMs: 6_000, lastKeptAt: null, keptGapMsTotal: 0, keptGapCount: 0 },
+  retry: { consecutive: 0, code: null },
+});
+
+test("the bar's Review hands over and opens Trace from the AO3 tab", async () => {
+  const handoffID = "00000000-0000-4000-8000-0000000000b1";
+  const ready = { ok: true, state: "ready_to_open", handoffID, expiresAtMs: Date.now() + 60_000 };
+  const w = wiring({ handOff: async (build) => { await build(); return ready; } });
+  w.store.run = finishedRun();
+  for (const kept of readHistoryPage(page([work(99800001)]), USER, 1).works) w.store.works.set(kept.id, kept);
+  const reply = await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_review" }, AO3_TAB);
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.deepEqual(w.opened, [["update", TAB, `traceauth://open?destination=history-import&handoff=${handoffID}`]],
+    "the same hand-over as the popup's, opened from the AO3 tab");
+  assert.equal(typeof reply.view.handedOffAt, "number");
+  const status = await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "status", tabId: TAB }, POPUP);
+  assert.equal(status.view.handedOffAt, reply.view.handedOffAt, "the popup sees it was sent");
+  const elsewhere = { ...AO3_TAB, url: "https://example.org/", tab: { id: 9, url: "https://example.org/" } };
+  assert.equal(await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_review" }, elsewhere), undefined, "only from AO3");
+
+  const popup = wiring({ handOff: async () => ready });
+  popup.store.run = finishedRun();
+  const fromPopup = await popup.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "review", tabId: TAB }, POPUP);
+  assert.equal(typeof fromPopup.view.handedOffAt, "number", "Review in Trace in the popup counts too");
+  assert.deepEqual(popup.opened, [], "the popup opens Trace itself");
+
+  const refused = wiring({ handOff: async () => ({ ok: false, error: "not_authenticated" }) });
+  refused.store.run = finishedRun();
+  const no = await refused.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_review" }, AO3_TAB);
+  assert.deepEqual([no.ok, no.error, no.view.handedOffAt], [false, "not_authenticated", null]);
+  assert.deepEqual(refused.opened, []);
+
+  const stuck = wiring({ handOff: async () => ready, update: async () => { throw new Error("no"); } });
+  stuck.store.run = finishedRun();
+  const blocked = await stuck.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_review" }, AO3_TAB);
+  assert.deepEqual([blocked.ok, blocked.error], [false, "history_handoff_unavailable"], "so the bar points at the toolbar button");
+
+  const url = `https://www.tracefiction.test/import/history#handoff=${handoffID}`;
+  const computer = wiring({ handOff: async () => ({ ok: true, state: "opened_on_web", handoffID, expiresAtMs: Date.now() + 60_000, url }) });
+  computer.store.run = finishedRun();
+  assert.equal((await computer.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_review" }, AO3_TAB)).ok, true);
+  assert.deepEqual(computer.opened, [["create", url]], "on a computer, Trace's review page opens in a new tab");
 });

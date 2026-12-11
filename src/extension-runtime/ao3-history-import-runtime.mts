@@ -44,15 +44,50 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
   };
 
   const barKey = "__traceAo3HistoryImportBarV1";
-  let bar: { host: HTMLElement; title: HTMLElement; line: HTMLElement; button: HTMLButtonElement; fill: HTMLElement } | null = null;
+  type Bar = {
+    host: HTMLElement; title: HTMLElement; line: HTMLElement; button: HTMLButtonElement; close: HTMLButtonElement;
+    track: HTMLElement; fill: HTMLElement;
+  };
+  let bar: Bar | null = null;
   let hidden = false;
-  let buttonAction: "pause" | "hide" = "pause";
+  let buttonAction: "pause" | "review" | null = "pause";
+  // What the bar's Review already handed to Trace in this tab: the year, or all of it.
+  let sent: "year" | "all" | null = null;
+  let reviewing = false;
+  let lastView: unknown = null;
   const plural = (count: number, one: string, many: string) => `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
+  const agent = typeof navigator === "object" && typeof navigator.userAgent === "string" ? navigator.userAgent : "";
+  const toolbar = /Safari\//.test(agent) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg\//.test(agent)
+    ? "Safari’s toolbar"
+    : "your browser’s toolbar";
+  // The same page-luminance tokens as every other Trace panel on AO3 (see
+  // traceHostPageTokens in collector.js), so a dark phone on AO3's white skin
+  // still gets a light bar. The fill keeps the bar's own vermilion action.
+  const pageTokens = () => {
+    const channels = (element: Element | null): number[] | null => {
+      if (!element || typeof getComputedStyle !== "function") return null;
+      const match = /rgba?\(([^)]+)\)/i.exec(getComputedStyle(element).backgroundColor || "");
+      if (!match) return null;
+      const parts = match[1]!.split(",").map(Number);
+      if (parts.length > 3 && parts[3] === 0) return null;
+      return parts.slice(0, 3);
+    };
+    const rgb = channels(document.body) ?? channels(document.documentElement) ?? [255, 255, 255];
+    const [r, g, b] = rgb.map((channel) => {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    }) as [number, number, number];
+    return r * 0.2126 + g * 0.7152 + b * 0.0722 < 0.18
+      ? "--surface:#121418;--text:#f2f5f8;--text-2:#b4bcc6;--raised:#1d1f23;--rule:#212429;--action:#fc6a38;--action-ink:#07090c;" +
+        "--shadow:0 1px 0 rgba(0,0,0,.3),0 14px 32px -14px rgba(0,0,0,.7)"
+      : "--surface:#ffffff;--text:#18232d;--text-2:#5f6b76;--raised:#e9eef3;--rule:#d8e0e7;--action:#c24c22;--action-ink:#ffffff;" +
+        "--shadow:0 1px 0 rgba(24,35,45,.04),0 12px 28px -12px rgba(24,35,45,.42)";
+  };
   const removeBar = () => {
     bar?.host.remove();
     bar = null;
   };
-  const makeBar = () => {
+  const makeBar = (): Bar => {
     const old = document.getElementById(barKey);
     if (old) old.remove();
     const host = document.createElement("div");
@@ -61,22 +96,34 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     const style = document.createElement("style");
     style.textContent = [
       ":host{all:initial}",
-      ".bar{--surface:#ffffff;--text:#18232d;--text-2:#5f6b76;--track:#d8e0e7;--action:#c24c22;" +
-        "position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2147483646;" +
-        "max-width:560px;margin:0 auto;box-sizing:border-box;padding:12px 14px 14px;border-radius:14px;" +
-        "background:var(--surface);color:var(--text);box-shadow:0 1px 0 rgba(24,35,45,.04),0 12px 28px -12px rgba(24,35,45,.42);" +
-        "font:15px/1.3 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center}",
-      "@media (prefers-color-scheme:dark){.bar{--surface:#121418;--text:#f2f5f8;--text-2:#b4bcc6;--track:#2b2f35;--action:#fc6a38}}",
-      ".title{font-weight:600;margin:0}",
+      ".bar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2147483646;" +
+        "max-width:560px;margin:0 auto;box-sizing:border-box;padding:12px 6px 12px 14px;border-radius:14px;" +
+        "border:1px solid var(--rule);background:var(--surface);color:var(--text);box-shadow:var(--shadow);" +
+        "font:15px/1.3 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;" +
+        "display:grid;grid-template-columns:1fr auto auto;column-gap:4px;row-gap:2px;align-items:center}",
+      ".title{grid-column:1;font-weight:600;margin:0}",
       ".line{grid-column:1;color:var(--text-2);font-size:13px;margin:0}",
-      "button{grid-row:1/3;grid-column:2;min-height:44px;padding:0 14px;border:0;border-radius:10px;" +
-        "font:600 15px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--text);background:var(--track);cursor:pointer}",
-      ".track{grid-column:1/3;height:3px;margin-top:8px;border-radius:2px;background:var(--track);overflow:hidden}",
+      ".act{grid-row:1/3;grid-column:2;min-height:44px;margin-left:8px;padding:0 16px;border:0;border-radius:10px;" +
+        "font:600 15px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--text);background:var(--raised);cursor:pointer}",
+      ".act[data-emphasis=primary]{background:var(--action);color:var(--action-ink)}",
+      ".act:disabled{opacity:.55;cursor:default}",
+      ".close{grid-row:1/3;grid-column:3;display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;" +
+        "border:0;background:transparent;color:var(--text-2);cursor:pointer}",
+      ".close span{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:var(--raised)}",
+      ".close svg{width:10px;height:10px}",
+      "[hidden]{display:none !important}",
+      ".track{grid-column:1/-1;height:3px;margin:8px 8px 0 0;border-radius:2px;background:var(--raised);overflow:hidden}",
       ".fill{height:100%;width:0;background:var(--action);border-radius:2px;transition:width .3s}",
       "@media (prefers-reduced-motion:reduce){.fill{transition:none}}",
+      // The Trace mark: a 14 pt glyph and a "Trace" eyebrow, top-left.
+      ".mark{grid-column:1;display:flex;align-items:center;gap:6px;margin:0 0 4px;color:var(--text-2);" +
+        "font:600 12px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}",
+      ".mark svg{display:block;flex:0 0 auto;width:14px;height:14px}",
+      ".act,.close{grid-row:1/4}",
     ].join("");
     const box = document.createElement("div");
     box.className = "bar";
+    box.setAttribute("style", pageTokens());
     box.setAttribute("role", "status");
     box.setAttribute("aria-live", "polite");
     const title = document.createElement("p");
@@ -85,10 +132,13 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     line.className = "line";
     const button = document.createElement("button");
     button.type = "button";
-    button.addEventListener("click", () => {
-      if (buttonAction === "hide") {
-        hidden = true;
-        removeBar();
+    button.className = "act";
+    button.addEventListener("click", (event) => {
+      if (buttonAction === "review") {
+        // The shadow root is open, so AO3's own scripts could click this.
+        // Only the reader's own tap may hand the History to Trace.
+        if (event.isTrusted !== true) return;
+        review();
         return;
       }
       button.disabled = true;
@@ -98,18 +148,74 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
         button.disabled = false;
       });
     });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "close";
+    close.setAttribute("aria-label", "Hide");
+    const svgNS = "http://www.w3.org/2000/svg";
+    const ring = document.createElement("span");
+    const cross = document.createElementNS(svgNS, "svg");
+    cross.setAttribute("viewBox", "0 0 10 10");
+    cross.setAttribute("aria-hidden", "true");
+    const strokes = document.createElementNS(svgNS, "path");
+    strokes.setAttribute("d", "M1 1l8 8M9 1L1 9");
+    for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.6"], ["stroke-linecap", "round"]]) {
+      strokes.setAttribute(name!, value!);
+    }
+    cross.appendChild(strokes);
+    ring.appendChild(cross);
+    close.appendChild(ring);
+    close.addEventListener("click", () => {
+      hidden = true;
+      removeBar();
+    });
     const track = document.createElement("div");
     track.className = "track";
     const fill = document.createElement("div");
     fill.className = "fill";
     track.appendChild(fill);
-    box.append(title, line, button, track);
+    box.append(title, line, button, close, track);
+    // The Trace mark (images/trace-icon.svg's glyph, rounded for small sizes).
+    const mark = document.createElement("div");
+    mark.className = "mark";
+    const svgNs = "http://www.w3.org/2000/svg";
+    const markSvg = document.createElementNS(svgNs, "svg");
+    markSvg.setAttribute("viewBox", "-73.5 -46 231 231");
+    markSvg.setAttribute("aria-hidden", "true");
+    const markField = document.createElementNS(svgNs, "rect");
+    const fieldAttributes: ReadonlyArray<readonly [string, string]> = [
+      ["x", "-73.5"], ["y", "-46"], ["width", "231"], ["height", "231"], ["rx", "43"], ["fill", "#C24C22"],
+    ];
+    for (const [name, value] of fieldAttributes) markField.setAttribute(name, value);
+    const markGlyph = document.createElementNS(svgNs, "path");
+    markGlyph.setAttribute("fill", "#FBF3EA");
+    markGlyph.setAttribute("d", "m1 32l-1-1l0-21l1-2c0-1 0-2 1-3c1-2 3-3 6-4l1 0l2-1l20 0l2 1c1 0 2 0 3 0c0 0 0 0 0 1c0 0-1 0-2 0c-1 0-3 1-4 1c-3 1-5 2-7 3c-1 1-2 2-3 2c-1 1-1 2-2 3c-1 0-1 1-2 1c0 1-1 1-1 1l1 0c1 0 1 0 2-1c2-1 5-3 7-4c6-2 12-3 18-3c6 0 12 0 18 2c5 1 10 3 15 5c2 1 4 3 6 4c0 0 1 0 1 1l1 0l0 8l-1 0c0 0-1-1-2-1c-1-1-2-2-3-3c-2-1-4-2-6-3c-5-3-10-4-15-6c-3 0-6-1-8-1c-4 0-7 0-10 0c-6 0-11 2-16 4c-4 2-9 4-13 7c-1 2-3 3-5 5c-1 1-1 2-2 3c-1 1-2 2-2 2zm82-19c-1 0-1-1-2-1c-1-1-1-1-2-1c-1-1-3-2-4-3c-3-1-6-2-9-3c-3 0-6-1-9-2c-2 0-4 0-6-1l-1 0c-1 0-1 0-1 0c0 0 0-1 1-1c1 0 2 0 3 0l2-1l19 0l1 1c1 0 3 0 3 0c2 1 3 2 4 3c0 1 1 1 1 2l1 2l0 5l-1 0zm-82 36l-1-1l0-9l1-2c0 0 1-1 1-2c3-3 5-5 8-8c7-5 14-9 22-11c10-2 20-1 29 2c5 1 9 3 13 5c1 1 3 2 5 3c2 1 3 2 4 4l1 1l0 6l-1 0c-1 1-1 0-2-1c-1 0-2-1-3-2c-3-3-6-5-10-7c-8-4-18-7-28-6c-8 1-17 5-24 11c-3 2-6 5-8 8c-2 2-3 3-4 5c-1 1-1 1-2 2c0 1-1 2-1 2zm0 24l-1 0l0-13l1-2c0-1 0-1 1-2c2-4 4-8 7-11c5-7 12-13 20-17c6-2 11-3 17-3c5 1 10 2 14 4c5 2 9 4 13 6c2 2 4 3 6 4c2 2 3 2 4 4l1 1l0 7l-1 0l-1 0c-1-1-3-3-5-5c-3-3-7-5-11-7c-4-2-9-5-13-6c-6-1-11-1-17 0c-8 2-16 8-22 16c-3 3-5 7-7 11c-1 3-2 5-3 7c-1 1-1 2-2 3c-1 2-1 3-1 3zm0 36l-1 0l0-20l1-2c1-6 3-12 6-17c4-10 10-20 19-27c5-3 11-6 17-6c6-1 13 2 19 4c4 3 9 6 13 9c2 2 4 4 6 6c1 1 1 2 2 3l1 1l0 10l-1 0c0 0 0 0-1 0c0 0 0-1-1-1c-1-2-1-3-2-5c-1-1-2-2-3-3c-3-4-7-8-12-10c-2-2-5-3-7-4c-3-2-6-3-9-3c-3-1-7-1-10 0c-3 1-5 3-7 4c-9 7-15 16-19 27c-3 5-5 11-7 17c-1 3-1 6-2 9c0 1-1 3-1 5c-1 1-1 3-1 3zm3 29c-1 1-3-1-3-2l-1-1l0-7l1-1c0-2 1-4 1-6c2-8 4-15 6-23c2-6 4-13 7-20c3-6 6-12 10-17c4-6 9-11 15-12c4-1 8 0 12 1c3 1 6 2 9 4c5 4 10 8 14 13c2 2 4 5 5 8c1 2 2 3 3 5l1 2l0 15l-1-1c-2-4-3-7-5-10c-2-6-6-12-10-17c-4-4-9-9-15-11c-4-2-8-4-11-3c-3 1-6 3-8 5c-5 5-9 11-12 17c-2 6-5 12-7 19c-2 7-3 14-5 21c-1 4-2 7-3 11c0 2-1 3-1 5c0 1 0 2-1 3c0 1 0 2-1 2zm77 0c-1 1-3 0-5-2c-2-1-3-2-5-3c-1 0-3-1-4-2c-2-1-3-2-4-4c-3-6-6-13-9-20c-1-3-3-6-4-9c-1-2-2-3-3-5c-2-1-4-1-5-1c-4 0-6 4-7 7c-1 4-1 8-2 11c-1 4-2 9-2 12c0 1 0 2 0 2c-1 1-2 1-3 1c-2 1-3 2-4 3c-1 0-1 0-2 0l1-1c0-1 1-2 1-3c0-2 1-4 1-6c1-4 2-8 3-12c1-4 2-8 3-11c1-4 3-7 5-9c2-1 4-2 6-2c2 0 4 1 5 2c3 2 5 5 7 8c4 6 6 13 9 20c1 3 3 6 5 9c3 3 5 5 8 7c1 0 0-1 0-1c-1-1-1-2-2-3c-1-1-2-3-2-4c-2-4-4-7-5-10c-2-3-3-7-5-10c-1-3-2-6-4-9c-2-3-3-6-6-9c-2-3-6-5-9-5c-4-1-8 1-10 4c-3 2-4 5-6 9c-1 3-2 7-3 11c-1 4-2 8-3 12c0 3-1 7-2 11c0 1 0 2 0 3c-1 1-1 1-1 2c-1 1-3 2-5 3c-1 0-3 2-5 2l-1 0l1 0c1-1 1-1 2-2c1-3 2-7 3-11c2-8 4-15 6-23c1-7 4-14 8-20c2-4 3-10 6-13c1-1 2-3 3-4c3-3 7-3 11-2c3 0 7 2 10 4c5 4 10 10 13 16c2 3 4 6 5 9c2 4 3 7 5 10c0 2 1 4 2 5c0 1 1 1 1 2l1 1l0 12l-1 0c-1 0-1-1-2-2c-2-3-4-7-5-10c-1-2-2-4-2-5c-1-2-2-4-2-5c-3-7-6-13-11-19c-4-6-9-11-16-12c-2 0-4 0-6 1c-1 1-2 2-3 4c-1 0-2 1-2 2l1 0c2-1 3-1 5-2c4-1 8 1 11 3c3 2 5 4 7 7c4 5 7 12 10 19c3 6 5 13 9 19c1 1 2 3 3 4c1 0 2 0 2 1c1 0 1 1 1 2l1 1l0 7l-1 1c0 1-1 2-1 2zm-22-12c0 0-1 0-2-1c0 0-1 0-1-1c-1 0-2-1-3-1c-2-1-4-2-5-4c-2-1-2-4-3-6c0-1-1-2-1-4c0 0 0-1-1-1c0 0 0 0 0 1c-1 2 0 5 0 8c0 0 1 0 0 0c0 1 0 1 0 1c-1 0-1 0-2 0c-1 1-2 1-2 2c-1 0-3 1-4 1c0 0 0 1 0 0c-1 0-1 0 0-1c0-2 1-4 1-7c1-1 1-4 2-6c1-2 0-5 1-7c1-1 2-2 3-3c0 0 1 0 2 1c2 1 3 3 3 5c2 4 4 8 6 12c1 2 2 4 3 5c0 2 1 3 2 4c1 1 1 2 1 2z");
+    markSvg.append(markField, markGlyph);
+    mark.append(markSvg, "Trace");
+    box.prepend(mark);
     root.append(style, box);
     (document.body ?? document.documentElement).appendChild(host);
-    return { host, title, line, button, fill };
+    return { host, title, line, button, close, track, fill };
   };
-  function render(view: unknown): void {
+  // Review starts the same hand-over as the popup's "Review in Trace". A page
+  // can't open the app itself, so the background prepares the History and
+  // opens Trace from this tab; if it can't, the bar points at the toolbar button.
+  function review(): void {
+    if (reviewing || bar === null) return;
+    const v = (lastView ?? {}) as Record<string, unknown>;
+    const year = v.status === "running";
+    reviewing = true;
+    render(lastView);
+    void send({ action: "tab_review" }).then((reply) => {
+      reviewing = false;
+      if (reply && reply.ok === true) sent = year ? "year" : "all";
+      if (reply && reply.view) lastView = reply.view;
+      render(lastView, reply && reply.ok === true ? null : `To review them, tap the Trace button in ${toolbar}.`);
+    });
+  }
+  function render(view: unknown, problem: string | null = null): void {
     if (hidden || !view || typeof view !== "object") return;
+    lastView = view;
     const v = view as Record<string, unknown>;
     const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
     const works = number(v.works) ?? 0;
@@ -122,12 +228,13 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     bar ??= makeBar();
     let title = "Reading your History";
     let line = "";
+    let closable = true;
     if (v.status === "running") {
       const page = total === null ? read + 1 : Math.min(read + 1, total);
       const ofTotal = `${page}${total === null ? "" : ` of ${total}`}`;
       const waiting = v.waitingFor;
       const year = typeof v.yearFirst === "string" && /^\d{4}-01-01$/.test(v.yearFirst) ? v.yearFirst.slice(0, 4) : null;
-      if (year !== null) title = `Your ${year} stories are ready`;
+      if (year !== null) title = sent === "year" ? `Your ${year} stories are in Trace` : `Your ${year} stories are ready`;
       line = waiting === "slow_down"
         ? "AO3 asked Trace to slow down. Trying again soon."
         : waiting === "ao3_unwell"
@@ -135,22 +242,33 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
           : waiting === "network"
             ? "No connection. Trace will try again shortly."
             : year !== null
-              ? `Open Trace to review them. Still reading: page ${ofTotal}.`
+              ? `Still reading: page ${ofTotal}.`
               : `Page ${ofTotal} · ${plural(works, "story", "stories")}`;
-      buttonAction = "pause";
+      buttonAction = year !== null && sent !== "year" ? "review" : "pause";
+      closable = buttonAction === "review";
     } else if (v.status === "paused") {
       title = "Paused";
-      line = `${plural(works, "story", "stories")} kept. Open Trace and tap Continue.`;
-      buttonAction = "hide";
+      line = `${plural(works, "story", "stories")} kept. To continue, tap the Trace button in ${toolbar}.`;
+      buttonAction = null;
+    } else if (sent === "all") {
+      title = "History sent to Trace";
+      line = `${plural(works, "story", "stories")}. You pick what to add in Trace.`;
+      buttonAction = null;
     } else {
       title = "Your History is ready";
-      line = `${plural(works, "story", "stories")}. Open Trace to review them.`;
-      buttonAction = "hide";
+      line = `${plural(works, "story", "stories")} found on AO3`;
+      buttonAction = "review";
     }
     bar.title.textContent = title;
-    bar.line.textContent = line;
-    bar.button.textContent = buttonAction === "pause" ? "Pause" : "Hide";
-    const share = v.status === "finished" ? 1 : total === null || total === 0 ? 0 : Math.min(1, read / total);
+    bar.line.textContent = problem ?? line;
+    bar.button.hidden = buttonAction === null;
+    bar.button.textContent = buttonAction === "review" ? (reviewing ? "Opening…" : "Review") : "Pause";
+    if (buttonAction === "review") bar.button.setAttribute("data-emphasis", "primary");
+    else bar.button.removeAttribute("data-emphasis");
+    bar.button.disabled = reviewing;
+    bar.close.hidden = !closable;
+    bar.track.hidden = v.status === "finished";
+    const share = total === null || total === 0 ? 0 : Math.min(1, read / total);
     bar.fill.style.width = `${Math.round(share * 1_000) / 10}%`;
   }
 
@@ -448,6 +566,46 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     return valid[0]!;
   }
 
+  async function review(action: "review" | "review_year"): Promise<SheetReply> {
+    const view = await history.view();
+    const since = action === "review_year" ? view.yearFirst : null;
+    const ready = action === "review_year"
+      ? since !== null
+      : view.status === "finished" || view.status === "paused";
+    if (!ready || view.works === 0) return { ok: false, error: "review_not_ready", view };
+    if (environment.handOffHistory === undefined) return { ok: false, error: "history_handoff_unavailable", view };
+    const result = await environment.handOffHistory(
+      async () => historyParts(worksSince(await history.works(), since), new Date().toISOString()),
+      { complete: view.status === "finished", since, through: view.through, deleted: view.deleted, unreadable: view.unreadable,
+        started: view.startedAt === null ? null : new Date(view.startedAt).toISOString() },
+    );
+    if (!result.ok) {
+      const web = await (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false);
+      return { ok: false, error: result.error, view, web };
+    }
+    const after = action === "review" && view.status === "finished" ? await history.handedOff() : view;
+    return result.state === "opened_on_web"
+      ? { ok: true, view: after, handoff: { handoffID: result.handoffID, expiresAtMs: result.expiresAtMs, url: result.url } }
+      : { ok: true, view: after, handoff: { handoffID: result.handoffID, expiresAtMs: result.expiresAtMs } };
+  }
+
+  // The bar's Review on the AO3 page: the same hand-over as the popup's, then
+  // the background opens Trace from that tab, as the popup does.
+  async function reviewFromPage(tabId: number): Promise<SheetReply> {
+    const view = await history.view();
+    const reply = await review(view.status === "running" ? "review_year" : "review");
+    if (!reply.ok || reply.handoff === undefined) return reply;
+    try {
+      if (reply.handoff.url !== undefined) await call<unknown>(tabs, "create", [{ url: reply.handoff.url }]);
+      else if (tabs.update !== undefined) {
+        await call<unknown>(tabs, "update", [tabId, { url: `traceauth://open?destination=history-import&handoff=${reply.handoff.handoffID}` }]);
+      } else return { ok: false, error: "history_handoff_unavailable", view: reply.view };
+    } catch {
+      return { ok: false, error: "history_handoff_unavailable", view: reply.view };
+    }
+    return reply;
+  }
+
   async function handle(message: Record<string, unknown>): Promise<SheetReply> {
     const tabId = typeof message.tabId === "number" && Number.isSafeInteger(message.tabId) ? message.tabId : null;
     switch (message.action) {
@@ -473,27 +631,8 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
         return { ok: true, view: await history.delete() };
       }
       case "review":
-      case "review_year": {
-        const view = await history.view();
-        const since = message.action === "review_year" ? view.yearFirst : null;
-        const ready = message.action === "review_year"
-          ? since !== null
-          : view.status === "finished" || view.status === "paused";
-        if (!ready || view.works === 0) return { ok: false, error: "review_not_ready", view };
-        if (environment.handOffHistory === undefined) return { ok: false, error: "history_handoff_unavailable", view };
-        const result = await environment.handOffHistory(
-          async () => historyParts(worksSince(await history.works(), since), new Date().toISOString()),
-          { complete: view.status === "finished", since, through: view.through, deleted: view.deleted, unreadable: view.unreadable,
-            started: view.startedAt === null ? null : new Date(view.startedAt).toISOString() },
-        );
-        if (!result.ok) {
-          const web = await (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false);
-          return { ok: false, error: result.error, view, web };
-        }
-        return result.state === "opened_on_web"
-          ? { ok: true, view, handoff: { handoffID: result.handoffID, expiresAtMs: result.expiresAtMs, url: result.url } }
-          : { ok: true, view, handoff: { handoffID: result.handoffID, expiresAtMs: result.expiresAtMs } };
-      }
+      case "review_year":
+        return review(message.action);
       default:
         return { ok: false, error: "unknown_action" };
     }
@@ -514,6 +653,10 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
       if (message.action === "tab_answer" && typeof message.token === "string") {
         void history.answer(message.token, loadedPageFromTab(message.answer))
           .then(withView).then(sendResponse, () => sendResponse({ wait: 10_000 }));
+        return true;
+      }
+      if (message.action === "tab_review") {
+        void reviewFromPage(pageTab).then(sendResponse, () => sendResponse({ ok: false, error: "unknown_action" }));
         return true;
       }
       if (message.action === "tab_pause") {

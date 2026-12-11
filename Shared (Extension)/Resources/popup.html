@@ -19,9 +19,14 @@
                 <button id="popup-earned-settings-back" type="button"><svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 1.5 1.5 7l5 5.5"/></svg>Back</button>
                 <h1 id="popup-earned-settings-title">Settings</h1>
             </div>
+            <div id="popup-add-stories" class="popup-add-stories" hidden>
+                <p class="popup-add-stories-lead">Bring in stories you’ve already read. You pick what to add in Trace.</p>
+                <div id="popup-add-stories-list" class="popup-earned-extras popup-add-stories-list"></div>
+            </div>
             <div class="popup-earned-scroll">
                 <p id="popup-earned-kicker" class="popup-earned-story-summary" hidden><span id="popup-earned-kicker-icon" aria-hidden="true"></span><span id="popup-earned-kicker-text"></span></p>
                 <div id="popup-earned-heading-row" class="popup-earned-heading-row">
+                    <img class="popup-heading-mark" src="images/trace-icon.svg" alt="" width="20" height="20">
                     <span id="popup-earned-heading-glyph" class="popup-earned-heading-glyph" aria-hidden="true" hidden></span>
                     <h1 id="popup-earned-heading" class="popup-step-heading" tabindex="-1">Checking this story…</h1>
                 </div>
@@ -43,6 +48,11 @@
                     </div>
                     <div id="popup-earned-status-menu" class="popup-earned-status-menu" role="menu" aria-label="Reading status" hidden></div>
                     <p id="popup-earned-status-error" class="popup-earned-status-error" hidden><span id="popup-earned-status-error-glyph" class="popup-earned-status-error-glyph" aria-hidden="true"></span><span id="popup-earned-status-error-text"></span></p>
+                    <button id="popup-earned-open" class="popup-earned-slab" type="button" hidden>Open in Trace</button>
+                    <button id="popup-earned-add-row" class="popup-earned-settings-row" type="button" hidden>
+                        Add stories to Trace
+                        <svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5"/></svg>
+                    </button>
                     <button id="popup-earned-settings-row" class="popup-earned-settings-row" type="button" hidden>
                         Settings
                         <svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5"/></svg>
@@ -82,6 +92,7 @@
         <section class="popup-sheet" aria-labelledby="popup-status">
             <p class="popup-eyebrow" hidden></p>
             <div class="popup-status-row">
+                <img class="popup-heading-mark" src="images/trace-icon.svg" alt="" width="20" height="20">
                 <span id="popup-status-glyph" class="popup-status-glyph" aria-hidden="true" hidden></span>
                 <p id="popup-status" class="popup-status">Checking Trace…</p>
             </div>
@@ -147,8 +158,8 @@
                 >
                     <label class="popup-switch-row" for="pref-auto-track">
                         <span class="popup-switch-copy">
-                            <strong>Automatic progress</strong>
-                            <small>Updates your chapter as you read</small>
+                            <strong>Save as you read</strong>
+                            <small>Saves stories you open and updates your chapter</small>
                         </span>
                         <input type="checkbox" id="pref-auto-track" />
                     </label>
@@ -180,6 +191,19 @@
             </div>
         </details>
         <footer class="popup-footer">
+            <button id="popup-settings-add-row" class="popup-earned-settings-row popup-settings-add-row" type="button" hidden>
+                Add stories to Trace
+                <svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5"/></svg>
+            </button>
+            <div id="popup-sign-out" class="popup-sign-out" hidden>
+                <button id="popup-sign-out-ask" class="popup-sign-out-ask" type="button" aria-describedby="popup-sign-out-note">Sign Safari out of Trace</button>
+                <p id="popup-sign-out-question" class="popup-sign-out-question" tabindex="-1" hidden>Sign Safari out of Trace?</p>
+                <p id="popup-sign-out-note" class="popup-sign-out-note">Stories stop saving in Safari. Your Library stays in the app.</p>
+                <div id="popup-sign-out-confirm" class="popup-sign-out-confirm" hidden>
+                    <button id="popup-sign-out-yes" class="popup-sign-out-yes" type="button">Sign out</button>
+                    <button id="popup-sign-out-cancel" class="popup-sign-out-cancel" type="button">Cancel</button>
+                </div>
+            </div>
             <button
                 id="popup-session-secondary"
                 class="popup-session-secondary"
