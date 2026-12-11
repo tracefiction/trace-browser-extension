@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test, { afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { JSDOM } from "jsdom";
 
 import { ao3HistoryLoopInTab } from "../../.trace-build/extension-runtime/ao3-history-import-runtime.mjs";
@@ -424,6 +425,16 @@ function bar(window) {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+// A reader's own tap. jsdom's click() is untrusted, like a page script's, so
+// mark the event trusted the way the browser does for a real tap.
+const jsdomUtils = createRequire(import.meta.url)("jsdom/lib/jsdom/living/generated/utils.js");
+function tap(button) {
+  const event = new button.ownerDocument.defaultView.MouseEvent("click", { bubbles: true, cancelable: true, composed: true });
+  const impl = jsdomUtils.implForWrapper(event);
+  impl.isTrusted = true;
+  jsdomUtils.implForWrapper(button)._dispatch(impl);
+}
+
 test("reading bar shows progress and its Pause stops the loop", async () => {
   const page = ao3Page([{ wait: 600_000, view: view() }, { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
   try {
@@ -458,7 +469,7 @@ test("reading bar says when the year is ready, and Review sends it", async () =>
       ["Your 2026 stories are ready", "Still reading: page 12 of 31.", "Review", "primary"]);
     assert.ok(shown.close, "and a small × to hide it");
     assert.equal(shown.track, true, "still reading, so the track stays");
-    shown.button.click();
+    tap(shown.button);
     await settle();
     assert.deepEqual(page.sent.map((m) => m.action), ["tab_tick", "tab_review"]);
     shown = bar(page.window);
@@ -503,6 +514,10 @@ test("the bar's Review sends the History, or points at the toolbar", async () =>
     await settle();
     bar(page.window).button.click();
     await settle();
+    assert.deepEqual(page.sent.map((m) => m.action), ["tab_tick"], "a page script's click hands nothing over");
+    assert.equal(bar(page.window).title, "Your History is ready");
+    tap(bar(page.window).button);
+    await settle();
     assert.deepEqual(page.sent.map((m) => m.action), ["tab_tick", "tab_review"]);
     const shown = bar(page.window);
     assert.deepEqual([shown.title, shown.line, shown.button], ["History sent to Trace", "588 stories. You pick what to add in Trace.", null]);
@@ -513,7 +528,7 @@ test("the bar's Review sends the History, or points at the toolbar", async () =>
   try {
     ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000);
     await settle();
-    bar(refused.window).button.click();
+    tap(bar(refused.window).button);
     await settle();
     const shown = bar(refused.window);
     assert.deepEqual([shown.title, shown.line, shown.button.textContent],

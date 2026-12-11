@@ -128,8 +128,11 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     const button = document.createElement("button");
     button.type = "button";
     button.className = "act";
-    button.addEventListener("click", () => {
+    button.addEventListener("click", (event) => {
       if (buttonAction === "review") {
+        // The shadow root is open, so AO3's own scripts could click this.
+        // Only the reader's own tap may hand the History to Trace.
+        if (event.isTrusted !== true) return;
         review();
         return;
       }
