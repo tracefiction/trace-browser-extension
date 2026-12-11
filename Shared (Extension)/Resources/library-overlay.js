@@ -276,6 +276,40 @@
     }
   }
 
+  // The Trace mark: the app icon as a 14 pt glyph, with "Trace" as a small
+  // secondary eyebrow, at the top-left of each card Trace puts on a page, so
+  // the card doesn't read as AO3 or FanFiction.net asking. The path is
+  // images/trace-icon.svg's glyph, rounded for small sizes.
+  var TRACE_MARK_GLYPH = "m1 32l-1-1l0-21l1-2c0-1 0-2 1-3c1-2 3-3 6-4l1 0l2-1l20 0l2 1c1 0 2 0 3 0c0 0 0 0 0 1c0 0-1 0-2 0c-1 0-3 1-4 1c-3 1-5 2-7 3c-1 1-2 2-3 2c-1 1-1 2-2 3c-1 0-1 1-2 1c0 1-1 1-1 1l1 0c1 0 1 0 2-1c2-1 5-3 7-4c6-2 12-3 18-3c6 0 12 0 18 2c5 1 10 3 15 5c2 1 4 3 6 4c0 0 1 0 1 1l1 0l0 8l-1 0c0 0-1-1-2-1c-1-1-2-2-3-3c-2-1-4-2-6-3c-5-3-10-4-15-6c-3 0-6-1-8-1c-4 0-7 0-10 0c-6 0-11 2-16 4c-4 2-9 4-13 7c-1 2-3 3-5 5c-1 1-1 2-2 3c-1 1-2 2-2 2zm82-19c-1 0-1-1-2-1c-1-1-1-1-2-1c-1-1-3-2-4-3c-3-1-6-2-9-3c-3 0-6-1-9-2c-2 0-4 0-6-1l-1 0c-1 0-1 0-1 0c0 0 0-1 1-1c1 0 2 0 3 0l2-1l19 0l1 1c1 0 3 0 3 0c2 1 3 2 4 3c0 1 1 1 1 2l1 2l0 5l-1 0zm-82 36l-1-1l0-9l1-2c0 0 1-1 1-2c3-3 5-5 8-8c7-5 14-9 22-11c10-2 20-1 29 2c5 1 9 3 13 5c1 1 3 2 5 3c2 1 3 2 4 4l1 1l0 6l-1 0c-1 1-1 0-2-1c-1 0-2-1-3-2c-3-3-6-5-10-7c-8-4-18-7-28-6c-8 1-17 5-24 11c-3 2-6 5-8 8c-2 2-3 3-4 5c-1 1-1 1-2 2c0 1-1 2-1 2zm0 24l-1 0l0-13l1-2c0-1 0-1 1-2c2-4 4-8 7-11c5-7 12-13 20-17c6-2 11-3 17-3c5 1 10 2 14 4c5 2 9 4 13 6c2 2 4 3 6 4c2 2 3 2 4 4l1 1l0 7l-1 0l-1 0c-1-1-3-3-5-5c-3-3-7-5-11-7c-4-2-9-5-13-6c-6-1-11-1-17 0c-8 2-16 8-22 16c-3 3-5 7-7 11c-1 3-2 5-3 7c-1 1-1 2-2 3c-1 2-1 3-1 3zm0 36l-1 0l0-20l1-2c1-6 3-12 6-17c4-10 10-20 19-27c5-3 11-6 17-6c6-1 13 2 19 4c4 3 9 6 13 9c2 2 4 4 6 6c1 1 1 2 2 3l1 1l0 10l-1 0c0 0 0 0-1 0c0 0 0-1-1-1c-1-2-1-3-2-5c-1-1-2-2-3-3c-3-4-7-8-12-10c-2-2-5-3-7-4c-3-2-6-3-9-3c-3-1-7-1-10 0c-3 1-5 3-7 4c-9 7-15 16-19 27c-3 5-5 11-7 17c-1 3-1 6-2 9c0 1-1 3-1 5c-1 1-1 3-1 3zm3 29c-1 1-3-1-3-2l-1-1l0-7l1-1c0-2 1-4 1-6c2-8 4-15 6-23c2-6 4-13 7-20c3-6 6-12 10-17c4-6 9-11 15-12c4-1 8 0 12 1c3 1 6 2 9 4c5 4 10 8 14 13c2 2 4 5 5 8c1 2 2 3 3 5l1 2l0 15l-1-1c-2-4-3-7-5-10c-2-6-6-12-10-17c-4-4-9-9-15-11c-4-2-8-4-11-3c-3 1-6 3-8 5c-5 5-9 11-12 17c-2 6-5 12-7 19c-2 7-3 14-5 21c-1 4-2 7-3 11c0 2-1 3-1 5c0 1 0 2-1 3c0 1 0 2-1 2zm77 0c-1 1-3 0-5-2c-2-1-3-2-5-3c-1 0-3-1-4-2c-2-1-3-2-4-4c-3-6-6-13-9-20c-1-3-3-6-4-9c-1-2-2-3-3-5c-2-1-4-1-5-1c-4 0-6 4-7 7c-1 4-1 8-2 11c-1 4-2 9-2 12c0 1 0 2 0 2c-1 1-2 1-3 1c-2 1-3 2-4 3c-1 0-1 0-2 0l1-1c0-1 1-2 1-3c0-2 1-4 1-6c1-4 2-8 3-12c1-4 2-8 3-11c1-4 3-7 5-9c2-1 4-2 6-2c2 0 4 1 5 2c3 2 5 5 7 8c4 6 6 13 9 20c1 3 3 6 5 9c3 3 5 5 8 7c1 0 0-1 0-1c-1-1-1-2-2-3c-1-1-2-3-2-4c-2-4-4-7-5-10c-2-3-3-7-5-10c-1-3-2-6-4-9c-2-3-3-6-6-9c-2-3-6-5-9-5c-4-1-8 1-10 4c-3 2-4 5-6 9c-1 3-2 7-3 11c-1 4-2 8-3 12c0 3-1 7-2 11c0 1 0 2 0 3c-1 1-1 1-1 2c-1 1-3 2-5 3c-1 0-3 2-5 2l-1 0l1 0c1-1 1-1 2-2c1-3 2-7 3-11c2-8 4-15 6-23c1-7 4-14 8-20c2-4 3-10 6-13c1-1 2-3 3-4c3-3 7-3 11-2c3 0 7 2 10 4c5 4 10 10 13 16c2 3 4 6 5 9c2 4 3 7 5 10c0 2 1 4 2 5c0 1 1 1 1 2l1 1l0 12l-1 0c-1 0-1-1-2-2c-2-3-4-7-5-10c-1-2-2-4-2-5c-1-2-2-4-2-5c-3-7-6-13-11-19c-4-6-9-11-16-12c-2 0-4 0-6 1c-1 1-2 2-3 4c-1 0-2 1-2 2l1 0c2-1 3-1 5-2c4-1 8 1 11 3c3 2 5 4 7 7c4 5 7 12 10 19c3 6 5 13 9 19c1 1 2 3 3 4c1 0 2 0 2 1c1 0 1 1 1 2l1 1l0 7l-1 1c0 1-1 2-1 2zm-22-12c0 0-1 0-2-1c0 0-1 0-1-1c-1 0-2-1-3-1c-2-1-4-2-5-4c-2-1-2-4-3-6c0-1-1-2-1-4c0 0 0-1-1-1c0 0 0 0 0 1c-1 2 0 5 0 8c0 0 1 0 0 0c0 1 0 1 0 1c-1 0-1 0-2 0c-1 1-2 1-2 2c-1 0-3 1-4 1c0 0 0 1 0 0c-1 0-1 0 0-1c0-2 1-4 1-7c1-1 1-4 2-6c1-2 0-5 1-7c1-1 2-2 3-3c0 0 1 0 2 1c2 1 3 3 3 5c2 4 4 8 6 12c1 2 2 4 3 5c0 2 1 3 2 4c1 1 1 2 1 2z";
+
+  function traceMarkEyebrow() {
+    var ns = "http://www.w3.org/2000/svg";
+    var row = document.createElement("div");
+    row.setAttribute("data-trace-mark", "1");
+    row.style.cssText = "display:flex;align-items:center;gap:6px;margin:0 0 6px;padding:0;color:var(--trace-page-secondary);font:600 calc(12px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;letter-spacing:0;text-transform:none";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "-73.5 -46 231 231");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.cssText = "display:block;flex:0 0 auto;width:14px;height:14px";
+    var field = document.createElementNS(ns, "rect");
+    field.setAttribute("x", "-73.5");
+    field.setAttribute("y", "-46");
+    field.setAttribute("width", "231");
+    field.setAttribute("height", "231");
+    field.setAttribute("rx", "43");
+    field.setAttribute("fill", "#C24C22");
+    var glyph = document.createElementNS(ns, "path");
+    glyph.setAttribute("fill", "#FBF3EA");
+    glyph.setAttribute("d", TRACE_MARK_GLYPH);
+    svg.appendChild(field);
+    svg.appendChild(glyph);
+    var name = document.createElement("span");
+    name.textContent = "Trace";
+    row.appendChild(svg);
+    row.appendChild(name);
+    return row;
+  }
+
   function configureCapacityLink(link, kind) {
     if (isIosSafari()) {
       link.href = kind === "upgrade" ? TRACE_IOS_APP_UNLIMITED_URL : TRACE_IOS_APP_LIBRARY_URL;
@@ -288,12 +322,48 @@
     link.rel = "noopener noreferrer";
   }
 
-  function showCapacityRecoveryNotice(capacity, force) {
+  // The Library-full card says "This story wasn’t added" only when a save on
+  // this page was just refused. The daily (or weekly, after "Not now")
+  // reminder after an earlier refusal says the Library is full instead.
+  function capacityNoticeCopy(reason) {
+    if (reason === "reminder") {
+      return {
+        title: "Your Library is full",
+        body: "New stories won’t be added until you make room or get Trace Unlimited.",
+        announce: "Your Library is full.",
+      };
+    }
+    return {
+      title: "This story wasn’t added",
+      body: "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.",
+      announce: "This story wasn’t added. Your Library is full.",
+    };
+  }
+
+  function applyCapacityNoticeCopy(notice, reason) {
+    var copy = capacityNoticeCopy(reason);
+    notice.setAttribute("data-trace-capacity-reason", reason === "reminder" ? "reminder" : "refused");
+    var title = notice.querySelector("[data-trace-capacity-title]");
+    var body = notice.querySelector("[data-trace-capacity-copy]");
+    if (title) title.textContent = copy.title;
+    if (body) body.textContent = copy.body;
+    return copy;
+  }
+
+  function showCapacityRecoveryNotice(capacity, force, reason) {
   traceRefreshPageTokens();
     if (!force && !(capacity && capacity.blocked === true && capacity.prompt === true)) {
       return;
     }
-    if (document.querySelector("[" + CAPACITY_NOTICE_ATTR + "]")) return;
+    var shownNotice = document.querySelector("[" + CAPACITY_NOTICE_ATTR + "]");
+    if (shownNotice) {
+      // A save refused while the reminder is up turns it into the refusal.
+      if (reason !== "reminder" && shownNotice.getAttribute("data-trace-capacity-reason") === "reminder") {
+        var upgraded = applyCapacityNoticeCopy(shownNotice, "refused");
+        if (typeof announceListingSurface === "function") announceListingSurface(upgraded.announce);
+      }
+      return;
+    }
     var notice = document.createElement("section");
     notice.setAttribute(CAPACITY_NOTICE_ATTR, "1");
     notice.setAttribute("aria-label", "Library full");
@@ -313,10 +383,10 @@
       "font-family:-apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif",
     ].join(";");
     var title = document.createElement("h2");
-    title.textContent = "This story wasn’t added";
+    title.setAttribute("data-trace-capacity-title", "1");
     title.style.cssText = "margin:0;font:600 calc(17px*var(--trace-page-scale,1))/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
     var copy = document.createElement("p");
-    copy.textContent = "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.";
+    copy.setAttribute("data-trace-capacity-copy", "1");
     copy.style.cssText = "margin:4px 0 2px;font:400 calc(13px*var(--trace-page-scale,1))/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
     var actions = document.createElement("div");
     actions.style.cssText = "display:flex;align-items:center;gap:4px 16px";
@@ -344,12 +414,14 @@
     actions.appendChild(upgrade);
     actions.appendChild(manage);
     actions.appendChild(dismiss);
+    notice.appendChild(traceMarkEyebrow());
     notice.appendChild(title);
     notice.appendChild(copy);
     notice.appendChild(actions);
+    var noticeCopy = applyCapacityNoticeCopy(notice, reason);
     (document.body || document.documentElement).appendChild(notice);
     positionPageNotices();
-    if (typeof announceListingSurface === "function") announceListingSurface("This story wasn’t added. Your Library is full.");
+    if (typeof announceListingSurface === "function") announceListingSurface(noticeCopy.announce);
     acknowledgeCapacityRecovery("shown");
   }
 
@@ -428,7 +500,25 @@ function traceHostPageTokens() {
     return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
   });
   var luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
-  return luminance < 0.18 ? dark : light;
+  var tone = luminance < 0.18 ? dark : light;
+  // Increase Contrast (prefers-contrast: more), as in the popup: control
+  // edges darken (light #6B7681, 4.6:1 on white; dark #9AA3AE, 7.2:1 on the
+  // dark surface) and secondary and tertiary ink take the app's Increase
+  // Contrast greys (#4A5561; dark #CBD2DA and #B8C0CA). Dividers stay.
+  if (tracePrefersMoreContrast()) {
+    tone.control = tone === dark ? "#9AA3AE" : "#6B7681";
+    tone.secondary = tone === dark ? "#CBD2DA" : "#4A5561";
+    tone.tertiary = tone === dark ? "#B8C0CA" : "#4A5561";
+  }
+  return tone;
+}
+
+function tracePrefersMoreContrast() {
+  try {
+    return !!(window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches);
+  } catch (_) {
+    return false;
+  }
 }
 
 // iOS only: the reader's text size as a multiple of the default 17 px system
@@ -808,7 +898,8 @@ function traceRefreshPageTokens() {
       return { fg: OVERLAY_TONES.rust, border: OVERLAY_TONES.rustLine };
     }
     if (kind === "full") {
-      return { fg: OVERLAY_TONES.rust, border: OVERLAY_TONES.rustLine };
+      // A plan limit, not an error: secondary ink, not red.
+      return { fg: OVERLAY_TONES.ink3, border: OVERLAY_TONES.mutedLine };
     }
     if (kind === "saved") {
       return { fg: OVERLAY_TONES.forest, border: OVERLAY_TONES.forestLine };
@@ -906,6 +997,36 @@ function traceRefreshPageTokens() {
     removeWrapChildren(btn);
     if (icon) btn.appendChild(traceIconEl(icon));
     btn.appendChild(document.createTextNode(text));
+  }
+
+  // The failed "+ Add to Trace" when the Library is full: same text action,
+  // in secondary ink with an info glyph. Tapping it explains the limit.
+  function setQuickAddLibraryFull(btn) {
+    btn.style.cssText = quickAddStyle("full");
+    removeWrapChildren(btn);
+    var info = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    info.setAttribute("viewBox", "0 0 14 14");
+    info.setAttribute("fill", "none");
+    info.setAttribute("stroke", "currentColor");
+    info.setAttribute("stroke-width", "1.4");
+    info.setAttribute("stroke-linecap", "round");
+    info.setAttribute("aria-hidden", "true");
+    info.style.cssText = "display:block;flex:0 0 auto;width:12px;height:12px";
+    var ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    ring.setAttribute("cx", "7");
+    ring.setAttribute("cy", "7");
+    ring.setAttribute("r", "5.8");
+    info.appendChild(ring);
+    var stem = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    stem.setAttribute("d", "M7 6.3v3.6M7 4.3v.1");
+    info.appendChild(stem);
+    var label = document.createElement("span");
+    label.textContent = "Library full";
+    btn.appendChild(info);
+    btn.appendChild(label);
+    btn.title = "Your Library is full. See Trace Unlimited for no limit.";
+    btn.setAttribute("aria-label", "Library full. This story wasn’t added.");
+    btn.setAttribute("data-trace-capacity-blocked", "1");
   }
 
   function setInlineStatusContent(btn, status) {
@@ -3976,7 +4097,7 @@ function traceRefreshPageTokens() {
       e.stopPropagation();
       if (btn.disabled) return;
       if (btn.getAttribute("data-trace-capacity-blocked") === "1") {
-        showCapacityRecoveryNotice(null, true);
+        showCapacityRecoveryNotice(null, true, "refused");
         return;
       }
 
@@ -4103,12 +4224,9 @@ function traceRefreshPageTokens() {
             btn.disabled = true;
             scheduleRun(250);
           } else if (response.error === "free_limit_reached") {
-            btn.style.cssText = quickAddStyle("full");
-            btn.textContent = "Full";
-            btn.title = "Your Library is full. See Trace Unlimited for no limit.";
-            btn.setAttribute("data-trace-capacity-blocked", "1");
+            setQuickAddLibraryFull(btn);
             btn.disabled = false;
-            showCapacityRecoveryNotice(response.capacity, true);
+            showCapacityRecoveryNotice(response.capacity, true, "refused");
           } else if (response.error === "not_authenticated" || response.error === "auth_expired") {
             setQuickAddAuthAction(btn, response.error);
           } else {
@@ -4546,10 +4664,15 @@ function traceRefreshPageTokens() {
               }
               projectionRetryAttempt = 0;
               var snapshot = response.snapshot || { state: "signed_out" };
-              showCapacityRecoveryNotice(
-                response.projection && response.projection.capacity,
-                false,
-              );
+              // A story page's own script owns its reminder: it knows
+              // whether that story is already in the Library.
+              if (!isSingleWorkPage()) {
+                showCapacityRecoveryNotice(
+                  response.projection && response.projection.capacity,
+                  false,
+                  "reminder",
+                );
+              }
               renderProjection({
                 prefLibraryInlayEnabled:
                   preferences && preferences.prefLibraryInlayEnabled,

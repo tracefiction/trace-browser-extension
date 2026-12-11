@@ -2581,6 +2581,7 @@ function createStoryAutoTrackPendingHarness(options = {}) {
     },
   };
 
+  if (options.incognito) chrome.extension = { inIncognitoContext: true };
   if (options.scopedStorageContext === false) {
     dom.window.chrome = chrome;
     dom.window.browser = chrome;
@@ -7412,7 +7413,9 @@ function createStoryReturnHarness(options = {}) {
         cb({ ok: false, error: "runtime_unavailable" });
         return true;
       }
-      cb(connectedProjection(options.entries || { [RETURN_WORK_KEY]: RETURN_ENTRY }));
+      const reply = connectedProjection(options.entries || { [RETURN_WORK_KEY]: RETURN_ENTRY });
+      if (options.capacity) reply.projection.capacity = options.capacity;
+      cb(reply);
       return true;
     },
   }, options.harness || {}));
@@ -7615,6 +7618,138 @@ test("a manual add at the Free limit opens the sheet to explain", async () => {
   await settle(40);
   assert.equal(h.sheet().getAttribute("data-trace-open"), "1");
   assert.match(h.sheet().textContent || "", /wasn’t added/i);
+});
+
+function capacityNotice(h) {
+  return h.dom.window.document.querySelector("[data-trace-capacity-notice]");
+}
+
+test("the Library-full reminder says the Library is full, not that this story wasn’t added", async () => {
+  const h = createStoryReturnHarness({ entries: {}, capacity: { blocked: true, prompt: true } });
+  await waitForHandleState(h, "add");
+  const notice = capacityNotice(h);
+  assert.ok(notice, "the reminder is due and the story isn't in the Library");
+  assert.equal(notice.getAttribute("data-trace-capacity-reason"), "reminder");
+  assert.equal(notice.querySelector("h2").textContent, "Your Library is full");
+  assert.equal(
+    notice.querySelector("p").textContent,
+    "New stories won’t be added until you make room or get Trace Unlimited.",
+  );
+  assert.doesNotMatch(notice.textContent || "", /wasn’t added/);
+  assert.deepEqual(
+    Array.from(notice.querySelectorAll("a, button")).map((node) => node.textContent),
+    ["See Trace Unlimited", "Open Library", "Not now"],
+    "the reminder keeps its actions",
+  );
+  const mark = notice.querySelector("[data-trace-mark]");
+  assert.ok(mark, "the card carries the Trace mark");
+  assert.equal(mark.textContent, "Trace");
+  assert.equal(notice.firstElementChild, mark, "at its top-left");
+  assert.ok(h.sent.some((message) =>
+    message.type === "TRACE_CAPACITY_RECOVERY_ACKNOWLEDGE" && message.action === "shown"));
+});
+
+test("no Library-full reminder on a story that's already in the Library", async () => {
+  const h = createStoryReturnHarness({ capacity: { blocked: true, prompt: true } });
+  await waitForHandleState(h, "status");
+  await settle(20);
+  assert.equal(capacityNotice(h), null);
+  assert.ok(!h.sent.some((message) => message.type === "TRACE_CAPACITY_RECOVERY_ACKNOWLEDGE"),
+    "the reminder isn't counted as shown");
+});
+
+test("a save refused on the page turns the reminder into “This story wasn’t added”", async () => {
+  const capacity = { blocked: true, prompt: true };
+  const h = createStoryReturnHarness({
+    entries: {},
+    capacity,
+    harness: {
+      store: { prefAutoTrackEnabled: true },
+      autoTrackResponse: { ok: false, error: "free_limit_reached", capacity },
+    },
+  });
+  await waitForHandleState(h, "full");
+  const notices = h.dom.window.document.querySelectorAll("[data-trace-capacity-notice]");
+  assert.equal(notices.length, 1, "one card");
+  assert.equal(notices[0].getAttribute("data-trace-capacity-reason"), "refused");
+  assert.equal(notices[0].querySelector("h2").textContent, "This story wasn’t added");
+  assert.match(notices[0].querySelector("p").textContent, /^Your Library is full, and nothing you’ve saved is removed\./);
+});
+
+test("the full handle reads Library full in secondary ink, with an info glyph and its chevron", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: {
+      store: { prefAutoTrackEnabled: true },
+      autoTrackResponse: { ok: false, error: "free_limit_reached" },
+    },
+  });
+  await waitForHandleState(h, "full");
+  const handle = h.handle();
+  assert.equal(handle.textContent, "Library full");
+  assert.equal(handle.getAttribute("aria-label"), "Trace: Library full");
+  const glyphs = handle.querySelectorAll("svg");
+  assert.equal(glyphs.length, 2, "an info glyph before the label and the chevron after it");
+  assert.ok(glyphs[0].querySelector("circle"), "the first is the info glyph");
+  assert.equal(handle.lastElementChild.querySelector("svg path").getAttribute("d"), "M1 1.5 5 5.5l4-4");
+  assert.doesNotMatch(handle.innerHTML, /trace-page-warning/, "not the warning red");
+  assert.match(handle.innerHTML, /trace-page-secondary/);
+});
+
+test("Private Browsing: no automatic save, and the handle offers + Add to Trace", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: { incognito: true, store: { prefAutoTrackEnabled: true } },
+  });
+  await waitForHandleState(h, "add");
+  await settle(40);
+  assert.equal(h.handle().textContent, "+ Add to Trace");
+  assert.equal(h.handle().title, "Private Browsing: Trace saves only when you tap Add.");
+  assert.ok(!h.sent.some((message) =>
+    ["TRACE_AUTO_TRACK", "TRACE_METADATA_BROADCAST"].includes(message.type)), "nothing is sent on its own");
+  h.step = "tap";
+  h.handle().click();
+  await settle(20);
+  assert.ok(h.sent.some((message) => message.type === "TRACE_QUICK_ADD"), "a tap still adds it");
+});
+
+test("Private Browsing: a saved story's place isn't sent, and its sheet says so", async () => {
+  const h = createStoryReturnHarness({
+    harness: { incognito: true, store: { prefAutoTrackEnabled: true } },
+  });
+  await waitForHandleState(h, "status");
+  await settle(40);
+  assert.ok(!h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"), "no progress is sent");
+  h.step = "tap";
+  h.handle().click();
+  await settle(20);
+  const line = h.sheet().querySelector("[data-trace-story-sheet-notice='private-browsing']");
+  assert.ok(line);
+  assert.equal(line.textContent, "Private Browsing: Trace doesn’t save your place here.");
+});
+
+test("outside Private Browsing the same story page saves on its own", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: { store: { prefAutoTrackEnabled: true } },
+  });
+  for (let i = 0; i < 40 && !h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"); i += 1) await settle(5);
+  assert.ok(h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"));
+  assert.equal(h.sheet().querySelector("[data-trace-story-sheet-notice='private-browsing']"), null);
+});
+
+test("a private_browsing reply clears the pending save without an error", () => {
+  const { bindings } = createAutoTrackCollectorHarness({ ok: true, error: "private_browsing" });
+  const item = {
+    src: "ao3",
+    ctx: "story",
+    u: "https://archiveofourown.org/works/99100022",
+    t: "On the Improvement of Kitty Bennet, Who Was Not Consulted",
+    chn: 3,
+    cht: 17,
+  };
+  bindings.sendAutoTrackForStory(item);
+  assert.equal(bindings.optimisticStoryPageEntries()["ao3:99100022"], undefined);
 });
 
 test("FFN mobile hidden-preference auth failures become Connect", () => {
@@ -8858,6 +8993,23 @@ test("page theme follows body, html fallback and dark body", () => {
   dom.window.document.body.style.backgroundColor = "#111";
   traceRefreshPageTokens();
   assert.equal(dom.window.document.body.style.getPropertyValue("--trace-page-surface"), "#121418");
+});
+
+test("Increase Contrast darkens control edges and secondary ink, light and dark", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>");
+  let more = false;
+  dom.window.matchMedia = (query) => ({ matches: more && /prefers-contrast:\s*more/.test(query), media: query });
+  const { traceHostPageTokens } = createCollectorBindings(dom);
+  assert.equal(traceHostPageTokens().control, "#D8E0E7");
+  assert.equal(traceHostPageTokens().secondary, "#5F6B76");
+  more = true;
+  const light = traceHostPageTokens();
+  assert.deepEqual([light.control, light.secondary, light.tertiary, light.rule], ["#6B7681", "#4A5561", "#4A5561", "#D8E0E7"]);
+  dom.window.document.body.style.backgroundColor = "#111";
+  const dark = traceHostPageTokens();
+  assert.deepEqual([dark.control, dark.secondary, dark.tertiary, dark.rule], ["#9AA3AE", "#CBD2DA", "#B8C0CA", "#212429"]);
+  more = false;
+  assert.equal(traceHostPageTokens().control, "#686D75", "the default look is unchanged");
 });
 
 function chapterKeptHarness(count, { firstNote = true, autoTrack = true, hidden = false } = {}) {

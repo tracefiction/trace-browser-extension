@@ -73,6 +73,19 @@ function tracePageManualMode() {
   return globalThis.TRACE_PAGE_MANUAL_MODE === true;
 }
 
+// Private Browsing tabs (once the reader allows Trace there): nothing is
+// saved or moved on its own. "+ Add to Trace" and the sheet still work.
+var TRACE_PRIVATE_BROWSING_ADD_LINE = "Private Browsing: Trace saves only when you tap Add.";
+var TRACE_PRIVATE_BROWSING_PLACE_LINE = "Private Browsing: Trace doesn’t save your place here.";
+
+function traceInPrivateBrowsing() {
+  try {
+    return !!(ext && ext.extension && ext.extension.inIncognitoContext === true);
+  } catch (_) {
+    return false;
+  }
+}
+
 var TRACE_MANUAL_MODE_HELD_MESSAGES = [
   "TRACE_AUTO_TRACK",
   "TRACE_ARCHIVE_SEEN",
@@ -319,6 +332,40 @@ function traceIsIosSafari() {
   }
 }
 
+// The Trace mark: the app icon as a 14 pt glyph, with "Trace" as a small
+// secondary eyebrow, at the top-left of each card Trace puts on a page, so
+// the card doesn't read as AO3 or FanFiction.net asking. The path is
+// images/trace-icon.svg's glyph, rounded for small sizes.
+var TRACE_MARK_GLYPH = "m1 32l-1-1l0-21l1-2c0-1 0-2 1-3c1-2 3-3 6-4l1 0l2-1l20 0l2 1c1 0 2 0 3 0c0 0 0 0 0 1c0 0-1 0-2 0c-1 0-3 1-4 1c-3 1-5 2-7 3c-1 1-2 2-3 2c-1 1-1 2-2 3c-1 0-1 1-2 1c0 1-1 1-1 1l1 0c1 0 1 0 2-1c2-1 5-3 7-4c6-2 12-3 18-3c6 0 12 0 18 2c5 1 10 3 15 5c2 1 4 3 6 4c0 0 1 0 1 1l1 0l0 8l-1 0c0 0-1-1-2-1c-1-1-2-2-3-3c-2-1-4-2-6-3c-5-3-10-4-15-6c-3 0-6-1-8-1c-4 0-7 0-10 0c-6 0-11 2-16 4c-4 2-9 4-13 7c-1 2-3 3-5 5c-1 1-1 2-2 3c-1 1-2 2-2 2zm82-19c-1 0-1-1-2-1c-1-1-1-1-2-1c-1-1-3-2-4-3c-3-1-6-2-9-3c-3 0-6-1-9-2c-2 0-4 0-6-1l-1 0c-1 0-1 0-1 0c0 0 0-1 1-1c1 0 2 0 3 0l2-1l19 0l1 1c1 0 3 0 3 0c2 1 3 2 4 3c0 1 1 1 1 2l1 2l0 5l-1 0zm-82 36l-1-1l0-9l1-2c0 0 1-1 1-2c3-3 5-5 8-8c7-5 14-9 22-11c10-2 20-1 29 2c5 1 9 3 13 5c1 1 3 2 5 3c2 1 3 2 4 4l1 1l0 6l-1 0c-1 1-1 0-2-1c-1 0-2-1-3-2c-3-3-6-5-10-7c-8-4-18-7-28-6c-8 1-17 5-24 11c-3 2-6 5-8 8c-2 2-3 3-4 5c-1 1-1 1-2 2c0 1-1 2-1 2zm0 24l-1 0l0-13l1-2c0-1 0-1 1-2c2-4 4-8 7-11c5-7 12-13 20-17c6-2 11-3 17-3c5 1 10 2 14 4c5 2 9 4 13 6c2 2 4 3 6 4c2 2 3 2 4 4l1 1l0 7l-1 0l-1 0c-1-1-3-3-5-5c-3-3-7-5-11-7c-4-2-9-5-13-6c-6-1-11-1-17 0c-8 2-16 8-22 16c-3 3-5 7-7 11c-1 3-2 5-3 7c-1 1-1 2-2 3c-1 2-1 3-1 3zm0 36l-1 0l0-20l1-2c1-6 3-12 6-17c4-10 10-20 19-27c5-3 11-6 17-6c6-1 13 2 19 4c4 3 9 6 13 9c2 2 4 4 6 6c1 1 1 2 2 3l1 1l0 10l-1 0c0 0 0 0-1 0c0 0 0-1-1-1c-1-2-1-3-2-5c-1-1-2-2-3-3c-3-4-7-8-12-10c-2-2-5-3-7-4c-3-2-6-3-9-3c-3-1-7-1-10 0c-3 1-5 3-7 4c-9 7-15 16-19 27c-3 5-5 11-7 17c-1 3-1 6-2 9c0 1-1 3-1 5c-1 1-1 3-1 3zm3 29c-1 1-3-1-3-2l-1-1l0-7l1-1c0-2 1-4 1-6c2-8 4-15 6-23c2-6 4-13 7-20c3-6 6-12 10-17c4-6 9-11 15-12c4-1 8 0 12 1c3 1 6 2 9 4c5 4 10 8 14 13c2 2 4 5 5 8c1 2 2 3 3 5l1 2l0 15l-1-1c-2-4-3-7-5-10c-2-6-6-12-10-17c-4-4-9-9-15-11c-4-2-8-4-11-3c-3 1-6 3-8 5c-5 5-9 11-12 17c-2 6-5 12-7 19c-2 7-3 14-5 21c-1 4-2 7-3 11c0 2-1 3-1 5c0 1 0 2-1 3c0 1 0 2-1 2zm77 0c-1 1-3 0-5-2c-2-1-3-2-5-3c-1 0-3-1-4-2c-2-1-3-2-4-4c-3-6-6-13-9-20c-1-3-3-6-4-9c-1-2-2-3-3-5c-2-1-4-1-5-1c-4 0-6 4-7 7c-1 4-1 8-2 11c-1 4-2 9-2 12c0 1 0 2 0 2c-1 1-2 1-3 1c-2 1-3 2-4 3c-1 0-1 0-2 0l1-1c0-1 1-2 1-3c0-2 1-4 1-6c1-4 2-8 3-12c1-4 2-8 3-11c1-4 3-7 5-9c2-1 4-2 6-2c2 0 4 1 5 2c3 2 5 5 7 8c4 6 6 13 9 20c1 3 3 6 5 9c3 3 5 5 8 7c1 0 0-1 0-1c-1-1-1-2-2-3c-1-1-2-3-2-4c-2-4-4-7-5-10c-2-3-3-7-5-10c-1-3-2-6-4-9c-2-3-3-6-6-9c-2-3-6-5-9-5c-4-1-8 1-10 4c-3 2-4 5-6 9c-1 3-2 7-3 11c-1 4-2 8-3 12c0 3-1 7-2 11c0 1 0 2 0 3c-1 1-1 1-1 2c-1 1-3 2-5 3c-1 0-3 2-5 2l-1 0l1 0c1-1 1-1 2-2c1-3 2-7 3-11c2-8 4-15 6-23c1-7 4-14 8-20c2-4 3-10 6-13c1-1 2-3 3-4c3-3 7-3 11-2c3 0 7 2 10 4c5 4 10 10 13 16c2 3 4 6 5 9c2 4 3 7 5 10c0 2 1 4 2 5c0 1 1 1 1 2l1 1l0 12l-1 0c-1 0-1-1-2-2c-2-3-4-7-5-10c-1-2-2-4-2-5c-1-2-2-4-2-5c-3-7-6-13-11-19c-4-6-9-11-16-12c-2 0-4 0-6 1c-1 1-2 2-3 4c-1 0-2 1-2 2l1 0c2-1 3-1 5-2c4-1 8 1 11 3c3 2 5 4 7 7c4 5 7 12 10 19c3 6 5 13 9 19c1 1 2 3 3 4c1 0 2 0 2 1c1 0 1 1 1 2l1 1l0 7l-1 1c0 1-1 2-1 2zm-22-12c0 0-1 0-2-1c0 0-1 0-1-1c-1 0-2-1-3-1c-2-1-4-2-5-4c-2-1-2-4-3-6c0-1-1-2-1-4c0 0 0-1-1-1c0 0 0 0 0 1c-1 2 0 5 0 8c0 0 1 0 0 0c0 1 0 1 0 1c-1 0-1 0-2 0c-1 1-2 1-2 2c-1 0-3 1-4 1c0 0 0 1 0 0c-1 0-1 0 0-1c0-2 1-4 1-7c1-1 1-4 2-6c1-2 0-5 1-7c1-1 2-2 3-3c0 0 1 0 2 1c2 1 3 3 3 5c2 4 4 8 6 12c1 2 2 4 3 5c0 2 1 3 2 4c1 1 1 2 1 2z";
+
+function traceMarkEyebrow() {
+  var ns = "http://www.w3.org/2000/svg";
+  var row = document.createElement("div");
+  row.setAttribute("data-trace-mark", "1");
+  row.style.cssText = "display:flex;align-items:center;gap:6px;margin:0 0 6px;padding:0;color:var(--trace-page-secondary);font:600 calc(12px*var(--trace-page-scale,1))/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;letter-spacing:0;text-transform:none";
+  var svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "-73.5 -46 231 231");
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.cssText = "display:block;flex:0 0 auto;width:14px;height:14px";
+  var field = document.createElementNS(ns, "rect");
+  field.setAttribute("x", "-73.5");
+  field.setAttribute("y", "-46");
+  field.setAttribute("width", "231");
+  field.setAttribute("height", "231");
+  field.setAttribute("rx", "43");
+  field.setAttribute("fill", "#C24C22");
+  var glyph = document.createElementNS(ns, "path");
+  glyph.setAttribute("fill", "#FBF3EA");
+  glyph.setAttribute("d", TRACE_MARK_GLYPH);
+  svg.appendChild(field);
+  svg.appendChild(glyph);
+  var name = document.createElement("span");
+  name.textContent = "Trace";
+  row.appendChild(svg);
+  row.appendChild(name);
+  return row;
+}
+
 function configureCapacityLink(link, kind) {
   if (traceIsIosSafari()) {
     link.href = kind === "upgrade" ? TRACE_IOS_APP_UNLIMITED_URL : TRACE_IOS_APP_LIBRARY_URL;
@@ -331,12 +378,55 @@ function configureCapacityLink(link, kind) {
   link.rel = "noopener noreferrer";
 }
 
-function showCapacityRecoveryNotice(capacity, force) {
+// The Library-full card says "This story wasn’t added" only when a save on
+// this page was just refused. The daily (or weekly, after "Not now") reminder
+// that follows an earlier refusal says the Library is full instead.
+function capacityNoticeCopy(reason) {
+  if (reason === "reminder") {
+    return {
+      title: "Your Library is full",
+      body: "New stories won’t be added until you make room or get Trace Unlimited.",
+      announce: "Your Library is full.",
+    };
+  }
+  return {
+    title: "This story wasn’t added",
+    body: "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.",
+    announce: "This story wasn’t added. Your Library is full.",
+  };
+}
+
+// The reminder is due once the account says so, but never on the page of a
+// story that's already in the Library.
+function capacityReminderDue(capacity, storyEntry) {
+  if (!(capacity && capacity.blocked === true && capacity.prompt === true)) return false;
+  return !(storyEntry && (storyEntry.entryId || entryStatus(storyEntry)));
+}
+
+function applyCapacityNoticeCopy(notice, reason) {
+  var copy = capacityNoticeCopy(reason);
+  notice.setAttribute("data-trace-capacity-reason", reason === "reminder" ? "reminder" : "refused");
+  var title = notice.querySelector("[data-trace-capacity-title]");
+  var body = notice.querySelector("[data-trace-capacity-copy]");
+  if (title) title.textContent = copy.title;
+  if (body) body.textContent = copy.body;
+  return copy;
+}
+
+function showCapacityRecoveryNotice(capacity, force, reason) {
   traceRefreshPageTokens();
   if (!force && !(capacity && capacity.blocked === true && capacity.prompt === true)) {
     return;
   }
-  if (document.querySelector("[" + TRACE_CAPACITY_NOTICE_ATTR + "]")) return;
+  var shownNotice = document.querySelector("[" + TRACE_CAPACITY_NOTICE_ATTR + "]");
+  if (shownNotice) {
+    // A save refused while the reminder is up turns it into the refusal.
+    if (reason !== "reminder" && shownNotice.getAttribute("data-trace-capacity-reason") === "reminder") {
+      var upgraded = applyCapacityNoticeCopy(shownNotice, "refused");
+      if (typeof announceStorySheet === "function") announceStorySheet(upgraded.announce);
+    }
+    return;
+  }
 
   var notice = document.createElement("section");
   notice.setAttribute(TRACE_CAPACITY_NOTICE_ATTR, "1");
@@ -358,10 +448,10 @@ function showCapacityRecoveryNotice(capacity, force) {
   ].join(";");
 
     var title = document.createElement("h2");
-  title.textContent = "This story wasn’t added";
+  title.setAttribute("data-trace-capacity-title", "1");
   title.style.cssText = "margin:0;font:600 calc(17px*var(--trace-page-scale,1))/1.3 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-ink)";
   var copy = document.createElement("p");
-  copy.textContent = "Your Library is full, and nothing you’ve saved is removed. To add more, remove a story or get Trace Unlimited.";
+  copy.setAttribute("data-trace-capacity-copy", "1");
   copy.style.cssText = "margin:4px 0 2px;font:400 calc(13px*var(--trace-page-scale,1))/1.4 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',Roboto,sans-serif;color:var(--trace-page-secondary)";
   var actions = document.createElement("div");
   actions.style.cssText = "display:flex;align-items:center;gap:4px 16px";
@@ -393,11 +483,13 @@ function showCapacityRecoveryNotice(capacity, force) {
   actions.appendChild(upgrade);
   actions.appendChild(manage);
   actions.appendChild(dismiss);
+  notice.appendChild(traceMarkEyebrow());
   notice.appendChild(title);
   notice.appendChild(copy);
   notice.appendChild(actions);
+  var noticeCopy = applyCapacityNoticeCopy(notice, reason);
   (document.body || document.documentElement).appendChild(notice);
-  if (typeof announceStorySheet === "function") announceStorySheet("This story wasn’t added. Your Library is full.");
+  if (typeof announceStorySheet === "function") announceStorySheet(noticeCopy.announce);
   acknowledgeCapacityRecovery("shown");
 }
 
@@ -1698,7 +1790,7 @@ var AUTO_TRACK_TRANSIENT_RETRY_MS = 1_500;
 var AUTO_TRACK_FAILURE_RECHECK_MS = 4_000;
 
 function sendAutoTrackForStory(validStory, options) {
-  if (tracePageManualMode()) return;
+  if (tracePageManualMode() || traceInPrivateBrowsing()) return;
   var deliveryAttempt =
     options && Number.isInteger(options.deliveryAttempt) ? options.deliveryAttempt : 0;
   var accountGeneration = storyAccountGeneration;
@@ -1767,13 +1859,18 @@ function sendAutoTrackForStory(validStory, options) {
         }, AUTO_TRACK_TRANSIENT_RETRY_MS);
         return;
       }
+      if (response && response.error === "private_browsing") {
+        forgetRecentAutoTrack(validStory);
+        updateAutoTrackFailureForStory(validStory, "private_browsing");
+        return;
+      }
       if (!response || response.ok !== true) {
         if (!(response && response.error === "free_limit_reached")) {
           forgetRecentAutoTrack(validStory);
         }
         updateAutoTrackFailureForStory(validStory, response && response.error);
         if (response && response.error === "free_limit_reached") {
-          showCapacityRecoveryNotice(response.capacity, false);
+          showCapacityRecoveryNotice(response.capacity, false, "refused");
         }
         return;
       }
@@ -2220,7 +2317,7 @@ function updateAutoTrackFailureForStory(item, error) {
   var workKey = overlayWorkKeyFromItem(item);
   if (!workKey) return;
   var prev = optimisticStoryPageEntries[workKey] || {};
-  if (error === "ignored_sender") {
+  if (error === "ignored_sender" || error === "private_browsing") {
     delete optimisticStoryPageEntries[workKey];
     rerenderStoryHandleForWorkKey(workKey);
     return;
@@ -3704,7 +3801,25 @@ function traceHostPageTokens() {
     return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
   });
   var luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
-  return luminance < 0.18 ? dark : light;
+  var tone = luminance < 0.18 ? dark : light;
+  // Increase Contrast (prefers-contrast: more), as in the popup: control
+  // edges darken (light #6B7681, 4.6:1 on white; dark #9AA3AE, 7.2:1 on the
+  // dark surface) and secondary and tertiary ink take the app's Increase
+  // Contrast greys (#4A5561; dark #CBD2DA and #B8C0CA). Dividers stay.
+  if (tracePrefersMoreContrast()) {
+    tone.control = tone === dark ? "#9AA3AE" : "#6B7681";
+    tone.secondary = tone === dark ? "#CBD2DA" : "#4A5561";
+    tone.tertiary = tone === dark ? "#B8C0CA" : "#4A5561";
+  }
+  return tone;
+}
+
+function tracePrefersMoreContrast() {
+  try {
+    return !!(window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches);
+  } catch (_) {
+    return false;
+  }
 }
 
 // iOS only: the reader's text size as a multiple of the default 17 px system
@@ -4257,6 +4372,10 @@ function startDwellTimer(attempt) {
     }
     return;
   }
+  if (traceInPrivateBrowsing()) {
+    clearAutoTrackPendingForStory(validStory);
+    return;
+  }
   if (shouldBroadcastMetadata(validStory)) {
     rememberMetadataBroadcast(validStory);
     sendCollectorMessageBestEffort({
@@ -4397,7 +4516,8 @@ var TRACE_INLINE_THEMES = {
   hidden: { fg: "var(--trace-page-secondary)", label: "var(--trace-page-secondary)", border: "transparent", accent: "var(--trace-page-secondary)", weight: 500 },
   saving: { fg: "var(--trace-page-secondary)", label: "var(--trace-page-secondary)", border: "transparent", accent: "var(--trace-page-secondary)", weight: 500 },
   error: { fg: "var(--trace-page-warning)", label: "var(--trace-page-warning)", border: "transparent", accent: "var(--trace-page-warning)", weight: 500 },
-  full: { fg: "var(--trace-page-warning)", label: "var(--trace-page-warning)", border: "transparent", accent: "var(--trace-page-warning)", weight: 500 },
+  // A plan limit, not an error: secondary ink with an info glyph, not red.
+  full: { fg: "var(--trace-page-secondary)", label: "var(--trace-page-secondary)", border: "transparent", accent: "var(--trace-page-secondary)", weight: 500 },
   READING: { fg: "var(--trace-page-ink)", label: "var(--trace-page-ink)", border: "transparent", accent: TRACE_STATUS_TOKENS.READING.accent, weight: 500 },
   PLANNING: { fg: "var(--trace-page-ink)", label: "var(--trace-page-ink)", border: "transparent", accent: TRACE_STATUS_TOKENS.PLANNING.accent, weight: 500 },
   PAUSED: { fg: "var(--trace-page-ink)", label: "var(--trace-page-ink)", border: "transparent", accent: TRACE_STATUS_TOKENS.PAUSED.accent, weight: 500 },
@@ -4517,6 +4637,26 @@ function createTraceChevronSvg() {
   path.setAttribute("d", "M1 1.5 5 5.5l4-4");
   svg.appendChild(path);
   svg.style.cssText = "display:block;width:10px;height:7px";
+  return svg;
+}
+
+// A small circled "i": marks a plan limit, as opposed to an error.
+function createTraceInfoSvg() {
+  var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 14 14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("aria-hidden", "true");
+  var ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  ring.setAttribute("cx", "7");
+  ring.setAttribute("cy", "7");
+  ring.setAttribute("r", "5.8");
+  svg.appendChild(ring);
+  var stem = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  stem.setAttribute("d", "M7 6.3v3.6M7 4.3v.1");
+  svg.appendChild(stem);
   return svg;
 }
 
@@ -4745,6 +4885,13 @@ function storyHeadline(view) {
   return "Not in Trace";
 }
 
+// What the sheet says in a Private Browsing tab, where nothing saves itself.
+function storyPrivateBrowsingLine(entry) {
+  return entry && (entry.entryId || entryStatus(entry))
+    ? TRACE_PRIVATE_BROWSING_PLACE_LINE
+    : TRACE_PRIVATE_BROWSING_ADD_LINE;
+}
+
 function storyCaption(view) {
   if (awaitingAppLink(view)) {
     return "Open Trace and finish Safari setup there, signing in first if asked. Then come back; nothing has been saved yet.";
@@ -4787,7 +4934,7 @@ function handleDisplay(view) {
     return "Connect";
   }
   if (view.entry && view.entry.__traceAutoTrackPending) return "Adding…";
-  if (view.entry && view.entry.__traceAutoTrackError === "free_limit_reached") return "Full";
+  if (view.entry && view.entry.__traceAutoTrackError === "free_limit_reached") return "Library full";
   if (
     view.entry &&
     (view.entry.__traceAutoTrackError === "auth_expired" ||
@@ -4847,7 +4994,7 @@ function storyHandlePresentation(view) {
     };
   }
   if (entry && entry.__traceAutoTrackError === "free_limit_reached") {
-    return { kind: "full", label: "Full", theme: TRACE_INLINE_THEMES.full, dot: false, spinner: false, status: null, progress: null };
+    return { kind: "full", label: "Library full", icon: "info", theme: TRACE_INLINE_THEMES.full, dot: false, spinner: false, status: null, progress: null };
   }
   if (
     entry &&
@@ -4925,6 +5072,10 @@ function applyStoryInlineHandleState(handle, presentation) {
     spin.style.cssText = traceStoryHandleSpinnerCss();
     spin.appendChild(createTraceSpinnerSvg());
     handle.appendChild(spin);
+  } else if (presentation && presentation.icon === "info") {
+    var info = createTraceInfoSvg();
+    info.style.cssText = "display:block;flex:0 0 auto;width:13px;height:13px;color:" + theme.accent;
+    handle.appendChild(info);
   } else if (presentation && presentation.dot) {
     var dot = document.createElement("span");
     dot.setAttribute("aria-hidden", "true");
@@ -6473,12 +6624,12 @@ function sendQuickAddAction(btn, workKey, addTheme, compact, done) {
         if (compact) {
           applyStoryInlineHandleState(btn, storyHandlePresentation({ hasAuth: true, entry: { __traceAutoTrackError: "free_limit_reached" } }));
         } else {
-          btn.style.cssText = storySheetTextActionCss("var(--trace-page-warning)");
+          btn.style.cssText = storySheetTextActionCss("var(--trace-page-secondary)");
           btn.textContent = "Library full";
         }
         btn.title = "Your Library is full. See Trace Unlimited for no limit.";
         btn.disabled = false;
-        showCapacityRecoveryNotice(response.capacity, true);
+        showCapacityRecoveryNotice(response.capacity, true, "refused");
         renderQuickAddButton(workKey);
         setTimeout(function () {
           var capacitySheet = document.querySelector("[" + TRACE_STORY_SHEET_ATTR + "]");
@@ -7239,6 +7390,13 @@ function renderStorySheet(sheet, view, workKey) {
     pendingNotice.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
     body.appendChild(pendingNotice);
   }
+  if (traceInPrivateBrowsing()) {
+    var privateLine = document.createElement("div");
+    privateLine.setAttribute("data-trace-story-sheet-notice", "private-browsing");
+    privateLine.textContent = storyPrivateBrowsingLine(view.entry);
+    privateLine.style.cssText = "font:400 calc(13px*var(--trace-page-scale,1))/1.35 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    body.appendChild(privateLine);
+  }
 
   var position = document.createElement("section");
   position.className = "x-pos";
@@ -7972,6 +8130,8 @@ function mountFinishQualifyRecovery(decision, view, workKey, flowState, message)
 }
 
 function setupFinishQualify(view, workKey) {
+  // Private Browsing: a story isn't marked Finished on its own either.
+  if (traceInPrivateBrowsing()) return;
   var decision = finishQualifyDecision(view, workKey);
   var signature = decision
     ? [
@@ -8169,6 +8329,7 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
         ? "Trace will save this chapter when you’re online."
         : "Trace will save this chapter soon.")
       : "Open Trace story sheet";
+    if (traceInPrivateBrowsing() && !entryStatus(info)) handle.title = TRACE_PRIVATE_BROWSING_ADD_LINE;
     handle.disabled = autoTrackHandleDisabled(info);
     var opensStorySheet = !!(
       info && info.__traceAutoTrackError === "free_limit_reached"
@@ -8372,10 +8533,15 @@ function renderQuickAddButton(workKey, projectionAttempt) {
         if (snapshot.state !== "connected" && storyArrivalState.workKey !== workKey) {
           storyArrivalState = { workKey: workKey, knownAtLoad: false, emphasized: false };
         }
-        showCapacityRecoveryNotice(
-          response.projection && response.projection.capacity,
-          false,
-        );
+        var reminderCapacity = response.projection && response.projection.capacity;
+        if (
+          capacityReminderDue(
+            reminderCapacity,
+            response.projection && response.projection.entries ? response.projection.entries[workKey] : null,
+          )
+        ) {
+          showCapacityRecoveryNotice(reminderCapacity, false, "reminder");
+        }
         renderQuickAddFromSnapshot(workKey, anchor, {
           libraryOverlayCache: response.projection || {
             entries: {},

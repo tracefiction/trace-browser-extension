@@ -2663,11 +2663,15 @@ test("library-overlay free limit shows the recovery notice", async () => {
   assert.match(button.textContent || "", /Add to Trace/);
   button.click();
   await sleep(5);
-  assert.match(button.textContent || "", /Full/i);
+  assert.equal(button.textContent, "Library full");
+  assert.ok(button.querySelector("svg circle"), "with an info glyph");
+  assert.match(button.style.color, /trace-page-secondary/, "in secondary ink, not red");
   assert.equal(button.disabled, false);
   const notice = window.document.querySelector("[data-trace-capacity-notice]");
   assert.ok(notice);
+  assert.equal(notice.getAttribute("data-trace-capacity-reason"), "refused");
   assert.match(notice.textContent || "", /wasn’t added/i);
+  assert.equal(notice.querySelector("[data-trace-mark]")?.textContent, "Trace");
   assert.match(notice.textContent || "", /See Trace Unlimited/i);
   assert.match(notice.textContent || "", /Open Library/i);
   const upgrade = Array.from(notice.querySelectorAll("a")).find((link) =>
@@ -2681,6 +2685,28 @@ test("library-overlay free limit shows the recovery notice", async () => {
   assert.equal(window.document.querySelector("[data-trace-capacity-notice]"), null);
   button.click();
   assert.ok(window.document.querySelector("[data-trace-capacity-notice]"));
+});
+
+test("the listing's Library-full reminder says the Library is full", async () => {
+  const win = await renderOverlayListing({ html: loadFixture("ao3_listing.html"), sessionMode: "kernel",
+    cache: { entries: {}, capacity: { blocked: true, prompt: true } } });
+  const notice = win.document.querySelector("[data-trace-capacity-notice]");
+  assert.ok(notice);
+  assert.equal(notice.getAttribute("data-trace-capacity-reason"), "reminder");
+  assert.equal(notice.querySelector("h2").textContent, "Your Library is full");
+  assert.equal(notice.querySelector("p").textContent,
+    "New stories won’t be added until you make room or get Trace Unlimited.");
+  assert.doesNotMatch(notice.textContent || "", /wasn’t added/);
+  assert.equal(notice.firstElementChild.getAttribute("data-trace-mark"), "1");
+  win.close();
+});
+
+test("on a story page the listing script leaves the reminder to the story's own script", async () => {
+  const win = await renderOverlayListing({ html: loadFixture("ao3_listing.html"), sessionMode: "kernel",
+    url: "https://archiveofourown.org/works/99100022/chapters/991000101",
+    cache: { entries: {}, capacity: { blocked: true, prompt: true } } });
+  assert.equal(win.document.querySelector("[data-trace-capacity-notice]"), null);
+  win.close();
 });
 
 test("library-overlay exits on pages with password fields", async () => {

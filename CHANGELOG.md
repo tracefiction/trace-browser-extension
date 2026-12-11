@@ -4,6 +4,9 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- In a private window (where you've allowed Trace), Trace no longer saves stories or your chapter on its own. **+ Add to Trace** still saves when you tap it, and the story sheet says so.
+- When your Library is full, the daily reminder card now says **Your Library is full** instead of **This story wasn’t added**, and it doesn't appear on a story that's already in your Library. A story that couldn't be added shows **Library full** in grey with an info mark, not a red **Full**.
+- Trace's cards on AO3 and FanFiction.net carry a small Trace mark, and with your system's increased-contrast setting on, Trace's buttons and outlines on those pages are darker.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
