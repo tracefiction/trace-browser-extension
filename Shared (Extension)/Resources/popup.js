@@ -5246,7 +5246,9 @@ function initializeKernelPopup() {
   requestKernelSnapshot();
 }
 
-function runSessionAction(action, actionControl, onUnanswered = null) {
+// onDone runs once the action has an answer (or none came), so a control that
+// held itself disabled can be used again if the sheet stayed where it was.
+function runSessionAction(action, actionControl, onDone = null) {
   if (actionControl.getAttribute("aria-disabled") === "true") return;
   actionControl.setAttribute("aria-disabled", "true");
   const sequence = nextSessionSequence();
@@ -5257,11 +5259,12 @@ function runSessionAction(action, actionControl, onUnanswered = null) {
       actionControl.removeAttribute("aria-disabled");
       if (!response) {
         if (showsChecking) requestKernelSnapshot();
-        onUnanswered?.();
+        onDone?.();
         return;
       }
       sessionReplyTaken(sequence, response);
       renderKernelSnapshot(response?.snapshot);
+      onDone?.();
       if (response?.snapshot?.state === "connected") requestKernelPopupState();
       else if (response?.traceOpened !== true && connectFoundNoWebsiteSignIn(action, response?.snapshot)) {
         openTraceApp(TRACE_HOME_URL);

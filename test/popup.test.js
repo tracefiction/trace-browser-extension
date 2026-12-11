@@ -7417,6 +7417,23 @@ test("Settings ends with Sign Safari out of Trace, which asks first", async () =
   assert.equal(isDisplayed(h, h.document.getElementById("popup-sign-out-confirm")), false);
 });
 
+test("a sign-out that doesn't happen leaves Sign out and Cancel usable", async () => {
+  const h = savedStoryReaderHarness({ libraryCount: 12 });
+  await settle(h);
+  h.document.getElementById("popup-earned-settings-row").click();
+  h.document.getElementById("popup-sign-out-ask").click();
+  const yes = h.document.getElementById("popup-sign-out-yes");
+  const cancel = h.document.getElementById("popup-sign-out-cancel");
+  yes.click();
+  await settle(h);
+  assert.equal(h.document.body.dataset.traceReaderView, "settings", "still connected, so Settings stays");
+  assert.equal(yes.disabled, false);
+  assert.equal(cancel.disabled, false);
+  assert.equal(yes.getAttribute("aria-disabled"), null);
+  cancel.click();
+  assert.equal(isDisplayed(h, h.document.getElementById("popup-sign-out-ask")), true);
+});
+
 test("signing out from Settings leaves Settings for the sign-in sheet", async () => {
   const h = await iosReaderImportHarness({ activeTab: STORY, activeWork: SAVED_STORY }, {
     sessionActionResponse: { ok: true, action: { kind: "disconnected" },
