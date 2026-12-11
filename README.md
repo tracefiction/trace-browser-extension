@@ -85,7 +85,7 @@ When you save a story, read one, or change something with Trace's buttons on AO3
 - that you reached the end of the last posted chapter, for stories already in your library
 - stories you've chosen to hide from Trace's lists (this only hides them in Trace, not on AO3 or FanFiction.net)
 - AO3 filters you've saved
-- if you turn on **Also copy stories I subscribe to on AO3** in Keep a Copy in Trace: the AO3 work numbers on your AO3 Subscriptions page, and when they were read (see [Keep a Copy](#keep-a-copy))
+- if you turn on **Also copy stories I subscribe to on AO3** under **Which stories** in Trace's Keep a Copy and save: the AO3 work numbers on your AO3 Subscriptions page, and when they were read (see [Keep a Copy](#keep-a-copy))
 - from an AO3 History import, for the stories you choose to add: the story details read from your History, as listed above, and each story's last-visited date, which Trace uses as the last-read date (the visit count is sent with the import but not kept)
 - a key from your Trace sign-in, so the server knows it's you. It only works for the extension's own requests
 - on Chrome, Edge and Safari, the extension's version and roughly what browser you're on (phone or computer), so I can see when a release breaks something. Firefox sends none of this

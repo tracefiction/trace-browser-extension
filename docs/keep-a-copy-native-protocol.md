@@ -81,7 +81,7 @@ The extension gives up a transfer when no new part is acknowledged for 15 minute
 
 ### AO3 subscriptions
 
-"Also copy stories I subscribe to on AO3", under Which stories in Keep a Copy, is the reader's choice in the Trace app, for its Keep a Copy filter Subscribed on AO3. Safari reads the subscriptions only while the app says yes.
+"Also copy stories I subscribe to on AO3", under Which stories in Keep a Copy, is the reader's choice in the Trace app: it adds the Library stories they subscribe to on AO3 to what Keep a Copy copies. Safari reads the subscriptions only while the app says yes.
 
 - **When.** With each queue the app sends with `enabled: true`, the extension sends `KEEP_COPY_AO3_SUBSCRIPTIONS`.
   - The answer's `read` is `true` only while the app's `AO3SubscriptionsReading.json` says `{"read": true}`.
