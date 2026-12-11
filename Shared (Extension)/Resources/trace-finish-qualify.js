@@ -774,6 +774,166 @@
     return cleanup;
   }
 
+  function clockConfig(config) {
+    return {
+      now: typeof config.now === 'function' ? config.now : function () { return Date.now(); },
+      setTimer: typeof config.setTimer === 'function' ? config.setTimer : setTimeout,
+      clearTimer: typeof config.clearTimer === 'function' ? config.clearTimer : clearTimeout
+    };
+  }
+
+  function pageIsVisible() {
+    return typeof document.visibilityState !== 'string' || document.visibilityState === 'visible';
+  }
+
+  // Reading evidence for a chapter the reader jumped to: the page has been
+  // in view for a while (30 s by default, counted only while visible) and the
+  // story text has been scrolled some way. Calls `cb` once.
+  var READING_EVIDENCE_MS = 30000;
+  var READING_EVIDENCE_SCROLL_PX = 160;
+
+  function onReadingEvidence(bodyEl, cb, options) {
+    if (!bodyEl) return function () {};
+    var config = options || {};
+    var clock = clockConfig(config);
+    var visibleMs = typeof config.visibleMs === 'number' && config.visibleMs >= 0
+      ? config.visibleMs
+      : READING_EVIDENCE_MS;
+    var scrollPx = typeof config.scrollPx === 'number' && config.scrollPx >= 0
+      ? config.scrollPx
+      : READING_EVIDENCE_SCROLL_PX;
+    var fired = false, cleaned = false, timer = null;
+    var visibleElapsed = 0, visibleSince = null;
+    var lastTop = null, scrolled = 0;
+
+    function elapsed() {
+      return visibleSince === null ? visibleElapsed : visibleElapsed + Math.max(0, clock.now() - visibleSince);
+    }
+    function cancelTimer() {
+      if (timer !== null) { clock.clearTimer(timer); timer = null; }
+    }
+    function check() {
+      if (fired || cleaned || !pageIsVisible()) return;
+      if (visibleSince === null) visibleSince = clock.now();
+      var remaining = visibleMs - elapsed();
+      if (remaining > 0) {
+        if (timer === null) timer = clock.setTimer(function () { timer = null; check(); }, remaining);
+        return;
+      }
+      if (scrolled < scrollPx) return;
+      fired = true;
+      cleanup();
+      cb();
+    }
+    function handleScroll() {
+      if (cleaned || !pageIsVisible()) return;
+      var rect = bodyEl.getBoundingClientRect();
+      var inView = rect.bottom > 0 && rect.top < window.innerHeight;
+      if (lastTop !== null && inView) scrolled += Math.abs(rect.top - lastTop);
+      lastTop = rect.top;
+      check();
+    }
+    function handleVisibility() {
+      if (pageIsVisible()) {
+        lastTop = bodyEl.getBoundingClientRect().top;
+        check();
+        return;
+      }
+      if (visibleSince !== null) {
+        visibleElapsed += Math.max(0, clock.now() - visibleSince);
+        visibleSince = null;
+      }
+      cancelTimer();
+    }
+    function cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('scroll', handleScroll, true);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      cancelTimer();
+    }
+    window.addEventListener('scroll', handleScroll, true);
+    document.addEventListener('visibilitychange', handleVisibility);
+    lastTop = bodyEl.getBoundingClientRect().top;
+    check();
+    return cleanup;
+  }
+
+  // AO3's Entire Work view: reports the chapter whose top has scrolled past
+  // the top of the screen once the reader has stayed in it for a while
+  // (`settleMsFor(chapter)`, 10 s by default, counted only while visible).
+  // A new chapter restarts the wait, so a fast scroll reports nothing. Keeps
+  // watching, and reports each later settled chapter once.
+  var CHAPTER_SETTLE_MS = 10000;
+
+  function onChapterSettled(chapterEls, cb, options) {
+    var els = [].slice.call(chapterEls || []);
+    if (!els.length) return function () {};
+    var config = options || {};
+    var clock = clockConfig(config);
+    var settleMsFor = typeof config.settleMsFor === 'function'
+      ? config.settleMsFor
+      : function () { return CHAPTER_SETTLE_MS; };
+    var cleaned = false, timer = null;
+    var candidate = null, settleMs = null, dwell = 0, since = null;
+    var reported = Object.create(null);
+
+    function chapterInView() {
+      var current = null;
+      for (var i = 0; i < els.length; i += 1) {
+        if (els[i].getBoundingClientRect().top <= 0) current = i + 1;
+        else break;
+      }
+      return current;
+    }
+    function cancelTimer() {
+      if (timer !== null) { clock.clearTimer(timer); timer = null; }
+    }
+    function pause() {
+      if (since !== null) { dwell += Math.max(0, clock.now() - since); since = null; }
+      cancelTimer();
+    }
+    function check() {
+      if (cleaned || !pageIsVisible()) return;
+      var chapter = chapterInView();
+      if (chapter !== candidate) {
+        cancelTimer();
+        candidate = chapter;
+        dwell = 0;
+        since = null;
+        settleMs = chapter === null || reported[chapter] ? null : settleMsFor(chapter);
+      }
+      if (candidate === null || typeof settleMs !== 'number' || settleMs < 0) return;
+      if (since === null) since = clock.now();
+      var remaining = settleMs - (dwell + Math.max(0, clock.now() - since));
+      if (remaining > 0) {
+        if (timer === null) timer = clock.setTimer(function () { timer = null; check(); }, remaining);
+        return;
+      }
+      reported[candidate] = true;
+      settleMs = null;
+      cancelTimer();
+      cb(candidate);
+    }
+    function handleVisibility() {
+      if (pageIsVisible()) check();
+      else pause();
+    }
+    function cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('scroll', check, true);
+      window.removeEventListener('resize', check);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      cancelTimer();
+    }
+    window.addEventListener('scroll', check, true);
+    window.addEventListener('resize', check);
+    document.addEventListener('visibilitychange', handleVisibility);
+    check();
+    return cleanup;
+  }
+
   function place(node, opts) {
     if (opts.anchorEl && opts.anchorEl.parentNode && opts.placement !== 'corner') {
       alignInline(node, opts);
@@ -819,6 +979,8 @@
     done: done,
     toast: toast,
     onReachEnd: onReachEnd,
+    onReadingEvidence: onReadingEvidence,
+    onChapterSettled: onChapterSettled,
     _palette: T
   };
 })(typeof window !== 'undefined' ? window : this);

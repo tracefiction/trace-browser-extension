@@ -4,6 +4,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- Reading progress follows what you read, not just what you open. Opening a chapter more than one past your place (a "new chapter" link, a peek at the ending) shows **Opened ch 12** and moves your place only after about 30 seconds of reading with some scrolling; the automatic Finished on a story's last chapter waits the same way. AO3's Entire Work view, including the "Show the whole work by default" setting, now updates your chapter as you read, and can ask whether the story is complete at its end. Reading to the end of chapter 1 marks a Saved story Reading, and a Saved story you opened says **Opened chapter 1 · today** instead of **Not started**.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
