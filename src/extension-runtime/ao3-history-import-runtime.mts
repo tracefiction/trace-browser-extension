@@ -77,11 +77,26 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       const value = channel / 255;
       return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
     }) as [number, number, number];
-    return r * 0.2126 + g * 0.7152 + b * 0.0722 < 0.18
+    const dark = r * 0.2126 + g * 0.7152 + b * 0.0722 < 0.18;
+    const tokens = dark
       ? "--surface:#121418;--text:#f2f5f8;--text-2:#b4bcc6;--raised:#1d1f23;--rule:#212429;--action:#fc6a38;--action-ink:#07090c;" +
-        "--shadow:0 1px 0 rgba(0,0,0,.3),0 14px 32px -14px rgba(0,0,0,.7)"
+        "--edge:transparent;--shadow:0 1px 0 rgba(0,0,0,.3),0 14px 32px -14px rgba(0,0,0,.7)"
       : "--surface:#ffffff;--text:#18232d;--text-2:#5f6b76;--raised:#e9eef3;--rule:#d8e0e7;--action:#c24c22;--action-ink:#ffffff;" +
-        "--shadow:0 1px 0 rgba(24,35,45,.04),0 12px 28px -12px rgba(24,35,45,.42)";
+        "--edge:transparent;--shadow:0 1px 0 rgba(24,35,45,.04),0 12px 28px -12px rgba(24,35,45,.42)";
+    // Increase Contrast (prefers-contrast: more), with the same values as
+    // the other page panels (traceHostPageTokens in collector.js): secondary
+    // ink takes the app's Increase Contrast grey, and the filled controls
+    // (the grey button, the × disc) get the darker control edge. Dividers stay.
+    return prefersMoreContrast()
+      ? tokens + (dark ? ";--text-2:#cbd2da;--edge:#9aa3ae" : ";--text-2:#4a5561;--edge:#6b7681")
+      : tokens;
+  };
+  const prefersMoreContrast = (): boolean => {
+    try {
+      return typeof matchMedia === "function" && matchMedia("(prefers-contrast: more)").matches;
+    } catch {
+      return false;
+    }
   };
   const removeBar = () => {
     bar?.host.remove();
@@ -104,12 +119,14 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       ".title{grid-column:1;font-weight:600;margin:0}",
       ".line{grid-column:1;color:var(--text-2);font-size:13px;margin:0}",
       ".act{grid-row:1/3;grid-column:2;min-height:44px;margin-left:8px;padding:0 16px;border:0;border-radius:10px;" +
-        "font:600 15px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--text);background:var(--raised);cursor:pointer}",
-      ".act[data-emphasis=primary]{background:var(--action);color:var(--action-ink)}",
+        "font:600 15px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--text);background:var(--raised);" +
+        "box-shadow:inset 0 0 0 1px var(--edge);cursor:pointer}",
+      ".act[data-emphasis=primary]{background:var(--action);color:var(--action-ink);box-shadow:none}",
       ".act:disabled{opacity:.55;cursor:default}",
       ".close{grid-row:1/3;grid-column:3;display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;" +
         "border:0;background:transparent;color:var(--text-2);cursor:pointer}",
-      ".close span{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:var(--raised)}",
+      ".close span{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:var(--raised);" +
+        "box-shadow:inset 0 0 0 1px var(--edge)}",
       ".close svg{width:10px;height:10px}",
       "[hidden]{display:none !important}",
       ".track{grid-column:1/-1;height:3px;margin:8px 8px 0 0;border-radius:2px;background:var(--raised);overflow:hidden}",

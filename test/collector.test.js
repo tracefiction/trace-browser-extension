@@ -10743,6 +10743,11 @@ test("P33: the story sheet opens on its title, without a focus ring", async () =
   const doc = h.dom.window.document;
   assert.equal(doc.activeElement.id, "trace-story-sheet-title");
   assert.notEqual(doc.activeElement.getAttribute("data-trace-status-choice"), "READING");
+  // The header carries the Trace mark, above the title (P26).
+  const mark = h.sheet().querySelector("[data-trace-management-header] [data-trace-mark]");
+  assert.equal(mark?.textContent, "Trace");
+  assert.equal(mark.nextElementSibling.id, "trace-story-sheet-title");
+  assert.equal(mark.querySelector("svg").getAttribute("aria-hidden"), "true");
   const styles = Array.from(doc.querySelectorAll("style")).map((style) => style.textContent).join("");
   assert.match(styles, /\[tabindex='-1'\]:focus-visible\{outline:none!important\}/);
   assert.match(styles, /:focus-visible\{outline:3px solid var\(--trace-page-teal\)/, "keyboard rings stay");
