@@ -10512,3 +10512,35 @@ test("P33: the story sheet opens on its title, without a focus ring", async () =
   h.dom.window.close();
 });
 
+for (const answer of ["at once", "after a moment"]) {
+  test(`P33: after a status is chosen from the keyboard, focus stays on the chosen chip (save answers ${answer})`, async () => {
+    const h = storySheetRowsHarness({
+      entries: {
+        "ao3:99877891": { entryId: "entry-p33-choice", status: "READING", readerStatus: "READING", chapters: { current: 1, total: 14 } },
+      },
+    });
+    if (answer !== "at once") {
+      const runtime = h.dom.window.chrome.runtime;
+      const send = runtime.sendMessage;
+      runtime.sendMessage = function (message, callback) {
+        if (message && message.type === "TRACE_SET_READER_STATUS") {
+          setTimeout(() => send.call(runtime, message, callback), 30);
+          return;
+        }
+        return send.call(runtime, message, callback);
+      };
+    }
+    h.handle().click();
+    await delay(20);
+    const doc = h.dom.window.document;
+    const chip = h.sheet().querySelector("[data-trace-status-choice='PAUSED']");
+    chip.focus();
+    chip.click();
+    await delay(80);
+    assert.ok(h.sent.some((message) => message.type === "TRACE_SET_READER_STATUS"));
+    assert.ok(doc.activeElement.hasAttribute("data-trace-status-choice"), "focus is on a status chip, not the title");
+    assert.equal(doc.activeElement.getAttribute("data-trace-status-selected"), "1");
+    h.dom.window.close();
+  });
+}
+

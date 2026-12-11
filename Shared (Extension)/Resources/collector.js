@@ -5072,11 +5072,18 @@ function storySheetFocusable(sheet) {
 // focus stays with the chosen status.
 function focusStorySheet(sheet, redraw) {
   if (!sheet || !sheet.isConnected || sheet.getAttribute("data-trace-open") !== "1") return;
-  var statusHadFocus = sheet.__traceStatusHadFocus === true;
-  sheet.__traceStatusHadFocus = false;
+  // Two redraws in a row each ask for focus; once one has put it back in
+  // the sheet, the next leaves it there.
+  var active = document.activeElement;
+  if (redraw === true && active && active !== sheet && sheet.contains(active)) return;
+  var chosen = redraw === true && sheet.__traceStatusHadFocus === true
+    ? sheet.querySelector("[data-trace-status-selected='1']")
+    : null;
+  // While the chosen status saves, its chip is disabled and can't take
+  // focus, so the flag stays for the redraw after the save.
+  sheet.__traceStatusHadFocus = !!(chosen && chosen.disabled);
   var target =
-    (redraw === true && statusHadFocus &&
-      sheet.querySelector("[data-trace-status-selected='1']:not([disabled])")) ||
+    (chosen && !chosen.disabled ? chosen : null) ||
     sheet.querySelector("#trace-story-sheet-title[tabindex='-1']") ||
     sheet.querySelector("[" + TRACE_STORY_SHEET_CLOSE_ATTR + "]") ||
     storySheetFocusable(sheet)[0] ||
@@ -7384,10 +7391,14 @@ function renderStorySheet(sheet, view, workKey) {
   var item = storySheetCurrentItem();
   sheet.className = "x x-sheet" + (placement === "bottom" ? " is-bottom" : "");
   var focused = document.activeElement;
-  sheet.__traceStatusHadFocus = !!(
+  // Set here, cleared by focusStorySheet once focus is back on the chip:
+  // a second redraw before then (the save's answer) must not forget it.
+  if (
     focused && sheet.contains(focused) && focused.hasAttribute &&
     focused.hasAttribute(TRACE_STATUS_CHOICE_ATTR)
-  );
+  ) {
+    sheet.__traceStatusHadFocus = true;
+  }
   clearElement(sheet);
   if (wasPending || (view.entry && view.entry.__traceStatusPending)) {
     sheet.setAttribute("data-trace-modal-pending", "1");
