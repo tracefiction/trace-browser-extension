@@ -338,6 +338,22 @@ test("reading the chapter keeps your place on this device, and no text", async (
   }
 });
 
+test("in Private Browsing, reading keeps no place on this device", async () => {
+  const page = await openChapter({
+    prepare(window) {
+      window.chrome.extension = { inIncognitoContext: true };
+    },
+  });
+  try {
+    page.layout.readerScrollsTo(600 + 1250 - 160);
+    page.window.dispatchEvent(new page.window.Event("pagehide"));
+    await sleep(20);
+    assert.equal(page.storage.state.traceReadingPlacesV1[WORK], undefined);
+  } finally {
+    page.window.close();
+  }
+});
+
 test("a page that opens at the top and isn't scrolled doesn't overwrite your place", async () => {
   const place = { ch: 1, p: 20, f: 0.5, n: 34, cf: 0.46, t: Date.now() - DAY };
   const page = await openChapter({ places: { [WORK]: place } });

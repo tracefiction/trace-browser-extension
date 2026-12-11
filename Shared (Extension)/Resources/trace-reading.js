@@ -813,6 +813,16 @@
     return null;
   }
 
+  // Private Browsing (once the reader allows Trace there): Trace keeps no
+  // place and no pace from a private tab, as the story sheet says there.
+  function inPrivateBrowsing() {
+    try {
+      return !!(ext && ext.extension && ext.extension.inIncognitoContext === true);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function savePlaceSoon() {
     if (page.saveTimer) clearTimeout(page.saveTimer);
     page.saveTimer = setTimeout(savePlaceNow, SAVE_DELAY_MS);
@@ -821,7 +831,7 @@
   function savePlaceNow() {
     if (page.saveTimer) { clearTimeout(page.saveTimer); page.saveTimer = null; }
     var story = page.story;
-    if (!story || !page.scrolledSinceLoad || (bar && bar.kind)) return;
+    if (!story || !page.scrolledSinceLoad || (bar && bar.kind) || inPrivateBrowsing()) return;
     var where = locate(story);
     if (!where) return;
     var place = cleanPlace(where.place);
@@ -975,7 +985,7 @@
       state.done = true;
       var words = Math.round(countWords(where.body.el) * Math.max(0, where.place.cf - state.startCf));
       var sample = { w: words, ms: state.ms, t: now() };
-      if (paceSampleCounts(sample)) {
+      if (paceSampleCounts(sample) && !inPrivateBrowsing()) {
         storageUpdate(KEYS.pace, function (current) { return addPaceSample(current, sample); })
           .then(function (pace) { cachedPace = cleanPace(pace); redecorateSheets(); });
       }
