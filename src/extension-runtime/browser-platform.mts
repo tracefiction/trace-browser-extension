@@ -52,7 +52,7 @@ export interface ScriptingPort {
 export interface RuntimeMessageSender {
   readonly id?: string;
   readonly url?: string;
-  readonly tab?: { readonly id?: number; readonly url?: string } | null;
+  readonly tab?: { readonly id?: number; readonly url?: string; readonly incognito?: boolean } | null;
   readonly frameId?: number;
   readonly documentLifecycle?: string;
 }

@@ -53,6 +53,11 @@ function cloneBoundedPayload(value: unknown): Readonly<Record<string, unknown>> 
   return isRecord(parsed) ? Object.freeze(parsed) : null;
 }
 
+/** A page in a Private Browsing tab, where Trace saves only when the reader taps. */
+export function isPrivateBrowsingSender(sender: RuntimeMessageSender | undefined): boolean {
+  return sender?.tab?.incognito === true;
+}
+
 export function storyTrackCommandFromMessage(
   message: unknown,
   sender: RuntimeMessageSender | undefined,

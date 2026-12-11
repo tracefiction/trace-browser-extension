@@ -397,28 +397,38 @@ export class PendingProgressQueue {
   }
 }
 
-/** The alarm that retries waiting saves; it's set only while one waits. */
+/**
+ * The alarm that retries waiting saves; it's set only while one waits.
+ * Kept finish answers (pending-finish.mts) use one of their own, by name.
+ */
 export class PendingProgressAlarm {
   readonly #alarms: AlarmsPort;
   readonly #runtime: RuntimePort;
   readonly #mode: "callback" | "promise";
+  readonly #name: string;
 
-  constructor(alarms: AlarmsPort, runtime: RuntimePort, mode: "callback" | "promise") {
+  constructor(
+    alarms: AlarmsPort,
+    runtime: RuntimePort,
+    mode: "callback" | "promise",
+    name: string = PENDING_PROGRESS_ALARM,
+  ) {
     this.#alarms = alarms;
     this.#runtime = runtime;
     this.#mode = mode;
+    this.#name = name;
   }
 
   listen(onAlarm: () => void): void {
     this.#alarms.onAlarm?.addListener((alarm) => {
-      if (alarm?.name === PENDING_PROGRESS_ALARM) onAlarm();
+      if (alarm?.name === this.#name) onAlarm();
     });
   }
 
   async schedule(delayInMinutes: number): Promise<void> {
     if (typeof this.#alarms.create !== "function") return;
     try {
-      const result = this.#alarms.create(PENDING_PROGRESS_ALARM, { delayInMinutes });
+      const result = this.#alarms.create(this.#name, { delayInMinutes });
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
         await Promise.resolve(result).catch(() => undefined);
       }
@@ -431,7 +441,7 @@ export class PendingProgressAlarm {
     await extensionCall<unknown>(
       this.#alarms as unknown as Record<string, (...args: unknown[]) => unknown>,
       "clear",
-      [PENDING_PROGRESS_ALARM],
+      [this.#name],
       this.#runtime,
       this.#mode,
     ).catch(() => undefined);

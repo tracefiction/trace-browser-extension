@@ -209,6 +209,8 @@ let earnedPreparedContext = null;
 let earnedAwaitingStory = null;
 let earnedCurrentPage = null;
 let earnedSetupFinishedOnStory = false;
+// Whether setup was still running when this popup opened (no completedAt yet).
+let earnedSetupAtOpen = null;
 let kernelPopupInitialized = false;
 let nativeImportContinuation = null;
 let openTabsBusy = false;
@@ -1295,7 +1297,7 @@ function storyNameForAnnouncement() {
 
 function earnedAnnouncementForState(code, heading, detail) {
   switch (code) {
-    case "saving-story": return "Saving this story. Keep reading. You’ll see a note on the page once it’s saved.";
+    case "saving-story": return `Saving this story. ${FIRST_TAP_WORDS.savingBody}`;
     case "story-saved": {
       const already = heading.startsWith("Already");
       const name = storyNameForAnnouncement();
@@ -1308,7 +1310,7 @@ function earnedAnnouncementForState(code, heading, detail) {
     case "account-unreachable": return `${POPUP_FAILURE.heading}. Your Library hasn’t changed. Open Trace, then come back.`;
     case "open-a-story": return [heading, detail].filter(Boolean).join(" ");
     case "story-unavailable": return "This story isn’t available. Nothing was saved.";
-    case "auto-save-off": return `Automatic saving is off. ${document.getElementById("popup-earned-record-title")?.textContent?.trim() || "This story"} is not in your Library.`;
+    case "auto-save-off": return `${FIRST_TAP_WORDS.automaticSavingOffHeading}. ${document.getElementById("popup-earned-record-title")?.textContent?.trim() || "This story"} is not in your Library.`;
     case "in-library": return "";
     default: return [heading, detail].filter(Boolean).join(" ");
   }
@@ -1359,14 +1361,52 @@ function refreshEarnedLayout() {
   section.classList.toggle("popup-earned-fixed-pin", Boolean(needsPin));
 }
 
+// E03, E06, E11 (P3): the imports are one-time tools, so the reader view keeps them
+// one push away, under "Add stories to Trace" (list pages and Settings). The AO3
+// History panel places its own entry in the same list (ao3-history-import-panel.js).
+const READER_IMPORT_IDS = Object.freeze([
+  "popup-import", "popup-import-recovery-help", "popup-import-open-tabs", "popup-open-tabs-help", "popup-import-open-native",
+]);
+let readerAddStoriesOffered = false;
+let addStoriesReturnTo = "true";
+
 function placeImportInReaderView() {
-  const extras = document.getElementById("popup-earned-extras");
-  const settings = document.getElementById("popup-earned-settings-row");
-  if (!extras || !settings || settings.parentNode !== extras) return;
-  for (const id of ["popup-import", "popup-import-recovery-help", "popup-import-open-tabs", "popup-open-tabs-help", "popup-import-open-native"]) {
+  const list = document.getElementById("popup-add-stories-list");
+  if (!list) return;
+  const history = document.getElementById("popup-history");
+  const before = history && history.parentNode === list ? history : null;
+  for (const id of READER_IMPORT_IDS) {
     const element = document.getElementById(id);
-    if (element && element.parentNode !== extras) extras.insertBefore(element, settings);
+    if (element && element.parentNode !== list) list.insertBefore(element, before);
   }
+}
+
+function addStoriesAvailable() {
+  const shown = (id) => {
+    const element = document.getElementById(id);
+    return Boolean(element && !element.hidden);
+  };
+  return shown("popup-import") || shown("popup-import-open-tabs") || shown("popup-import-open-native") ||
+    shown("popup-history");
+}
+
+function renderAddStoriesRows() {
+  const available = addStoriesAvailable();
+  const view = document.body.dataset.traceReaderView;
+  const row = document.getElementById("popup-earned-add-row");
+  if (row) row.hidden = !(readerAddStoriesOffered && available);
+  const settingsRow = document.getElementById("popup-settings-add-row");
+  if (settingsRow) settingsRow.hidden = !(view === "settings" && available);
+}
+
+function watchAddStoriesChoices() {
+  if (typeof MutationObserver === "undefined" || !document.body) return;
+  const isHistory = (node) => node?.id === "popup-history";
+  new MutationObserver((changes) => {
+    if (changes.some((change) => isHistory(change.target) || [...(change.addedNodes || [])].some(isHistory))) {
+      renderAddStoriesRows();
+    }
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
 }
 
 function setReaderImport(offered) {
@@ -1384,7 +1424,7 @@ function setReaderImport(offered) {
     restoreImportButton(button);
   }
   renderNativeImportContinuation(popupModel.authState);
-  return !button.hidden || Boolean(link && !link.hidden) || !document.getElementById("popup-import-open-tabs")?.hidden;
+  return addStoriesAvailable();
 }
 
 function earnedLeadRow() {
@@ -1465,8 +1505,8 @@ function setEarnedCopy({
     if (duplicateRule) ruleEl.setAttribute("aria-hidden", "true");
     else ruleEl.removeAttribute("aria-hidden");
   }
-  const importShowing = setReaderImport(importable);
-  if (extrasEl) extrasEl.hidden = !(returning || importShowing);
+  setReaderImport(importable);
+  if (extrasEl) extrasEl.hidden = !returning;
   const helpSummaryEl = document.getElementById("popup-earned-help-summary");
   const disclosureEl = document.getElementById("popup-earned-disclosure");
   if (helpSummaryEl) helpSummaryEl.textContent = helpLabel;
@@ -1783,19 +1823,21 @@ function renderEarnedSiteReady({ allowed = false } = {}) {
   configureEarnedActions({ hidden: true });
 }
 
+// E03, E08 (P19): "AO3 and FanFiction.net allowed" belongs to setup. A reader
+// who finished setup long ago sees only the save, and the sheet changes to the
+// saved story by itself when it lands (watchForConfirmedStory).
 function renderEarnedAccessPending(story) {
   leaveFirstTapSheet();
   setEarnedCopy({
     stateCode: "saving-story",
-    kicker: FIRST_TAP_WORDS.allowedKicker,
-    kickerIcon: "check",
-    heading: "Saving this story…",
-    lead: "Keep reading. You’ll see a note on the page once it’s saved.",
+    ...(earnedSetupAtOpen === true ? { kicker: FIRST_TAP_WORDS.allowedKicker, kickerIcon: "check" } : {}),
+    heading: FIRST_TAP_WORDS.savingHeading,
+    lead: FIRST_TAP_WORDS.savingBody,
   });
   setEarnedCheck("popup-earned-story", "pass", story.site, "Story page");
   setEarnedCheck("popup-earned-access", "pass", "Allowed", "Site access");
   setEarnedCheck("popup-earned-save", "checking", "Reloading", "Saved to Trace");
-  setEarnedResult("checking", "Saving this story.", "Keep reading. You’ll see a note on the page once it’s saved.");
+  setEarnedResult("checking", "Saving this story.", FIRST_TAP_WORDS.savingBody);
   configureEarnedActions({ label: "Keep reading", action: "close", emphasis: "secondary" });
 }
 
@@ -2369,8 +2411,10 @@ const FIRST_TAP_WORDS = Object.freeze({
   reconnectHeading: "Sign in again in the Trace app",
   reconnectBody: "Your Trace sign-in in Safari has expired. Open the Trace app, then come back and tap Trace again.",
   saveThisStory: "Save this story",
-  automaticSavingOffHeading: "Automatic saving is off",
-  turnAutomaticSavingOn: "Turn automatic saving on",
+  // E07 (P11): the Settings switch "Save as you read" both saves stories you open and
+  // moves your chapter. Every sheet names it the same way.
+  automaticSavingOffHeading: "Save as you read is off",
+  turnAutomaticSavingOn: "Turn Save as you read on",
   saving: "Saving to your Library…",
   stillConfirmingHeading: "Still confirming your story",
   stillConfirmingBody: "Trace hasn’t heard back yet. It may already be saved.",
@@ -2406,7 +2450,7 @@ const FIRST_TAP_WORDS = Object.freeze({
   allowedKicker: "AO3 and FanFiction.net allowed",
   allowedHeading: "Trace now saves as you read",
   allowedBody: "Any story you open on AO3 or FanFiction.net is saved, with the chapter you’re on. Find them in the Trace app.",
-  allowedOffHeading: "Automatic saving is off",
+  allowedOffHeading: "Save as you read is off",
   allowedOffBody: "Right now Trace only saves a story when you tap Save this story.",
   registrationFailedHeading: "Automatic saving didn’t start",
   registrationFailedBody: "Safari said yes, but Trace couldn’t start saving. Try again.",
@@ -2425,6 +2469,10 @@ const FIRST_TAP_WORDS = Object.freeze({
   againBody: "After the update, Safari asks once more. It lists AO3 and FanFiction.net’s 5 addresses.",
   notKnownHeading: "Trace couldn’t tell what you chose",
   notKnownBody: "You may have allowed AO3 and FanFiction.net already. Tap Check again, or Allow to ask again.",
+  openTrace: "Open Trace",
+  letTraceSaveByItself: "Let Trace save by itself…",
+  savingHeading: "Saving this story…",
+  savingBody: "Keep reading. The Trace label under the title changes once it’s saved.",
 });
 
 function firstTapSend(command, detail = {}) {
@@ -2788,11 +2836,66 @@ function focusFirstTapAsk() {
   heading?.focus();
 }
 
+// E01, E14 (P18): after a reader says Don't Allow, a manual save confirms the
+// save and offers the ask as a quiet text button. The full ask comes back after
+// 5 more manual saves or 14 days, then the quiet period starts over.
+const SITE_ACCESS_DECLINED_KEY = "traceSiteAccessDeclinedV1";
+const SITE_ACCESS_ASK_AGAIN_SAVES = 5;
+const SITE_ACCESS_ASK_AGAIN_MS = 14 * 24 * 60 * 60 * 1000;
+let siteAccessDecline = null;
+let siteAccessDeclineAnswer = null;
+let siteAccessSavesCounted = new Set();
+let firstTapFullAskWanted = false;
+
+function normalizedSiteAccessDecline(value) {
+  if (!value || typeof value !== "object" || !Number.isFinite(value.at) || value.at <= 0) return null;
+  return { at: value.at, saves: Number.isSafeInteger(value.saves) && value.saves > 0 ? value.saves : 0 };
+}
+
+async function readSiteAccessDecline() {
+  try {
+    siteAccessDecline = normalizedSiteAccessDecline((await earnedStorageGet([SITE_ACCESS_DECLINED_KEY]))?.[SITE_ACCESS_DECLINED_KEY]);
+  } catch {
+    siteAccessDecline = null;
+  }
+  return siteAccessDecline;
+}
+
+function writeSiteAccessDecline(value) {
+  siteAccessDecline = value;
+  try {
+    void Promise.resolve(earnedStorageSet({ [SITE_ACCESS_DECLINED_KEY]: value })).catch(() => {});
+  } catch {
+  }
+}
+
+function recordSiteAccessDecline(now = Date.now()) {
+  writeSiteAccessDecline({ at: now, saves: 0 });
+}
+
+function forgetSiteAccessDecline() {
+  if (siteAccessDecline !== null) writeSiteAccessDecline(null);
+}
+
+function siteAccessAskIsQuiet(now = Date.now()) {
+  const decline = siteAccessDecline;
+  return Boolean(decline) && decline.saves < SITE_ACCESS_ASK_AGAIN_SAVES && now - decline.at < SITE_ACCESS_ASK_AGAIN_MS;
+}
+
+function countManualSaveAfterDecline(view) {
+  if (!siteAccessDecline || view?.provenance !== "saved_now") return;
+  const key = view.workKey || "";
+  if (siteAccessSavesCounted.has(key)) return;
+  siteAccessSavesCounted.add(key);
+  writeSiteAccessDecline({ ...siteAccessDecline, saves: siteAccessDecline.saves + 1 });
+}
+
 const firstTapButton = Object.freeze({
   keepReading: Object.freeze({ label: FIRST_TAP_WORDS.keepReading, action: "close", emphasis: "secondary" }),
   notNow: Object.freeze({ label: FIRST_TAP_WORDS.notNow, action: "close", emphasis: "tertiary" }),
   allow: Object.freeze({ label: FIRST_TAP_WORDS.allow, action: "first_tap_allow", emphasis: "primary" }),
   waiting: Object.freeze({ label: FIRST_TAP_WORDS.waitingForSafari, action: "", disabled: true, emphasis: "secondary" }),
+  openTrace: Object.freeze({ label: FIRST_TAP_WORDS.openTrace, action: "open_connect", emphasis: "primary" }),
 });
 
 function drawFirstTapConfirmed(view, { waiting = false } = {}) {
@@ -2806,6 +2909,16 @@ function drawFirstTapConfirmed(view, { waiting = false } = {}) {
     void deliverFirstStoryConfirmation();
   }
   setEarnedCheck("popup-earned-save", "pass", "Saved", "Saved to Trace");
+  countManualSaveAfterDecline(view);
+  if (!waiting && !firstTapFullAskWanted && siteAccessDecline) {
+    if (siteAccessAskIsQuiet()) {
+      drawFirstTapSavedQuietly(name, view, confirmation, arriving);
+      return;
+    }
+    // The quiet period is over: show the ask in this sheet, then start it again.
+    firstTapFullAskWanted = true;
+    recordSiteAccessDecline();
+  }
   if (earnedAllowedBeforeUpdate) {
     drawFirstTapSheet(waiting ? "access-waiting" : `${name}-again`, {
       kicker: FIRST_TAP_WORDS.againKicker,
@@ -2840,6 +2953,20 @@ function drawFirstTapConfirmed(view, { waiting = false } = {}) {
   });
 }
 
+function drawFirstTapSavedQuietly(name, view, confirmation, arriving) {
+  const record = firstTapRecord(view);
+  drawFirstTapSheet(`${name}-quiet`, {
+    ...confirmation,
+    heading: record.title,
+    record: { ...record, title: "", heading: true },
+    primary: { label: FIRST_TAP_WORDS.keepReading, action: "close", emphasis: "primary" },
+    secondary: { label: FIRST_TAP_WORDS.letTraceSaveByItself, action: "first_tap_show_full_ask", emphasis: "tertiary" },
+    result: "success",
+    announce: [confirmation.kicker, record.spokenName, record.spokenLabel].map(firstTapSpoken).filter(Boolean).join(" "),
+    motion: arriving ? "settled" : "",
+  });
+}
+
 function renderFirstTapAccess(access, view) {
   const confirmation = firstTapSaveKicker(view);
   const allowedKicker = { kicker: FIRST_TAP_WORDS.allowedKicker, kickerIcon: "check" };
@@ -2855,6 +2982,7 @@ function renderFirstTapAccess(access, view) {
       setEarnedResult("checking", firstTapSpoken(FIRST_TAP_WORDS.waitingForSafari), "");
       return;
     case "allowed":
+      forgetSiteAccessDecline();
       if (access.account === "connected" && access.automaticSaving === "on") {
         drawFirstTapSheet("access-allowed", {
           ...allowedKicker,
@@ -2876,8 +3004,8 @@ function renderFirstTapAccess(access, view) {
           ...allowedKicker,
           heading,
           body,
-          primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_access_check", emphasis: "primary" },
-          secondary: firstTapButton.keepReading,
+          primary: firstTapButton.openTrace,
+          secondary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_access_check", emphasis: "tertiary" },
           result: "failure",
           announce: [FIRST_TAP_WORDS.allowedKicker, heading, body].map(firstTapSpoken).join(" "),
           motion: "settled",
@@ -2923,6 +3051,10 @@ function renderFirstTapAccess(access, view) {
       return;
     case "not_allowed":
     case "could_not_ask": {
+      if (access.state === "not_allowed" && siteAccessDeclineAnswer !== access) {
+        siteAccessDeclineAnswer = access;
+        recordSiteAccessDecline();
+      }
       const onRequest = access.automaticSaving === "off" || !FIRST_TAP_SAVES_ON_OPEN;
       drawFirstTapSheet("access-not-allowed", {
         ...confirmation,
@@ -2974,7 +3106,8 @@ function renderFirstTapView(view, { waiting = false } = {}) {
   }
   stopStoryConfirmation();
   const record = firstTapRecord(view);
-  const tryAgainAccount = { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_open", emphasis: "primary" };
+  // E01, E04 (P17): when the sheet says to open the Trace app, its button opens it.
+  const tryAgainAccount = { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_open", emphasis: "tertiary" };
   const checkAgain = { label: FIRST_TAP_WORDS.checkAgain, action: "first_tap_check", emphasis: "primary" };
   switch (view.state) {
     case "opening":
@@ -2990,7 +3123,8 @@ function renderFirstTapView(view, { waiting = false } = {}) {
       drawFirstTapSheet("account-missing", {
         heading: FIRST_TAP_WORDS.accountMissingHeading,
         body: FIRST_TAP_WORDS.accountMissingBody,
-        primary: tryAgainAccount,
+        primary: firstTapButton.openTrace,
+        secondary: tryAgainAccount,
         result: "failure",
       });
       return;
@@ -2998,14 +3132,15 @@ function renderFirstTapView(view, { waiting = false } = {}) {
       drawFirstTapSheet("account-unreachable", {
         heading: FIRST_TAP_WORDS.accountUnreachableHeading,
         body: FIRST_TAP_WORDS.accountUnreachableBody,
-        primary: tryAgainAccount,
+        primary: { ...tryAgainAccount, emphasis: "primary" },
       });
       return;
     case "account_reconnect_required":
       drawFirstTapSheet("account-reconnect", {
         heading: FIRST_TAP_WORDS.reconnectHeading,
         body: FIRST_TAP_WORDS.reconnectBody,
-        primary: tryAgainAccount,
+        primary: firstTapButton.openTrace,
+        secondary: tryAgainAccount,
         result: "failure",
       });
       return;
@@ -3091,7 +3226,8 @@ function renderFirstTapView(view, { waiting = false } = {}) {
         drawFirstTapSheet("save-reconnect", {
           heading: FIRST_TAP_WORDS.reconnectHeading,
           body: FIRST_TAP_WORDS.reconnectBody,
-          primary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_save", emphasis: "primary" },
+          primary: firstTapButton.openTrace,
+          secondary: { label: FIRST_TAP_WORDS.tryAgain, action: "first_tap_save", emphasis: "tertiary" },
           result: "failure",
         });
         return;
@@ -3500,8 +3636,11 @@ async function prepareEarnedPermissionFlow() {
   const [{ onboarding, readiness }, grantedOrigins] = await Promise.all([
     readEarnedState(),
     readGrantedOrigins(),
+    readSiteAccessDecline(),
   ]);
+  if (earnedSetupAtOpen === null) earnedSetupAtOpen = !onboarding.completedAt;
   const hasGrant = await readCompleteEarnedGrant(grantedOrigins);
+  if (hasGrant) forgetSiteAccessDecline();
   earnedAllowedBeforeUpdate = !hasGrant && earnedGrantCoverage(grantedOrigins).granted === 0 &&
     earnedGrantPredatesThisVersion(onboarding);
   const tab = await queryActiveTab().catch(() => null);
@@ -3631,6 +3770,7 @@ async function allowAccessAndAddEarnedStory() {
     if (granted !== true || !complete) {
       await writeEarnedState({ promptResult: "declined" });
       const coverage = earnedGrantCoverage(grantedOrigins);
+      if (coverage.granted === 0) recordSiteAccessDecline();
       if (coverage.granted > 0 && granted === true) {
         void recordEarnedEvent("website_access_partial");
         renderEarnedPartialAccess();
@@ -3701,6 +3841,7 @@ function setArchiveLinks() {
 }
 
 setArchiveLinks();
+watchAddStoriesChoices();
 window.addEventListener("resize", refreshEarnedLayout);
 window.visualViewport?.addEventListener("resize", refreshEarnedLayout);
 if (typeof ResizeObserver !== "undefined") {
@@ -3773,11 +3914,13 @@ function renderNativeImportContinuation(snapshot) {
     nativeImportContinuation = null;
     link.hidden = true;
     link.removeAttribute("href");
+    renderAddStoriesRows();
     return;
   }
   link.href = `traceauth://open?destination=library-import&handoff=${nativeImportContinuation.handoffID}`;
   link.hidden = false;
   if (button) button.hidden = true;
+  renderAddStoriesRows();
 }
 
 function showNativeImportContinuation(response, generation) {
@@ -4052,8 +4195,20 @@ function renderKernelSnapshot(snapshot) {
     renderAwaitingAppLink(snapshot);
     return;
   }
-  if (document.body.dataset.traceReaderView === "link") {
+  if (EARNED_PERMISSION_ONBOARDING && isLikelyIosExtensionUi) {
+    renderEarnedSessionState(snapshot, {
+      heading: SESSION_DISABLED ? "Trace unavailable" : headings[state] || "Trace",
+      lead,
+      glyph: SESSION_DISABLED ? ["", ""] : glyphs[state] || ["", ""],
+      primary: actions.primary && actions.primary !== "cancel"
+        ? { label: labels[actions.primary], action: `session:${actions.primary}` }
+        : null,
+    });
+    return;
+  }
+  if (["link", "settings", "add-stories"].includes(document.body.dataset.traceReaderView)) {
     delete document.body.dataset.traceReaderView;
+    closeReaderSubviews();
     const section = document.getElementById("popup-earned-permission");
     if (section) section.hidden = true;
   }
@@ -4096,9 +4251,43 @@ function renderKernelSnapshot(snapshot) {
   renderNativeImportContinuation(snapshot);
 }
 
+// E03, E04, E06, E07 (P28, UI-11): on iPhone every session state is drawn in the
+// reader sheet's own layout (one primary button), never the older grey sheet.
+function renderEarnedSessionState(snapshot, { heading, lead, glyph, primary }) {
+  const state = snapshot?.state || "initializing";
+  const section = document.getElementById("popup-earned-permission");
+  // Connected: the reader view follows (requestKernelPopupState); keep what the
+  // sheet already shows rather than flash a second message.
+  if (state === "connected") {
+    if (!section) return;
+    const view = document.body.dataset.traceReaderView;
+    if (["settings", "add-stories"].includes(view)) return;
+    document.body.dataset.traceReaderView = "true";
+    // A check drawn while Trace connected (the story or list placeholder) stays.
+    if (!section.hidden && view !== "link" && document.body.dataset.tracePopupStateCode) return;
+    section.hidden = false;
+  } else if (!showAppLinkView()) {
+    return;
+  }
+  const checking = ["initializing", "connecting", "verifying"].includes(state);
+  const failed = state === "degraded" || state === "reconnect_required";
+  setEarnedCopy({
+    stateCode: `session-${state}`,
+    glyph: checking ? "progress" : glyph[0],
+    glyphTone: checking ? "progress" : failed ? "warning" : glyph[1],
+    heading,
+    lead: checking ? "" : lead,
+  });
+  setEarnedResult(failed ? "failure" : checking ? "checking" : "success", heading, checking ? "" : lead);
+  configureEarnedActions(primary
+    ? { label: primary.label, action: primary.action, emphasis: "primary" }
+    : { hidden: true });
+}
+
 function showAppLinkView() {
   const section = document.getElementById("popup-earned-permission");
   if (!section) return false;
+  closeReaderSubviews();
   document.body.dataset.traceReaderView = "link";
   section.hidden = false;
   for (const id of ["popup-import", "popup-cta", "popup-session-help", "popup-session-secondary", "popup-preferences"]) {
@@ -4463,35 +4652,126 @@ function openPopupStatusMenu(state, focusSelected = true) {
   }
 }
 
-function showPopupSettings() {
+function showReaderSubview(view, title) {
   closePopupStatusMenu();
-  document.body.dataset.traceReaderView = "settings";
+  document.body.dataset.traceReaderView = view;
   const section = document.getElementById("popup-earned-permission");
   const header = document.getElementById("popup-earned-settings-header");
-  const preferences = document.getElementById("popup-preferences");
-  const disconnect = document.getElementById("popup-session-secondary");
+  const titleEl = document.getElementById("popup-earned-settings-title");
+  const addStories = document.getElementById("popup-add-stories");
   if (section) section.setAttribute("aria-labelledby", "popup-earned-settings-title");
   if (header) header.hidden = false;
-  if (preferences) { preferences.hidden = false; preferences.open = true; }
-  if (disconnect) { disconnect.hidden = false; disconnect.dataset.sessionAction = "disconnect"; }
+  if (titleEl) titleEl.textContent = title;
+  if (addStories) addStories.hidden = view !== "add-stories";
+  resetSignOut();
+  const signOut = document.getElementById("popup-sign-out");
+  if (signOut) signOut.hidden = view !== "settings";
+  renderAddStoriesRows();
+  globalThis.__traceAo3HistoryImportPanel?.render?.();
+  window.scrollTo?.(0, 0);
   document.getElementById("popup-earned-settings-back")?.focus({ preventScroll: true });
+}
+
+// Leaves Settings or Add stories without moving focus (a new state is drawn).
+function closeReaderSubviews() {
+  const header = document.getElementById("popup-earned-settings-header");
+  const addStories = document.getElementById("popup-add-stories");
+  const signOut = document.getElementById("popup-sign-out");
+  const section = document.getElementById("popup-earned-permission");
+  if (header) header.hidden = true;
+  if (addStories) addStories.hidden = true;
+  resetSignOut();
+  if (signOut) signOut.hidden = true;
+  if (section) section.setAttribute("aria-labelledby", "popup-earned-heading");
+  const settingsRow = document.getElementById("popup-settings-add-row");
+  if (settingsRow) settingsRow.hidden = true;
+}
+
+function showPopupSettings() {
+  const preferences = document.getElementById("popup-preferences");
+  if (preferences) { preferences.hidden = false; preferences.open = true; }
+  showReaderSubview("settings", "Settings");
+}
+
+function showAddStories() {
+  const from = document.body.dataset.traceReaderView;
+  addStoriesReturnTo = from === "settings" ? "settings" : "true";
+  placeImportInReaderView();
+  showReaderSubview("add-stories", "Add stories to Trace");
 }
 
 function hidePopupSettings() {
   document.body.dataset.traceReaderView = "true";
-  const section = document.getElementById("popup-earned-permission");
-  const header = document.getElementById("popup-earned-settings-header");
-  if (section) section.setAttribute("aria-labelledby", "popup-earned-heading");
-  if (header) header.hidden = true;
+  closeReaderSubviews();
+  globalThis.__traceAo3HistoryImportPanel?.render?.();
   document.getElementById("popup-earned-settings-row")?.focus({ preventScroll: true });
 }
 
-document.getElementById("popup-earned-settings-back")?.addEventListener("click", hidePopupSettings);
+function readerViewBack() {
+  const view = document.body.dataset.traceReaderView;
+  if (view === "add-stories" && addStoriesReturnTo === "settings") {
+    showPopupSettings();
+    document.getElementById("popup-settings-add-row")?.focus({ preventScroll: true });
+    return;
+  }
+  if (view === "add-stories") {
+    document.body.dataset.traceReaderView = "true";
+    closeReaderSubviews();
+    globalThis.__traceAo3HistoryImportPanel?.render?.();
+    document.getElementById("popup-earned-add-row")?.focus({ preventScroll: true });
+    return;
+  }
+  hidePopupSettings();
+}
+
+document.getElementById("popup-earned-settings-back")?.addEventListener("click", readerViewBack);
+document.getElementById("popup-earned-add-row")?.addEventListener("click", showAddStories);
+document.getElementById("popup-settings-add-row")?.addEventListener("click", showAddStories);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   const menu = document.getElementById("popup-earned-status-menu");
   if (menu && !menu.hidden) { event.preventDefault(); closePopupStatusMenu(true); }
-  else if (document.body.dataset.traceReaderView === "settings") { event.preventDefault(); hidePopupSettings(); }
+  else if (["settings", "add-stories"].includes(document.body.dataset.traceReaderView)) {
+    event.preventDefault();
+    readerViewBack();
+  }
+});
+
+// E07 (P28, UI-11): signing Safari out sits at the foot of Settings, says what it
+// does, and asks once more before it happens.
+function resetSignOut() {
+  const ask = document.getElementById("popup-sign-out-ask");
+  const question = document.getElementById("popup-sign-out-question");
+  const confirm = document.getElementById("popup-sign-out-confirm");
+  if (ask) ask.hidden = false;
+  if (question) question.hidden = true;
+  if (confirm) confirm.hidden = true;
+  for (const id of ["popup-sign-out-yes", "popup-sign-out-cancel"]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = false;
+  }
+}
+
+document.getElementById("popup-sign-out-ask")?.addEventListener("click", () => {
+  document.getElementById("popup-sign-out-ask").hidden = true;
+  document.getElementById("popup-sign-out-confirm").hidden = false;
+  const question = document.getElementById("popup-sign-out-question");
+  question.hidden = false;
+  question.focus({ preventScroll: true });
+});
+document.getElementById("popup-sign-out-cancel")?.addEventListener("click", () => {
+  resetSignOut();
+  document.getElementById("popup-sign-out-ask")?.focus({ preventScroll: true });
+});
+document.getElementById("popup-sign-out-yes")?.addEventListener("click", (event) => {
+  const yes = event.currentTarget;
+  const cancel = document.getElementById("popup-sign-out-cancel");
+  yes.disabled = true;
+  if (cancel) cancel.disabled = true;
+  runSessionAction("disconnect", yes, () => {
+    yes.disabled = false;
+    if (cancel) cancel.disabled = false;
+  });
 });
 
 function renderPageReconnect() {
@@ -4593,10 +4873,36 @@ async function recoverLostPage(state) {
   }, LOST_PAGE_RELOAD_SETTLE_MS);
 }
 
+const TRACE_ENTRY_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// The same story link the page's story sheet uses (collector.js storyTraceAppUrl).
+function storyInTraceUrl(entry) {
+  const entryId = typeof entry?.entryId === "string" ? entry.entryId.trim() : "";
+  const known = TRACE_ENTRY_ID_PATTERN.test(entryId);
+  if (isLikelyIosExtensionUi) {
+    return known ? `traceauth://open?destination=story&entryId=${entryId.toLowerCase()}` : TRACE_IOS_APP_LIBRARY_URL;
+  }
+  if (!known) return TRACE_HOME_URL;
+  const url = new URL(TRACE_HOME_URL);
+  url.searchParams.set("panel", "details");
+  url.searchParams.set("entryId", entryId);
+  return url.toString();
+}
+
+function setReaderOpen(label, url) {
+  const button = document.getElementById("popup-earned-open");
+  if (!button) return;
+  button.hidden = !label;
+  button.textContent = label || "";
+  button.onclick = label ? () => openTraceApp(url) : null;
+}
+
 async function renderReaderView(state) {
   const section = document.getElementById("popup-earned-permission");
   if (!section) return;
-  document.body.dataset.traceReaderView = "true";
+  if (!["settings", "add-stories"].includes(document.body.dataset.traceReaderView)) {
+    document.body.dataset.traceReaderView = "true";
+  }
   section.hidden = false;
   const setupResult = document.getElementById("popup-earned-result");
   if (setupResult) setupResult.hidden = false;
@@ -4628,8 +4934,11 @@ async function renderReaderView(state) {
         heading: identity?.title || "This story",
         record: { heading: true, byline: storyByline(identity, story), label: "", status: line.key },
         returning: true,
-        importable: true,
+        importable: false,
       });
+      setReaderOpen("Open in Trace", storyInTraceUrl(state.activeWork.entry));
+      readerAddStoriesOffered = false;
+      renderAddStoriesRows();
       const progressEl = document.getElementById("popup-earned-progress");
       if (progressEl) {
         // A later chapter couldn't reach Trace yet; the saved place would be out of date.
@@ -4703,9 +5012,15 @@ async function renderReaderView(state) {
     stateCode: awaitingFirstStory ? "open-a-story" : onArchive ? "on-list" : "other-site",
     heading,
     lead,
-    returning: onArchive && !awaitingFirstStory,
+    returning: true,
     importable: activeTab.kind === "supported_archive",
   });
+  // E03 (P3, UI-12): a list page always has a way into the app. The imports are
+  // offered here (and in Settings), never on a story already in the Library.
+  setReaderOpen(onArchive && !awaitingFirstStory ? "Open Trace" : "",
+    isLikelyIosExtensionUi ? TRACE_IOS_APP_LIBRARY_URL : TRACE_HOME_URL);
+  readerAddStoriesOffered = true;
+  renderAddStoriesRows();
   const listControl = document.getElementById("popup-earned-status-control");
   if (listControl) listControl.hidden = true;
   const listProgress = document.getElementById("popup-earned-progress");
@@ -4770,7 +5085,7 @@ function renderPopupSaveStory(context, phase, error = "") {
   const failed = phase === "failed";
   setEarnedCopy({
     stateCode: phase === "saving" ? "auto-save-off-saving" : failed ? "auto-save-off-failed" : "auto-save-off",
-    heading: "Automatic saving is off",
+    heading: FIRST_TAP_WORDS.automaticSavingOffHeading,
     record: { title: identity?.title || "This story", byline: storyByline(identity, story),
       label: "Not in your Library", status: "SAVED" },
     failure: failed ? popupSaveFailure(error) : null,
@@ -4779,7 +5094,7 @@ function renderPopupSaveStory(context, phase, error = "") {
     setEarnedResult("checking", "Saving this story.", "");
     configureEarnedActions(
       { label: "Saving…", action: "", disabled: true, emphasis: "primary" },
-      { label: "Turn automatic saving on", action: "enable_auto_track", emphasis: "tertiary" },
+      { label: FIRST_TAP_WORDS.turnAutomaticSavingOn, action: "enable_auto_track", emphasis: "tertiary" },
     );
     return;
   }
@@ -4792,7 +5107,7 @@ function renderPopupSaveStory(context, phase, error = "") {
     : { label: failed ? "Try again" : "Save this story", action: "save_story", emphasis: "primary" };
   configureEarnedActions(
     primary,
-    { label: "Turn automatic saving on", action: "enable_auto_track", emphasis: "tertiary" },
+    { label: FIRST_TAP_WORDS.turnAutomaticSavingOn, action: "enable_auto_track", emphasis: "tertiary" },
   );
 }
 
@@ -4870,8 +5185,9 @@ function runEarnedAction(button) {
     holdFirstTapButton(button, (look) => void observeStorySiteAccess("access_check", { look }), FIRST_TAP_WORDS.checking,
       (look) => void observeStorySiteAccess("access_check", { look }, { freshPort: true }));
   }
-  if (action === "first_tap_show_ask") {
-    firstTapAccess = null;
+  if (action === "first_tap_show_ask" || action === "first_tap_show_full_ask") {
+    if (action === "first_tap_show_ask") firstTapAccess = null;
+    firstTapFullAskWanted = true;
     drawFirstTap();
     focusFirstTapAsk();
   }
@@ -4885,6 +5201,7 @@ function runEarnedAction(button) {
   if (action === "open_upgrade") void openUnlimited();
   if (action === "open_connect") openTraceApp(TRACE_IOS_APP_CONNECT_URL);
   if (action === "connect_account") retryAppAccount();
+  if (typeof action === "string" && action.startsWith("session:")) runSessionAction(action.slice(8), button);
   if (action === "check_link") {
     const sequence = nextSessionSequence();
     sendKernelRuntimeMessage({ type: "TRACE_SESSION_ACTION", action: "connect" }, (response) => {
@@ -4923,29 +5240,37 @@ function initializeKernelPopup() {
       const action = actionControl.dataset.sessionAction;
       if (!action) return;
       event.preventDefault();
-      if (actionControl.getAttribute("aria-disabled") === "true") return;
-      actionControl.setAttribute("aria-disabled", "true");
-      const sequence = nextSessionSequence();
-      const showsChecking = showCheckingWhileConnecting(action);
-      sendKernelRuntimeMessage(
-        { type: "TRACE_SESSION_ACTION", action },
-        (response) => {
-          actionControl.removeAttribute("aria-disabled");
-          if (!response) {
-            if (showsChecking) requestKernelSnapshot();
-            return;
-          }
-          sessionReplyTaken(sequence, response);
-          renderKernelSnapshot(response?.snapshot);
-          if (response?.snapshot?.state === "connected") requestKernelPopupState();
-          else if (response?.traceOpened !== true && connectFoundNoWebsiteSignIn(action, response?.snapshot)) {
-            openTraceApp(TRACE_HOME_URL);
-          }
-        },
-      );
+      runSessionAction(action, actionControl);
     });
   }
   requestKernelSnapshot();
+}
+
+// onDone runs once the action has an answer (or none came), so a control that
+// held itself disabled can be used again if the sheet stayed where it was.
+function runSessionAction(action, actionControl, onDone = null) {
+  if (actionControl.getAttribute("aria-disabled") === "true") return;
+  actionControl.setAttribute("aria-disabled", "true");
+  const sequence = nextSessionSequence();
+  const showsChecking = showCheckingWhileConnecting(action);
+  sendKernelRuntimeMessage(
+    { type: "TRACE_SESSION_ACTION", action },
+    (response) => {
+      actionControl.removeAttribute("aria-disabled");
+      if (!response) {
+        if (showsChecking) requestKernelSnapshot();
+        onDone?.();
+        return;
+      }
+      sessionReplyTaken(sequence, response);
+      renderKernelSnapshot(response?.snapshot);
+      onDone?.();
+      if (response?.snapshot?.state === "connected") requestKernelPopupState();
+      else if (response?.traceOpened !== true && connectFoundNoWebsiteSignIn(action, response?.snapshot)) {
+        openTraceApp(TRACE_HOME_URL);
+      }
+    },
+  );
 }
 
 for (const id of ["popup-cta", "popup-session-help"]) {

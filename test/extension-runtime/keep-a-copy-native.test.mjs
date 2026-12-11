@@ -1357,7 +1357,7 @@ test("Safari reads the AO3 work subscriptions only while the app says yes, and h
   const box = harness({ app, site });
   box.header = greetingHeader(SUBSCRIBER);
 
-  // An app without "Read my AO3 subscriptions" says nothing: nothing is read.
+  // An app without the AO3 subscriptions message says nothing: nothing is read.
   await box.handoff.askQueue(true);
   await box.drain();
   assert.deepEqual(subscriptionRequests(site), []);

@@ -18,6 +18,7 @@ The rest are made up for the tests, with public-domain fandoms and invented titl
 - `ao3-work-summary/`: the work summary (chapter 1, a later chapter with its own summary, Entire Work and a one-shot).
 - `ao3-author/`: the author (an anonymous work, a co-authored one shown under a pseud, and a bookmarks page with both).
 - `ao3_history.html`: an AO3 reading history page.
+- `ao3_collection_listing.html`: an AO3 collection's story listing, whose links carry the `/collections/<name>` prefix (an anonymous gift, a co-authored story and a plain `/works/` link).
 - `ao3_adult_content_notice.html`: the notice AO3 shows before a work that may have adult content.
 - `ffn_story_not_found_mobile.html`: a FanFiction.net story that no longer exists.
 - `ffn-author/`: FanFiction.net author story lists, mobile and desktop. The desktop profile lists favourites before the author's own stories.

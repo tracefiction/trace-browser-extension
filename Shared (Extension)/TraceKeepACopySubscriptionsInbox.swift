@@ -1,6 +1,6 @@
 import Foundation
 
-/// "Read my AO3 subscriptions" in Safari on iPhone and iPad. The Trace app
+/// "Also copy stories I subscribe to on AO3" in Safari on iPhone and iPad. The Trace app
 /// says whether Safari may read the reader's AO3 work subscriptions; Safari
 /// reads them, every page, in the reader's own signed-in tab, and hands the
 /// app the work ids of a whole read. Both sides use the app group's

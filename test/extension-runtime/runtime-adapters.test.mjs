@@ -1654,6 +1654,85 @@ test("library reads return only the current account's records", async () => {
   }), null);
 });
 
+test("Private Browsing tabs never save or move progress on their own", async () => {
+  const databaseFactory = new IDBFactory();
+  const privateDatabase = await seedPrivateSession(databaseFactory, {
+    version: 1,
+    epoch: 1,
+    desired: "connected",
+    accountId: "account-a",
+    credentialRef: "credential-a",
+  }, {
+    version: 1,
+    entries: { "credential-a": "current-token" },
+  });
+  const trackRequests = [];
+  const controller = installTestRuntime({
+    mode: "kernel",
+    databaseFactory,
+    privateDatabase,
+    runtime: { id: "trace-extension", onMessage: { addListener() {} } },
+    tabs: { async query() { return []; }, async sendMessage() { return null; } },
+    storageArea: new PromiseStorageArea(),
+    storageMode: "promise",
+    fetch: async (url, options = {}) => {
+      if (url.endsWith("/api/extension/account")) {
+        return new Response(JSON.stringify({
+          account_id: "account-a",
+          pro: false,
+          library_count: 1,
+          first_story_completed_at: "2026-07-19T12:00:00.000Z",
+        }), { status: 200 });
+      }
+      if (url.endsWith("/api/extension/library-overlay")) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { entries: {}, workPreferences: {}, syncVersion: "2026-07-20T12:00:00.000Z" },
+        }), { status: 200 });
+      }
+      if (url.endsWith("/api/extension/track")) {
+        trackRequests.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            entry_id: "00000000-0000-4000-8000-000000000321",
+            type: "created",
+            work_key: "ffn:99200022",
+            entry: {
+              status: "PLANNING",
+              readerStatus: "PLANNING",
+              canonicalReaderStatus: "PLANNING",
+              entryId: "00000000-0000-4000-8000-000000000321",
+              chapters: { current: 1, total: 12 },
+            },
+            syncVersion: "2026-07-20T12:00:01.000Z",
+          },
+        }), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+    apiBase: "https://api.tracefiction.com",
+    webOrigin: "https://www.tracefiction.com",
+    randomId: () => "id",
+  });
+  await controller.start();
+  const privateSender = { tab: { ...archiveSender.tab, incognito: true } };
+
+  const automatic = await controller.handle({ ...storyCommandMessage, type: "TRACE_AUTO_TRACK" }, privateSender);
+  assert.equal(automatic.ok, true);
+  assert.equal(automatic.error, "private_browsing");
+  assert.equal(automatic.command, undefined);
+  assert.equal(trackRequests.length, 0, "nothing reaches Trace");
+
+  const tapped = await controller.handle({ ...storyCommandMessage, type: "TRACE_QUICK_ADD" }, privateSender);
+  assert.notEqual(tapped.error, "private_browsing");
+  assert.equal(trackRequests.length, 1, "a tap on + Add to Trace still goes to Trace");
+
+  const ordinary = await controller.handle({ ...storyCommandMessage, type: "TRACE_AUTO_TRACK" }, archiveSender);
+  assert.notEqual(ordinary.error, "private_browsing");
+  assert.equal(trackRequests.length, 2, "other tabs keep saving on their own");
+});
+
 test("capacity failures keep recovery state and existing progress", async () => {
   const databaseFactory = new IDBFactory();
   const privateDatabase = await seedPrivateSession(databaseFactory, {

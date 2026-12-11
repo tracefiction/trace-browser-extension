@@ -377,6 +377,37 @@ test("sits above Settings, or after the other imports", async () => {
   assert.equal(ordinary.$("#popup-history").previousElementSibling, ordinary.$("#popup-open-tabs-help"));
 });
 
+test("in the Safari reader view, the History entry waits under Add stories to Trace", async () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body data-trace-reader-view="true">
+    <div id="popup-add-stories-list" class="popup-earned-extras"><button id="popup-import-open-tabs">Import open tabs</button></div>
+    <div id="popup-earned-extras"><button id="popup-earned-settings-row">Settings</button></div>
+    <div class="popup-actions"></div>
+  </body></html>`, { runScripts: "outside-only", url: "safari-web-extension://trace-test/popup.html" });
+  const { window } = dom;
+  windows.push(window);
+  let reply = { ok: true, view: { status: "idle" }, startable: true };
+  window.browser = {
+    runtime: { async sendMessage() { return reply; } },
+    tabs: { async query() { return [{ id: TAB }]; } },
+  };
+  window.eval(PANEL);
+  await flush(window);
+  const root = window.document.getElementById("popup-history");
+  const list = window.document.getElementById("popup-add-stories-list");
+  assert.equal(root.parentNode, list, "an idle History entry is one of the imports, not on the reader's sheet");
+  assert.equal(root.previousElementSibling, window.document.getElementById("popup-import-open-tabs"));
+
+  reply = { ok: true, view: view(), startable: true };
+  window.__traceAo3HistoryImportPanel.refresh();
+  await flush(window);
+  assert.equal(root.nextElementSibling, window.document.getElementById("popup-earned-settings-row"),
+    "a History read under way shows its progress on the reader's sheet");
+
+  window.document.body.dataset.traceReaderView = "add-stories";
+  window.__traceAo3HistoryImportPanel.render();
+  assert.equal(root.parentNode, list, "and with the imports while they are open");
+});
+
 function ao3Page(replies) {
   const dom = new JSDOM("<!doctype html><html><body><div id=\"main\">History</div></body></html>", {
     url: "https://archiveofourown.org/users/Sample_Reader/readings",

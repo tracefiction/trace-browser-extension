@@ -882,12 +882,35 @@ body[data-trace-popup-state="connected_saved"] .popup-sheet {
     border: 0;
     border-top: 1px solid var(--rule);
     background: transparent;
-    color: var(--text-2);
+    color: var(--text);
     font: 400 0.882em/1.3 var(--trace-font);
     text-align: left;
     cursor: pointer;
 }
 .popup-earned-settings-row[hidden] { display: none; }
+.popup-earned-settings-row:not([hidden]) + .popup-earned-settings-row { margin-top: 0; }
+/* A secondary action in the reader view: a full-width raised slab, as in the
+   first-tap sheet's secondary buttons. */
+.popup-earned-slab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 48px;
+    margin-top: 14px;
+    padding: 11px 16px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--raised);
+    color: var(--text);
+    font: 600 min(1em, 28px)/1.2 var(--trace-font);
+    text-align: center;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    transition: transform 0.12s, opacity 0.12s;
+}
+.popup-earned-slab[hidden] { display: none; }
+.popup-earned-slab:active { transform: scale(0.985); opacity: 0.8; }
 .popup-earned-settings-row svg { width: 7px; height: 12px; color: var(--text-3); }
 
 .popup-earned-extras button.popup-import {
@@ -938,6 +961,16 @@ html[data-trace-platform="ios"], body[data-trace-platform="ios"] {
 body[data-trace-platform="ios"] { font: -apple-system-body; overflow-y: auto; }
 body[data-trace-platform="ios"] .popup { overflow: visible; }
 body[data-trace-platform="ios"] .popup-brand { display: none; }
+/* Safari's popup sheet has no title on iOS, so the Trace icon sits beside
+   the heading instead of the brand header. */
+.popup-heading-mark { display: none; }
+body[data-trace-platform="ios"] .popup-heading-mark {
+    display: block;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    margin-top: 0.1em;
+}
 body[data-trace-platform="ios"] .popup-privacy { display: none; }
 body[data-trace-platform="ios"] .popup-footer { padding-top: 6px; }
 
@@ -1106,7 +1139,74 @@ body[data-trace-earned-permission="true"][data-trace-reader-view="settings"] .po
 body[data-trace-earned-permission="true"][data-trace-reader-view="settings"] .popup-pro-settings:not(.hidden) { display: flex; }
 body[data-trace-reader-view="settings"] .popup-preferences-summary,
 body[data-trace-reader-view="settings"] .popup-privacy { display: none; }
-body[data-trace-reader-view="settings"] #popup-session-secondary { display: block; min-height: 44px; margin: 4px auto 0; }
+body[data-trace-reader-view="settings"] #popup-session-secondary { display: none; }
+body[data-trace-reader-view="settings"] .popup-footer { align-items: stretch; padding: 4px 20px 20px; }
+
+/* Settings ends with signing Safari out, in the warning colour, behind a confirm step. */
+.popup-settings-add-row { margin-top: 12px; }
+.popup-sign-out { margin-top: 28px; text-align: center; }
+.popup-sign-out-ask {
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--warning);
+    font: 500 0.882em/1.2 var(--trace-font);
+    cursor: pointer;
+}
+.popup-sign-out-question {
+    margin: 0 0 4px;
+    color: var(--text);
+    font: 600 1em/1.3 var(--trace-font);
+}
+.popup-sign-out-question:focus { outline: none; }
+.popup-sign-out-note {
+    margin: 0;
+    color: var(--text-2);
+    font: 400 0.765em/1.4 var(--trace-font);
+}
+.popup-sign-out-confirm { display: flex; flex-direction: column; gap: 2px; margin-top: 12px; }
+.popup-sign-out-confirm button {
+    width: 100%;
+    border: 0;
+    cursor: pointer;
+}
+.popup-sign-out-yes {
+    min-height: 48px;
+    padding: 11px 16px;
+    border-radius: 12px;
+    background: var(--raised);
+    color: var(--warning);
+    font: 600 min(1em, 28px)/1.2 var(--trace-font);
+}
+.popup-sign-out-cancel {
+    min-height: 44px;
+    padding: 8px 12px;
+    background: transparent;
+    color: var(--action);
+    font: 500 0.882em/1.2 var(--trace-font);
+}
+.popup-sign-out-confirm button:disabled { opacity: 0.55; cursor: default; }
+.popup-sign-out[hidden],
+.popup-sign-out-ask[hidden],
+.popup-sign-out-question[hidden],
+.popup-sign-out-confirm[hidden] { display: none; }
+
+/* Add stories to Trace: the three imports, one push away from the reader view and Settings. */
+.popup-add-stories { padding: 0 20px 16px; }
+.popup-add-stories[hidden] { display: none; }
+.popup-add-stories-lead {
+    margin: 0;
+    color: var(--text-2);
+    font: 400 0.882em/1.4 var(--trace-font);
+}
+body[data-trace-reader-view="add-stories"] .popup-earned-scroll,
+body[data-trace-reader-view="add-stories"] .popup-earned-pin,
+body[data-trace-reader-view="add-stories"] .popup-sheet,
+body[data-trace-reader-view="add-stories"] .popup-actions,
+body[data-trace-reader-view="add-stories"] .popup-preferences,
+body[data-trace-reader-view="add-stories"] .popup-footer { display: none; }
+body[data-trace-reader-view="add-stories"] .popup-earned { min-height: 0; }
 
 .popup-host-access { gap: 12px; padding-bottom: 18px; }
 .popup-host-access .popup-cta:disabled {

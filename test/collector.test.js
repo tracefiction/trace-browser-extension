@@ -18,7 +18,7 @@ window.removeQuickAddElements = removeQuickAddElements;
 window.renderQuickAddButton = renderQuickAddButton;
 window.renderKernelProjectionUnavailable = renderKernelProjectionUnavailable;
 window.placeStorySheet = placeStorySheet;
-window.__traceTestHooks = { sendAutoTrackForStory, storyHandlePresentation, applyStoryInlineHandleState, handleDisplay, storyHeadline, storyCaption, storyLastReadText };
+window.__traceTestHooks = { sendAutoTrackForStory, storyHandlePresentation, applyStoryInlineHandleState, handleDisplay, storyHeadline, storyCaption, storyLastReadText, storySheetChapterJump, storySheetChapterJumpLabel, storySheetChapterUrl, storyChapterSaveFailed, storyChapterNotSavedText };
 })();`);
 }
 
@@ -536,16 +536,17 @@ function authorFixtureDom(name, url) {
   return domFromFixture(path.join("ao3-author", name), url);
 }
 
-test("collectAO3Work gives anonymous works no author", () => {
+test("collectAO3Work keeps the Anonymous byline as the author", () => {
   const dom = authorFixtureDom("anonymous-work-comments.html", "https://archiveofourown.org/works/99000010");
   const item = createCollectorBindings(dom).collectAO3Work();
   assert.equal(item.t, "The Lamplighter's Ledger");
-  assert.equal(item.a, null, "the plain-text Anonymous byline has no author link");
+  assert.equal(item.a, "Anonymous", "the plain-text byline stands in when there is no author link");
+  assert.notEqual(item.a, "donwell_abbey", "a commenter's byline is never the author");
 });
 
-test("collectAO3Work reads the first co-author, pseuds included", () => {
+test("collectAO3Work joins every co-author, pseuds included", () => {
   const dom = authorFixtureDom("co-authored-work.html", "https://archiveofourown.org/works/99000012");
-  assert.equal(createCollectorBindings(dom).collectAO3Work().a, "Barton Letters");
+  assert.equal(createCollectorBindings(dom).collectAO3Work().a, "Barton Letters, Ink (donwell_abbey)");
 });
 
 test("bookmark blurbs never credit the bookmarker or recipient", () => {
@@ -554,9 +555,18 @@ test("bookmark blurbs never credit the bookmarker or recipient", () => {
   const anonymous = items.find((i) => i.u.includes("/works/99000011"));
   const coAuthored = items.find((i) => i.u.includes("/works/99000012"));
   assert.equal(anonymous.ctx, "bookmark");
-  assert.equal(anonymous.a, null);
-  assert.equal(coAuthored.a, "Barton Letters");
+  assert.equal(anonymous.a, "Anonymous");
+  assert.equal(coAuthored.a, "Barton Letters, Ink (donwell_abbey)", "every co-author, never the gift recipient");
   assert.ok(items.every((i) => i.a !== "Northanger_Reader" && i.a !== "highbury_post"));
+});
+
+test("collection listings keep every co-author and the Anonymous byline", () => {
+  const dom = domFromFixture("ao3_collection_listing.html", "https://archiveofourown.org/collections/midwinter_letters_2026/works");
+  const items = plainJson(createCollectorBindings(dom).collectAO3Listings());
+  const byId = (id) => items.find((i) => i.u.includes("/works/" + id));
+  assert.equal(byId("99300001").a, "Anonymous", "never the gift recipient");
+  assert.equal(byId("99300002").a, "Barton Letters, Ink (donwell_abbey)");
+  assert.equal(byId("99300003").a, "grimpen_mire");
 });
 
 test("bookmarks page gives no item the bookmarker as author", () => {
@@ -1556,6 +1566,80 @@ test("the story handle never shows a bare Error", () => {
   }
   dom.window.close();
 });
+
+test("story handle shows and speaks new chapters and the hiatus mark", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100022",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const hooks = dom.window.__traceTestHooks;
+  const drawn = (entry) => {
+    const handle = dom.window.document.createElement("button");
+    hooks.applyStoryInlineHandleState(handle, hooks.storyHandlePresentation({ hasAuth: true, entry }));
+    return handle;
+  };
+  const caughtUp = {
+    status: "CAUGHT_UP",
+    readerStatus: "CAUGHT_UP",
+    canonicalReaderStatus: "CAUGHT_UP",
+    chapters: { current: 12, total: 15 },
+  };
+
+  const behind = drawn({ ...caughtUp, catchupState: "BEHIND", newChapterCount: 3 });
+  const fresh = behind.querySelector("[data-trace-inline-new-chapters]");
+  assert.equal(fresh.textContent, "+3 new");
+  assert.match(fresh.getAttribute("style"), /color:\s*var\(--trace-page-ink\)/);
+  assert.ok(precedesNode(behind.textContent, "12/15", "+3 new"), "the count follows the fraction");
+  assert.equal(behind.getAttribute("aria-label"), "Trace: Caught up, chapter 12 of 15, 3 new chapters");
+
+  const one = drawn({ ...caughtUp, catchupState: "BEHIND", newChapterCount: 1 });
+  assert.equal(one.getAttribute("aria-label"), "Trace: Caught up, chapter 12 of 15, 1 new chapter");
+
+  for (const quiet of [
+    { ...caughtUp, catchupState: "UP", newChapterCount: 0 },
+    { ...caughtUp, catchupState: "BEHIND", newChapterCount: 0 },
+    { ...caughtUp, catchupState: "BEHIND" },
+  ]) {
+    const handle = drawn(quiet);
+    assert.equal(handle.querySelector("[data-trace-inline-new-chapters]"), null);
+    assert.equal(handle.getAttribute("aria-label"), "Trace: Caught up, chapter 12 of 15");
+  }
+
+  const hiatus = drawn({
+    status: "READING",
+    readerStatus: "READING",
+    chapters: { current: 17, total: 52 },
+    workMark: { kind: "hiatus", challenge: { kind: "chapter-count-changed", chapterDelta: 2 } },
+  });
+  assert.equal(hiatus.querySelector("[data-trace-inline-work-mark-challenge]").textContent, "+2 new");
+  assert.doesNotMatch(hiatus.textContent, /\+2 ch\b/);
+  assert.equal(
+    hiatus.getAttribute("aria-label"),
+    "Trace: Reading, chapter 17 of 52, marked on hiatus, 2 new chapters since you marked it",
+  );
+
+  const both = drawn({
+    status: "READING",
+    readerStatus: "READING",
+    chapters: { current: 17, total: 52 },
+    catchupState: "BEHIND",
+    newChapterCount: 3,
+    workMark: { kind: "abandoned", challenge: { kind: "chapter-count-changed", chapterDelta: 2 } },
+  });
+  assert.equal(both.querySelector("[data-trace-inline-new-chapters]").textContent, "+3 new");
+  assert.equal(both.querySelector("[data-trace-inline-work-mark-challenge]"), null, "one count, not two");
+  assert.equal(both.getAttribute("aria-label"), "Trace: Reading, chapter 17 of 52, 3 new chapters, marked abandoned");
+  dom.window.close();
+});
+
+function precedesNode(text, first, second) {
+  const a = text.indexOf(first);
+  const b = text.indexOf(second);
+  return a >= 0 && b > a;
+}
 
 test("saved handle names its chapter like the popup sheet", () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -2581,6 +2665,7 @@ function createStoryAutoTrackPendingHarness(options = {}) {
     },
   };
 
+  if (options.incognito) chrome.extension = { inIncognitoContext: true };
   if (options.scopedStorageContext === false) {
     dom.window.chrome = chrome;
     dom.window.browser = chrome;
@@ -2760,9 +2845,21 @@ test("story page shows a new chapter while auto-track confirms", () => {
   assert.doesNotMatch(handle.textContent || "", /3\/31/);
   assert.ok(handle.querySelector("svg"), "expected pending progress to retain a spinner");
 
+  // The story is in the Library: only chapter 4 is missing, so it keeps
+  // its status and place (P10).
   harness.autoTrackCallback({ ok: false, error: "network_error" });
-  assert.match(handle.textContent || "", /^Not saved$/);
-  assert.doesNotMatch(handle.textContent || "", /4\/31/);
+  assert.doesNotMatch(handle.textContent || "", /Not saved/);
+  assert.match(handle.textContent || "", /Reading\s*3\/31/i);
+  assert.equal(handle.getAttribute("data-trace-story-handle-state"), "status");
+  assert.match(handle.getAttribute("aria-label") || "", /This chapter isn’t saved yet/);
+  handle.disabled = false;
+  handle.click();
+  const sheet = harness.dom.window.document.querySelector("[data-trace-story-sheet]");
+  assert.doesNotMatch(sheet.textContent || "", /wasn’t saved/);
+  const note = sheet.querySelector("[data-trace-story-sheet-notice='chapter-not-saved']");
+  assert.ok(note, "a quiet note says which chapter is missing");
+  assert.equal(note.textContent, "Chapter 4 not saved yet");
+  assert.match(note.getAttribute("style") || "", /var\(--trace-page-secondary\)/);
 });
 
 test("chapter two shows Saved to Reading during auto-track", () => {
@@ -2803,8 +2900,12 @@ test("chapter two shows Saved to Reading during auto-track", () => {
   assert.doesNotMatch(handle.textContent || "", /^Saved$/);
   assert.ok(handle.querySelector("svg"), "expected pending transition to retain a spinner");
 
+  // Already in the Library: it stays Saved at chapter 1 rather than
+  // reading as if it fell out (P10).
   harness.autoTrackCallback({ ok: false, error: "network_error" });
-  assert.match(handle.textContent || "", /^Not saved$/);
+  assert.doesNotMatch(handle.textContent || "", /Not saved/);
+  assert.match(handle.textContent || "", /^Saved/);
+  assert.equal(handle.getAttribute("data-trace-story-handle-state"), "status");
   assert.doesNotMatch(handle.textContent || "", /Reading\s*2\/31/i);
 });
 
@@ -2845,7 +2946,8 @@ test("pending progress shows before the auto-track setting loads", () => {
   assert.ok(handle.querySelector("svg"), "expected pending progress to show a spinner");
 
   harness.autoTrackCallback({ ok: false, error: "network_error" });
-  assert.match(handle.textContent || "", /^Not saved$/);
+  // In the Library at chapter 2: chapter 3 is what is missing (P10).
+  assert.match(handle.textContent || "", /^Reading\s*2\/31/);
   assert.doesNotMatch(handle.textContent || "", /Reading\s*3\/31/i);
 });
 
@@ -4197,7 +4299,11 @@ test("mobile story keeps Trace sheet as fixed bottom sheet", () => {
   assert.match(sheet.getAttribute("style") || "", /bottom:/i);
   assert.match(sheet.getAttribute("style") || "", /max-height:\s*calc\(100dvh - 8px\)/i);
   assert.doesNotMatch(sheet.getAttribute("style") || "", /max-height:\s*min\(70vh,\s*460px\)/i);
-  assert.doesNotMatch(sheet.getAttribute("style") || "", /width:\s*100%/i);
+  // The shared sheet frame: edge to edge, like the saved-filters sheet.
+  assert.match(sheet.getAttribute("style") || "", /(^|;)\s*width:\s*100%/i);
+  assert.match(sheet.getAttribute("style") || "", /max-width:\s*430px/i);
+  assert.match(sheet.getAttribute("style") || "", /left:\s*0/i);
+  assert.doesNotMatch(sheet.getAttribute("style") || "", /translateX/i);
 
   const handle = dom.window.document.querySelector("[data-trace-story-handle]");
   assert.ok(handle);
@@ -4327,7 +4433,9 @@ test("bottom sheet traps focus and restores on Escape or click out", async () =>
   assert.equal(dom.window.document.body.hasAttribute("inert"), true);
   assert.equal(dom.window.document.body.style.position, "fixed");
   assert.equal(dom.window.document.body.style.top, "-360px");
-  assert.equal(dom.window.document.activeElement.getAttribute("data-trace-status-choice"), "READING");
+  // Focus lands on the sheet's title, not the selected chip (P33).
+  assert.equal(dom.window.document.activeElement.id, "trace-story-sheet-title");
+  assert.equal(dom.window.document.activeElement.getAttribute("tabindex"), "-1");
 
   const focusables = Array.from(sheet.querySelectorAll("button:not([disabled]), a[href]"));
   focusables.at(-1).focus();
@@ -4536,7 +4644,7 @@ test("bottom sheet drops drag motion under reduced motion", () => {
   grabber.dispatchEvent(new dom.window.MouseEvent("pointermove", { bubbles: true, clientY: 120 }));
   grabber.dispatchEvent(new dom.window.MouseEvent("pointerup", { bubbles: true, clientY: 120 }));
   assert.equal(sheet.style.transition, "");
-  assert.equal(sheet.style.transform, "translateX(-50%)");
+  assert.equal(sheet.style.transform, "");
 });
 
 test("FFN desktop handle sits after the profile header", () => {
@@ -4934,8 +5042,8 @@ test("sheet shows status editing only for entries with an entryId", () => {
     const hideBtn = sheet.querySelector("button[data-trace-hidden-action='hide']");
     assert.ok(hideBtn);
     assert.doesNotMatch(hideBtn.className || "", /\bicon-only\b/);
-    assert.match(hideBtn.textContent || "", /Hide/i);
-    assert.equal(hideBtn.getAttribute("aria-label"), "Hide this story");
+    assert.equal(hideBtn.textContent || "", "Hide in lists");
+    assert.equal(hideBtn.getAttribute("aria-label"), "Hide this story in FanFiction.net lists");
     assert.deepEqual(
       Array.from(choices.querySelectorAll("[data-trace-status-choice]")).map((button) => button.textContent),
       ["Saved", "Reading", "Caught up", "Paused", "Finished", "Dropped"],
@@ -6349,7 +6457,8 @@ test("known-source finish failures offer a lasting retry", () => {
 
   const recovery = dom.window.document.querySelector("[data-trace-finish-recovery]");
   assert.ok(recovery);
-  assert.match(recovery.textContent || "", /couldn.t .*update/i);
+  assert.match(recovery.textContent || "", /Couldn’t mark this Finished/, "names what failed");
+  assert.doesNotMatch(recovery.textContent || "", /couldn.t .*update/i);
   assert.ok(recovery.querySelector("[data-trace-finish-open]"));
   recovery.querySelector("[data-trace-finish-retry]").click();
 
@@ -7139,7 +7248,8 @@ test("FFN mobile sheet shows status, progress, context and hidden", () => {
   assert.match(sheet.textContent || "", /Hidden/i);
   assert.match(sheet.textContent || "", /Chapter 3\s*of\s*31/);
   assert.match(sheet.textContent || "", /10%/);
-  assert.match(sheet.textContent || "", /Catch up to 5/i);
+  assert.match(sheet.textContent || "", /Mark read to 5/i);
+  assert.doesNotMatch(sheet.textContent || "", /Catch up to/i);
   assert.match(sheet.textContent || "", /2 more chapters after your place/);
   assert.doesNotMatch(sheet.textContent || "", /since you last read/i);
   assert.equal(sheet.querySelector(".x-pos .bar"), null);
@@ -7165,16 +7275,22 @@ test("FFN mobile sheet shows status, progress, context and hidden", () => {
     assert.doesNotMatch(tag.getAttribute("style") || "", /border-bottom:\s*1px dotted/i);
     assert.match(tag.getAttribute("style") || "", /background:\s*transparent/i);
     assert.match(tag.getAttribute("style") || "", /color:\s*var\(--trace-page-ink\)/i);
-    assert.doesNotMatch(tag.getAttribute("style") || "", /text-overflow:\s*ellipsis/i);
+    // One line per tag: a long tag ends in an ellipsis (P13).
+    assert.match(tag.getAttribute("style") || "", /text-overflow:\s*ellipsis/i);
+    assert.match(tag.getAttribute("style") || "", /white-space:\s*nowrap/i);
     assert.equal(tag.firstChild.textContent, "#");
     assert.match(tag.firstChild.getAttribute("style") || "", /var\(--trace-page-authored\)/);
   }
   assert.match(sheet.textContent || "", /Marked abandoned/i);
   assert.ok(sheet.querySelector("[data-trace-work-mark='abandoned']"));
-  assert.match(sheet.textContent || "", /Hidden from future listings/i);
+  assert.doesNotMatch(sheet.textContent || "", /Hidden from future listings/i);
+  const hiddenConfirmation = sheet.querySelector(".x-sheet-foot [data-trace-hidden-confirmation]");
+  assert.ok(hiddenConfirmation, "the footer says the story is hidden");
+  assert.match(hiddenConfirmation.textContent || "", /^Hidden from FanFiction\.net lists\s*·\s*Undo$/);
   const undoBtn = sheet.querySelector("button[data-trace-hidden-action='undo']");
   assert.ok(undoBtn);
-  assert.equal(undoBtn.textContent || "", "Unhide");
+  assert.ok(hiddenConfirmation.contains(undoBtn));
+  assert.equal(undoBtn.textContent || "", "Undo");
   assert.doesNotMatch(undoBtn.className || "", /\bicon-only\b/);
   const ratingControl = sheet.querySelector("[data-trace-rating-control]");
   assert.ok(ratingControl);
@@ -7412,7 +7528,9 @@ function createStoryReturnHarness(options = {}) {
         cb({ ok: false, error: "runtime_unavailable" });
         return true;
       }
-      cb(connectedProjection(options.entries || { [RETURN_WORK_KEY]: RETURN_ENTRY }));
+      const reply = connectedProjection(options.entries || { [RETURN_WORK_KEY]: RETURN_ENTRY });
+      if (options.capacity) reply.projection.capacity = options.capacity;
+      cb(reply);
       return true;
     },
   }, options.harness || {}));
@@ -7615,6 +7733,138 @@ test("a manual add at the Free limit opens the sheet to explain", async () => {
   await settle(40);
   assert.equal(h.sheet().getAttribute("data-trace-open"), "1");
   assert.match(h.sheet().textContent || "", /wasn’t added/i);
+});
+
+function capacityNotice(h) {
+  return h.dom.window.document.querySelector("[data-trace-capacity-notice]");
+}
+
+test("the Library-full reminder says the Library is full, not that this story wasn’t added", async () => {
+  const h = createStoryReturnHarness({ entries: {}, capacity: { blocked: true, prompt: true } });
+  await waitForHandleState(h, "add");
+  const notice = capacityNotice(h);
+  assert.ok(notice, "the reminder is due and the story isn't in the Library");
+  assert.equal(notice.getAttribute("data-trace-capacity-reason"), "reminder");
+  assert.equal(notice.querySelector("h2").textContent, "Your Library is full");
+  assert.equal(
+    notice.querySelector("p").textContent,
+    "New stories won’t be added until you make room or get Trace Unlimited.",
+  );
+  assert.doesNotMatch(notice.textContent || "", /wasn’t added/);
+  assert.deepEqual(
+    Array.from(notice.querySelectorAll("a, button")).map((node) => node.textContent),
+    ["See Trace Unlimited", "Open Library", "Not now"],
+    "the reminder keeps its actions",
+  );
+  const mark = notice.querySelector("[data-trace-mark]");
+  assert.ok(mark, "the card carries the Trace mark");
+  assert.equal(mark.textContent, "Trace");
+  assert.equal(notice.firstElementChild, mark, "at its top-left");
+  assert.ok(h.sent.some((message) =>
+    message.type === "TRACE_CAPACITY_RECOVERY_ACKNOWLEDGE" && message.action === "shown"));
+});
+
+test("no Library-full reminder on a story that's already in the Library", async () => {
+  const h = createStoryReturnHarness({ capacity: { blocked: true, prompt: true } });
+  await waitForHandleState(h, "status");
+  await settle(20);
+  assert.equal(capacityNotice(h), null);
+  assert.ok(!h.sent.some((message) => message.type === "TRACE_CAPACITY_RECOVERY_ACKNOWLEDGE"),
+    "the reminder isn't counted as shown");
+});
+
+test("a save refused on the page turns the reminder into “This story wasn’t added”", async () => {
+  const capacity = { blocked: true, prompt: true };
+  const h = createStoryReturnHarness({
+    entries: {},
+    capacity,
+    harness: {
+      store: { prefAutoTrackEnabled: true },
+      autoTrackResponse: { ok: false, error: "free_limit_reached", capacity },
+    },
+  });
+  await waitForHandleState(h, "full");
+  const notices = h.dom.window.document.querySelectorAll("[data-trace-capacity-notice]");
+  assert.equal(notices.length, 1, "one card");
+  assert.equal(notices[0].getAttribute("data-trace-capacity-reason"), "refused");
+  assert.equal(notices[0].querySelector("h2").textContent, "This story wasn’t added");
+  assert.match(notices[0].querySelector("p").textContent, /^Your Library is full, and nothing you’ve saved is removed\./);
+});
+
+test("the full handle reads Library full in secondary ink, with an info glyph and its chevron", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: {
+      store: { prefAutoTrackEnabled: true },
+      autoTrackResponse: { ok: false, error: "free_limit_reached" },
+    },
+  });
+  await waitForHandleState(h, "full");
+  const handle = h.handle();
+  assert.equal(handle.textContent, "Library full");
+  assert.equal(handle.getAttribute("aria-label"), "Trace: Library full");
+  const glyphs = handle.querySelectorAll("svg");
+  assert.equal(glyphs.length, 2, "an info glyph before the label and the chevron after it");
+  assert.ok(glyphs[0].querySelector("circle"), "the first is the info glyph");
+  assert.equal(handle.lastElementChild.querySelector("svg path").getAttribute("d"), "M1 1.5 5 5.5l4-4");
+  assert.doesNotMatch(handle.innerHTML, /trace-page-warning/, "not the warning red");
+  assert.match(handle.innerHTML, /trace-page-secondary/);
+});
+
+test("Private Browsing: no automatic save, and the handle offers + Add to Trace", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: { incognito: true, store: { prefAutoTrackEnabled: true } },
+  });
+  await waitForHandleState(h, "add");
+  await settle(40);
+  assert.equal(h.handle().textContent, "+ Add to Trace");
+  assert.equal(h.handle().title, "Private Browsing: Trace saves only when you tap Add.");
+  assert.ok(!h.sent.some((message) =>
+    ["TRACE_AUTO_TRACK", "TRACE_METADATA_BROADCAST"].includes(message.type)), "nothing is sent on its own");
+  h.step = "tap";
+  h.handle().click();
+  await settle(20);
+  assert.ok(h.sent.some((message) => message.type === "TRACE_QUICK_ADD"), "a tap still adds it");
+});
+
+test("Private Browsing: a saved story's place isn't sent, and its sheet says so", async () => {
+  const h = createStoryReturnHarness({
+    harness: { incognito: true, store: { prefAutoTrackEnabled: true } },
+  });
+  await waitForHandleState(h, "status");
+  await settle(40);
+  assert.ok(!h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"), "no progress is sent");
+  h.step = "tap";
+  h.handle().click();
+  await settle(20);
+  const line = h.sheet().querySelector("[data-trace-story-sheet-notice='private-browsing']");
+  assert.ok(line);
+  assert.equal(line.textContent, "Private Browsing: Trace doesn’t save your place here.");
+});
+
+test("outside Private Browsing the same story page saves on its own", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: { store: { prefAutoTrackEnabled: true } },
+  });
+  for (let i = 0; i < 40 && !h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"); i += 1) await settle(5);
+  assert.ok(h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"));
+  assert.equal(h.sheet().querySelector("[data-trace-story-sheet-notice='private-browsing']"), null);
+});
+
+test("a private_browsing reply clears the pending save without an error", () => {
+  const { bindings } = createAutoTrackCollectorHarness({ ok: true, error: "private_browsing" });
+  const item = {
+    src: "ao3",
+    ctx: "story",
+    u: "https://archiveofourown.org/works/99100022",
+    t: "On the Improvement of Kitty Bennet, Who Was Not Consulted",
+    chn: 3,
+    cht: 17,
+  };
+  bindings.sendAutoTrackForStory(item);
+  assert.equal(bindings.optimisticStoryPageEntries()["ao3:99100022"], undefined);
 });
 
 test("FFN mobile hidden-preference auth failures become Connect", () => {
@@ -8858,6 +9108,23 @@ test("page theme follows body, html fallback and dark body", () => {
   dom.window.document.body.style.backgroundColor = "#111";
   traceRefreshPageTokens();
   assert.equal(dom.window.document.body.style.getPropertyValue("--trace-page-surface"), "#121418");
+});
+
+test("Increase Contrast darkens control edges and secondary ink, light and dark", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>");
+  let more = false;
+  dom.window.matchMedia = (query) => ({ matches: more && /prefers-contrast:\s*more/.test(query), media: query });
+  const { traceHostPageTokens } = createCollectorBindings(dom);
+  assert.equal(traceHostPageTokens().control, "#D8E0E7");
+  assert.equal(traceHostPageTokens().secondary, "#5F6B76");
+  more = true;
+  const light = traceHostPageTokens();
+  assert.deepEqual([light.control, light.secondary, light.tertiary, light.rule], ["#6B7681", "#4A5561", "#4A5561", "#D8E0E7"]);
+  dom.window.document.body.style.backgroundColor = "#111";
+  const dark = traceHostPageTokens();
+  assert.deepEqual([dark.control, dark.secondary, dark.tertiary, dark.rule], ["#9AA3AE", "#CBD2DA", "#B8C0CA", "#212429"]);
+  more = false;
+  assert.equal(traceHostPageTokens().control, "#686D75", "the default look is unchanged");
 });
 
 function chapterKeptHarness(count, { firstNote = true, autoTrack = true, hidden = false } = {}) {
@@ -10240,3 +10507,277 @@ test("one AO3 bookmark row read refuses a story linked from its summary", () => 
   assert.equal(readAO3ListingRow(headingRow, "44440004"), null);
   assert.match(plainJson(readAO3ListingRow(headingRow, "33330003")).u, /\/works\/33330003$/);
 });
+
+// Story sheet rows P7 (chapter jump), P10 (a chapter that wasn't saved
+// keeps the story's status) and P20 (Hide in lists, then Undo).
+function storySheetRowsHarness(options = {}) {
+  const dom = new JSDOM(
+    options.html ||
+      "<!doctype html><html><body><h2 class='title heading'>Sheet Rows Work</h2><h3 class='byline heading'><a rel='author' href='/users/demo/pseuds/demo'>demo</a></h3><dl class='work meta group'><dt class='chapters'>Chapters:</dt><dd class='chapters'>14/14</dd></dl><div id='chapter_index'><select id='selected_id' name='selected_id'>" +
+        Array.from({ length: 14 }, (_, i) => `<option value="${i === 0 ? "998100001" : 998100100 + i + 1}"${i === 0 ? " selected" : ""}>${i + 1}. Chapter ${i + 1}</option>`).join("") +
+        "</select></div><div id='chapters'><div class='chapter' id='chapter-1'><p>Test chapter.</p></div></div></body></html>",
+    {
+      url: options.url || "https://archiveofourown.org/works/99877891/chapters/998100001",
+      contentType: "text/html",
+      runScripts: "outside-only",
+    },
+  );
+  const sent = [];
+  const listeners = [];
+  let cache = {
+    entries: options.entries || {},
+    workPreferences: options.workPreferences || {},
+  };
+  const chrome = {
+    runtime: {
+      onMessage: { addListener() {} },
+      sendMessage(message, callback) {
+        sent.push(message);
+        if (typeof callback === "function") callback({ ok: true });
+        // Like the background: a hidden preference lands in the Library
+        // cache, and the page hears about it.
+        if (message && message.type === "TRACE_SET_HIDDEN_WORK") {
+          const oldValue = cache;
+          cache = Object.assign({}, cache, {
+            workPreferences: Object.assign({}, cache.workPreferences, {
+              [message.payload.key]: { browsePreference: { hidden: message.payload.hidden } },
+            }),
+          });
+          for (const listener of listeners) listener({ libraryOverlayCache: { oldValue, newValue: cache } }, "local");
+        }
+      },
+      lastError: null,
+    },
+    storage: {
+      local: {
+        get(_keys, callback) {
+          callback({
+            authToken: "test-token",
+            prefAutoTrackEnabled: false,
+            libraryOverlayCache: cache,
+          });
+        },
+        set(_value, callback) {
+          if (typeof callback === "function") callback();
+        },
+      },
+      onChanged: { addListener(listener) { listeners.push(listener); } },
+    },
+  };
+  installCollectorChrome(dom, chrome);
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  dom.window.document.dispatchEvent(new dom.window.Event("DOMContentLoaded", { bubbles: true }));
+  return {
+    dom,
+    sent,
+    hooks: dom.window.__traceTestHooks,
+    handle: () => dom.window.document.querySelector("[data-trace-story-handle]"),
+    sheet: () => dom.window.document.querySelector("[data-trace-story-sheet]"),
+  };
+}
+
+test("P7: the story sheet offers the reader's place or the first unread chapter", () => {
+  const { dom, hooks } = storySheetRowsHarness();
+  const jump = (entry, page, posted) => plainJson(hooks.storySheetChapterJump(entry, page, posted));
+  const reading = { status: "READING", readerStatus: "READING", chapters: { current: 6, total: 14 } };
+  assert.deepEqual(jump(reading, 1, 14), { kind: "continue", chapter: 6 });
+  assert.equal(jump(reading, 6, 14), null, "already on the saved chapter");
+  assert.equal(jump(reading, 9, 14), null, "a later page needs no jump back");
+  assert.equal(jump(reading, null, 14), null, "no chapter on the page");
+  assert.equal(jump(reading, 1, 4), null, "the saved chapter isn't on this page's menu");
+
+  const behind = { status: "CAUGHT_UP", readerStatus: "CAUGHT_UP", chapters: { current: 12, total: 14 }, catchupState: "BEHIND", newChapterCount: 2 };
+  assert.deepEqual(jump(behind, 1, 14), { kind: "read", chapter: 13 });
+  assert.deepEqual(jump(behind, 12, 14), { kind: "read", chapter: 13 });
+  assert.equal(jump(behind, 13, 14), null);
+  assert.equal(hooks.storySheetChapterJumpLabel({ kind: "read", chapter: 13 }), "Read chapter 13");
+  assert.equal(hooks.storySheetChapterJumpLabel({ kind: "continue", chapter: 6 }), "Continue at chapter 6");
+
+  const finished = { status: "FINISHED", readerStatus: "FINISHED", chapters: { current: 12, total: 12 } };
+  assert.equal(jump(finished, 1, 12), null, "a finished story isn't continued");
+  assert.deepEqual(jump(Object.assign({}, finished, { catchupState: "BEHIND", newChapterCount: 1 }), 1, 13), { kind: "read", chapter: 13 });
+  assert.equal(jump({ chapters: { current: 6, total: 14 } }, 1, 14), null, "not in the Library");
+  assert.equal(jump({ status: "PLANNING", readerStatus: "PLANNING", chapters: { current: 0, total: 14 } }, 1, 14), null);
+
+  assert.equal(hooks.storySheetChapterUrl(1), "https://archiveofourown.org/works/99877891/chapters/998100001");
+  assert.equal(hooks.storySheetChapterUrl(6), "https://archiveofourown.org/works/99877891/chapters/998100106");
+  assert.equal(hooks.storySheetChapterUrl(15), null, "no such chapter in the menu");
+  dom.window.close();
+
+  const ffn = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://m.fanfiction.net/s/99200022/1/The-Adventure-of-the-Repeated-Tuesday",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(ffn, createChromeMockForHooks());
+  ffn.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  assert.equal(
+    ffn.window.__traceTestHooks.storySheetChapterUrl(7),
+    "https://m.fanfiction.net/s/99200022/7/The-Adventure-of-the-Repeated-Tuesday",
+  );
+  ffn.window.close();
+});
+
+test("P7: the sheet links to the saved chapter and says Mark read for the catch-up", async () => {
+  const continueHarness = storySheetRowsHarness({
+    entries: {
+      "ao3:99877891": { entryId: "entry-p7", status: "READING", readerStatus: "READING", chapters: { current: 6, total: 14 } },
+    },
+  });
+  continueHarness.handle().click();
+  await delay(20);
+  const link = continueHarness.sheet().querySelector("a[data-trace-chapter-jump]");
+  assert.ok(link, "a Continue link on the sheet");
+  assert.equal(link.getAttribute("data-trace-chapter-jump"), "continue");
+  assert.equal(link.textContent, "Continue at chapter 6");
+  assert.equal(link.href, "https://archiveofourown.org/works/99877891/chapters/998100106");
+  assert.ok(continueHarness.sheet().querySelector("[data-trace-story-position]").contains(link));
+  continueHarness.dom.window.close();
+
+  const behindHarness = storySheetRowsHarness({
+    entries: {
+      "ao3:99877891": {
+        entryId: "entry-p7-behind", status: "CAUGHT_UP", readerStatus: "CAUGHT_UP",
+        chapters: { current: 12, total: 14 }, catchupState: "BEHIND", newChapterCount: 2,
+      },
+    },
+  });
+  behindHarness.handle().click();
+  await delay(20);
+  const sheet = behindHarness.sheet();
+  const read = sheet.querySelector("a[data-trace-chapter-jump='read']");
+  assert.ok(read);
+  assert.equal(read.textContent, "Read chapter 13");
+  assert.equal(read.href, "https://archiveofourown.org/works/99877891/chapters/998100113");
+  const markRead = sheet.querySelector("[data-trace-catchup-action] button");
+  assert.equal(markRead.textContent, "Mark read to 14");
+  assert.equal(markRead.getAttribute("aria-label"), "Mark read to 14. Set progress to chapter 14.");
+  assert.doesNotMatch(sheet.textContent || "", /Catch up to/);
+  behindHarness.dom.window.close();
+});
+
+test("P10: a failed chapter save keeps a Library story's status", () => {
+  const { dom, hooks } = storySheetRowsHarness();
+  const inLibrary = { status: "READING", readerStatus: "READING", entryId: "e", chapters: { current: 9, total: 20 } };
+  for (const error of ["network_error", "unavailable", "http_503", "reconnect_required"]) {
+    const entry = Object.assign({}, inLibrary, { __traceAutoTrackError: error });
+    assert.equal(hooks.storyChapterSaveFailed(entry), true, error);
+    const presentation = hooks.storyHandlePresentation({ hasAuth: true, entry });
+    assert.equal(presentation.kind, "status", error);
+    assert.equal(presentation.label, "Reading", error);
+    assert.equal(presentation.progress, "9/20", error);
+    assert.equal(presentation.chapterNotSaved, true, error);
+    assert.notEqual(hooks.handleDisplay({ hasAuth: true, entry }), "Not saved", error);
+  }
+  assert.equal(hooks.storyChapterNotSavedText(inLibrary, 10), "Chapter 10 not saved yet");
+  assert.equal(hooks.storyChapterNotSavedText(inLibrary, 4), "This visit isn’t saved yet");
+  assert.equal(hooks.storyChapterNotSavedText(inLibrary, null), "This visit isn’t saved yet");
+
+  // Not in the Library: the save of the story itself failed.
+  const notSaved = hooks.storyHandlePresentation({ hasAuth: true, entry: { __traceAutoTrackError: "network_error" } });
+  assert.equal(notSaved.kind, "error");
+  assert.equal(notSaved.label, "Not saved");
+  // Sign-in and a full Library keep their own handling.
+  assert.equal(hooks.storyHandlePresentation({ hasAuth: true, entry: Object.assign({}, inLibrary, { __traceAutoTrackError: "auth_expired" }) }).label, "Reconnect");
+  assert.equal(hooks.storyHandlePresentation({ hasAuth: true, entry: Object.assign({}, inLibrary, { __traceAutoTrackError: "free_limit_reached" }) }).label, "Library full");
+  dom.window.close();
+});
+
+test("P10: the sheet keeps This story wasn't saved for stories not in the Library", async () => {
+  const h = storySheetRowsHarness({
+    entries: { "ao3:99877891": { __traceAutoTrackError: "network_error" } },
+  });
+  h.handle().click();
+  await delay(20);
+  const sheet = h.sheet();
+  assert.ok(sheet.querySelector("[data-trace-story-sheet-notice='auto-track-error']"));
+  assert.match(sheet.textContent || "", /This story wasn’t saved/);
+  assert.equal(sheet.querySelector("[data-trace-story-sheet-notice='chapter-not-saved']"), null);
+  h.dom.window.close();
+});
+
+test("P20: Hide in lists, then Hidden from AO3 lists with Undo", async () => {
+  const h = storySheetRowsHarness({
+    entries: {
+      "ao3:99877891": { entryId: "entry-p20", status: "READING", readerStatus: "READING", chapters: { current: 1, total: 14 } },
+    },
+  });
+  h.handle().click();
+  await delay(20);
+  const hide = h.sheet().querySelector("button[data-trace-hidden-action='hide']");
+  assert.equal(hide.textContent, "Hide in lists");
+  assert.equal(hide.getAttribute("aria-label"), "Hide this story in AO3 lists");
+  assert.equal(h.sheet().querySelector("[data-trace-hidden-confirmation]"), null);
+  hide.click();
+  await delay(30);
+  assert.deepEqual(plainJson(h.sent.filter((m) => m.type === "TRACE_SET_HIDDEN_WORK").at(-1)), {
+    type: "TRACE_SET_HIDDEN_WORK",
+    payload: { key: "ao3:99877891", hidden: true },
+  });
+  const sheet = h.sheet();
+  assert.equal(sheet.getAttribute("data-trace-open"), "1", "the sheet stays open to confirm");
+  const confirmation = sheet.querySelector(".x-sheet-foot [data-trace-hidden-confirmation]");
+  assert.ok(confirmation);
+  assert.match(confirmation.textContent || "", /^Hidden from AO3 lists\s*·\s*Undo$/);
+  const undo = confirmation.querySelector("button[data-trace-hidden-action='undo']");
+  assert.equal(undo.getAttribute("aria-label"), "Undo: show this story in AO3 lists again");
+  undo.click();
+  await delay(30);
+  assert.deepEqual(plainJson(h.sent.filter((m) => m.type === "TRACE_SET_HIDDEN_WORK").at(-1)), {
+    type: "TRACE_SET_HIDDEN_WORK",
+    payload: { key: "ao3:99877891", hidden: false },
+  });
+  assert.equal(h.sheet().querySelector("[data-trace-hidden-confirmation]"), null);
+  assert.equal(h.sheet().querySelector("button[data-trace-hidden-action='hide']").textContent, "Hide in lists");
+  h.dom.window.close();
+});
+
+test("P33: the story sheet opens on its title, without a focus ring", async () => {
+  const h = storySheetRowsHarness({
+    entries: {
+      "ao3:99877891": { entryId: "entry-p33", status: "READING", readerStatus: "READING", chapters: { current: 1, total: 14 } },
+    },
+  });
+  h.handle().click();
+  await delay(20);
+  const doc = h.dom.window.document;
+  assert.equal(doc.activeElement.id, "trace-story-sheet-title");
+  assert.notEqual(doc.activeElement.getAttribute("data-trace-status-choice"), "READING");
+  const styles = Array.from(doc.querySelectorAll("style")).map((style) => style.textContent).join("");
+  assert.match(styles, /\[tabindex='-1'\]:focus-visible\{outline:none!important\}/);
+  assert.match(styles, /:focus-visible\{outline:3px solid var\(--trace-page-teal\)/, "keyboard rings stay");
+  h.dom.window.close();
+});
+
+for (const answer of ["at once", "after a moment"]) {
+  test(`P33: after a status is chosen from the keyboard, focus stays on the chosen chip (save answers ${answer})`, async () => {
+    const h = storySheetRowsHarness({
+      entries: {
+        "ao3:99877891": { entryId: "entry-p33-choice", status: "READING", readerStatus: "READING", chapters: { current: 1, total: 14 } },
+      },
+    });
+    if (answer !== "at once") {
+      const runtime = h.dom.window.chrome.runtime;
+      const send = runtime.sendMessage;
+      runtime.sendMessage = function (message, callback) {
+        if (message && message.type === "TRACE_SET_READER_STATUS") {
+          setTimeout(() => send.call(runtime, message, callback), 30);
+          return;
+        }
+        return send.call(runtime, message, callback);
+      };
+    }
+    h.handle().click();
+    await delay(20);
+    const doc = h.dom.window.document;
+    const chip = h.sheet().querySelector("[data-trace-status-choice='PAUSED']");
+    chip.focus();
+    chip.click();
+    await delay(80);
+    assert.ok(h.sent.some((message) => message.type === "TRACE_SET_READER_STATUS"));
+    assert.ok(doc.activeElement.hasAttribute("data-trace-status-choice"), "focus is on a status chip, not the title");
+    assert.equal(doc.activeElement.getAttribute("data-trace-status-selected"), "1");
+    h.dom.window.close();
+  });
+}
+
