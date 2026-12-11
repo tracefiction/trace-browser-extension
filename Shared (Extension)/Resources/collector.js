@@ -2684,6 +2684,45 @@ function collectFFNStoryMobile() {
   };
 }
 
+// Every rel="author" link joined ("A, B"); with none, the byline's own text
+// ("Anonymous"). In a list row the byline follows the title and may end in
+// "for <recipient>".
+function ao3AuthorNames(container) {
+  return dedup(qsa(container, 'a[rel="author"]').map(function (link) {
+    return (link.textContent || "").replace(/\s+/g, " ").trim();
+  }).filter(Boolean)).join(", ");
+}
+
+function ao3StoryAuthor() {
+  const byline = one(document, "h3.byline");
+  if (!byline) return null;
+  const names = ao3AuthorNames(byline);
+  if (names) return names;
+  const text = String(txtWithoutTraceUi(byline) || "").replace(/\s+/g, " ").trim();
+  return text && text.length <= 200 ? text : null;
+}
+
+function ao3ListingAuthor(row, titleLink) {
+  const heading = one(row, "h4.heading");
+  if (!heading) return null;
+  const names = ao3AuthorNames(heading);
+  if (names) return names;
+  let text = "";
+  let seenTitle = !titleLink || !heading.contains(titleLink);
+  for (let node = heading.firstChild; node; node = node.nextSibling) {
+    if (node === titleLink) {
+      seenTitle = true;
+      continue;
+    }
+    if (!seenTitle) continue;
+    if (node.nodeType === 3) text += node.nodeValue || "";
+    else if (node.nodeType === 1) text += txtWithoutTraceUi(node) || "";
+  }
+  const match = text.replace(/\s+/g, " ").trim().match(/^by\s+(.+?)(?:\s+for\s+.*)?$/i);
+  const byline = match ? match[1].trim() : "";
+  return byline && byline.length <= 200 ? byline : null;
+}
+
 function collectAO3Work() {
   const m = (location.pathname || "").match(/\/works\/(\d+)/);
   if (!m) return null;
@@ -2693,7 +2732,7 @@ function collectAO3Work() {
   const ddTags = (sel) => dedup(qsa(meta, sel + " a.tag").map(txt).filter(Boolean));
 
   let title = txt(one(document, "h2.title.heading")) || txt(one(document, "#workskin h2.title")) || txt(one(document, "h2.title")) || "";
-  const author = txt(one(document, 'h3.byline a[rel="author"]'));
+  const author = ao3StoryAuthor();
   const ratingEl = one(document, ".required-tags .rating");
   const rating =
     (ratingEl && ratingEl.getAttribute("title")) ||
@@ -2787,7 +2826,7 @@ function collectAO3Work() {
 function extractAO3BlurbData(row, id, ctx) {
   const titleA = one(row, 'h4.heading a[href*="/works/"]');
   const title = txt(titleA) || "";
-  const author = txt(one(row, 'h4.heading a[rel="author"]'));
+  const author = ao3ListingAuthor(row, titleA);
   const rating = (one(row, ".required-tags .rating")?.getAttribute("title")) || txt(one(row, ".required-tags .rating .text")) || null;
 
   const status = (() => {
@@ -4883,6 +4922,7 @@ function storyHandlePresentation(view) {
       spinner: false,
       status: status,
       progress: storyInlineProgressDisplay(entry),
+      newChapters: storyNewChapterCount(entry),
       workMark: entry && entry.workMark ? entry.workMark : null,
     };
   }
@@ -4895,6 +4935,42 @@ function storyHandlePresentation(view) {
     status: null,
     progress: null,
   };
+}
+
+// Chapters after the reader's place, when Trace knows how many.
+function storyNewChapterCount(entry) {
+  if (!entry || entry.catchupState !== "BEHIND") return 0;
+  var count = entry.newChapterCount;
+  if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
+  return Math.trunc(count);
+}
+
+function storyNewChaptersSpoken(count) {
+  return count + (count === 1 ? " new chapter" : " new chapters");
+}
+
+// The hiatus/abandoned challenge's "+N new" is left out when the handle
+// already says how many chapters are new after the reader's place.
+function storyWorkMarkChallengeText(presentation) {
+  var challenge = presentation && presentation.workMark && presentation.workMark.challenge;
+  if (!challenge || presentation.newChapters > 0) return null;
+  return challenge.chapterDelta ? "+" + challenge.chapterDelta + " new" : "Updated";
+}
+
+function storyHandleSpokenExtras(presentation) {
+  var parts = [];
+  if (!presentation) return "";
+  if (presentation.newChapters > 0) parts.push(storyNewChaptersSpoken(presentation.newChapters));
+  var mark = presentation.workMark;
+  if (mark && (mark.kind === "hiatus" || mark.kind === "abandoned")) {
+    parts.push(mark.kind === "hiatus" ? "marked on hiatus" : "marked abandoned");
+    if (storyWorkMarkChallengeText(presentation)) {
+      parts.push(mark.challenge.chapterDelta
+        ? storyNewChaptersSpoken(mark.challenge.chapterDelta) + " since you marked it"
+        : "updated since you marked it");
+    }
+  }
+  return parts.length ? ", " + parts.join(", ") : "";
 }
 
 function applyStoryInlineHandleState(handle, presentation) {
@@ -4911,6 +4987,7 @@ function applyStoryInlineHandleState(handle, presentation) {
     var chapters = String(presentation.progress).match(/^(\d+)\/(\d+|\?)$/);
     if (chapters) accessible += ", chapter " + chapters[1] + (chapters[2] === "?" ? "" : " of " + chapters[2]);
   }
+  accessible += storyHandleSpokenExtras(presentation);
   handle.setAttribute("aria-label", accessible);
   handle.setAttribute("data-trace-story-handle-state", presentation && presentation.kind ? presentation.kind : "unknown");
   if (presentation && presentation.status) {
@@ -4944,18 +5021,25 @@ function applyStoryInlineHandleState(handle, presentation) {
     handle.appendChild(progress);
   }
 
+  if (presentation && presentation.newChapters > 0) {
+    var fresh = document.createElement("span");
+    fresh.setAttribute("data-trace-inline-new-chapters", String(presentation.newChapters));
+    fresh.textContent = "+" + presentation.newChapters + " new";
+    fresh.style.cssText = "color:var(--trace-page-ink);font:600 calc(14px*min(var(--trace-page-scale,1),1.647))/1.3 " + TRACE_UI.font + ";font-variant-numeric:tabular-nums";
+    handle.appendChild(fresh);
+  }
+
   if (presentation && presentation.workMark) {
     var mark = document.createElement("span");
     mark.setAttribute("data-trace-inline-work-mark", presentation.workMark.kind);
     mark.textContent = presentation.workMark.kind === "hiatus" ? "Hiatus" : "Abandoned";
     mark.style.cssText = "padding-left:7px;border-left:1px solid var(--trace-page-rule);color:var(--trace-page-secondary);font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.2 " + TRACE_UI.font;
     handle.appendChild(mark);
-    if (presentation.workMark.challenge) {
+    var challengeText = storyWorkMarkChallengeText(presentation);
+    if (challengeText) {
       var challenge = document.createElement("span");
       challenge.setAttribute("data-trace-inline-work-mark-challenge", "1");
-      challenge.textContent = presentation.workMark.challenge.chapterDelta
-        ? "+" + presentation.workMark.challenge.chapterDelta + " ch"
-        : "Updated";
+      challenge.textContent = challengeText;
       challenge.style.cssText = "color:var(--trace-page-ink);font:600 calc(12px*min(var(--trace-page-scale,1),1.647))/1.2 " + TRACE_UI.font;
       handle.appendChild(challenge);
     }

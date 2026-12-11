@@ -4,6 +4,12 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- On AO3 and FanFiction.net lists and on the story page, a story with chapters after your place says how many: **Caught up 12/15 +3 new**. Screen readers hear it too, along with a Hiatus or Abandoned mark. The note beside Hiatus now says **+2 new** in place of **+2 ch**.
+- AO3 collection and challenge listings (exchanges, prompt memes) show Trace's badges and **+ Add to Trace**, like other AO3 lists.
+- If **+ Add to Trace** on a list fails, it keeps saying **Couldn’t add** with a short reason until you tap it again. Tapped while offline, it says **Will add when online** and adds the story once you're back online, while the page is open.
+- A story you hid in a list now reads **You hid *title* · Show**.
+- AO3 stories with several authors are saved with all of them ("A, B"), and anonymous stories with **Anonymous**.
+- The In Library badge in AO3 lists has a taller tap area, like **+ Add to Trace** and **Hide**, without changing how it looks.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
