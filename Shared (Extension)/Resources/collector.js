@@ -8250,6 +8250,7 @@ function renderStorySheet(sheet, view, workKey) {
     position.appendChild(jumpLink);
   }
   body.appendChild(position);
+  traceReadingDecoratePosition(position, workKey);
   appendStoryWorkMark(body, view.entry);
   appendStoryCatchupAction(body, view, workKey);
 
@@ -8960,6 +8961,65 @@ function showFinishQualifyDone(decision, view, workKey, result) {
   if (undo) options.onUndo = undo.onUndo;
   finishQualifyRemoveDone(workKey);
   finishQualifyDoneState[workKey] = window.TraceFinishQualify.done(options);
+  traceReadingAttachEndCard(finishQualifyDoneState[workKey], decision, workKey, kind, result);
+}
+
+// Reading extras live in trace-reading.js (your place in a chapter, your
+// pace, the card under the last line). The page works the same without it.
+function traceReading() {
+  var reading = window.TraceReading;
+  return reading && typeof reading === "object" ? reading : null;
+}
+
+function traceReadingStoryView(view, workKey) {
+  var reading = traceReading();
+  if (!reading || typeof reading.storyView !== "function") return;
+  var entry = view && view.entry;
+  var chapters = entry && entry.chapters;
+  reading.storyView({
+    workKey: workKey,
+    status: entryStatus(entry),
+    chapters: chapters ? { current: chapters.current, total: chapters.total } : null,
+  });
+}
+
+function traceReadingDecoratePosition(position, workKey) {
+  var reading = traceReading();
+  if (reading && typeof reading.decorateSheetPosition === "function") {
+    reading.decorateSheetPosition(position, workKey);
+  }
+}
+
+function traceReadingAttachEndCard(handle, decision, workKey, kind, result) {
+  var reading = traceReading();
+  var entry = (result && result.entry && result.entry.entryId ? result.entry : null) || decision.entry;
+  if (!reading || typeof reading.attachEndCard !== "function" || !handle || !handle.node) return;
+  if (!entry || !entry.entryId) return;
+  reading.attachEndCard(handle.node, {
+    kind: kind,
+    workKey: workKey,
+    rating: storyEntryRatingValue(entry) || storyEntryRatingValue(decision.entry),
+    rate: function (rating, done) {
+      if (getWorkKeyFromUrl() !== workKey) {
+        done(false);
+        return;
+      }
+      sendCollectorMessage(
+        {
+          type: "TRACE_PATCH_LIBRARY_ENTRY",
+          payload: { workKey: workKey, entryId: entry.entryId, patch: { rating: rating } },
+        },
+        function (response) {
+          var ok = !!(response && response.ok);
+          if (ok) {
+            entry.rating = rating;
+            applyOptimisticLibraryEntryPatch(workKey, entry, { rating: rating });
+          }
+          done(ok);
+        },
+      );
+    },
+  });
 }
 
 function mountFinishQualifyBand(decision, view, workKey, flowState) {
@@ -9329,6 +9389,7 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
     renderStorySheet(sheet, view, workKey);
     setupFinishQualify(view, workKey);
     setupChapterOneRead(view, workKey);
+    traceReadingStoryView(view, workKey);
 }
 
 function clearKernelProjectionRetry(workKey) {

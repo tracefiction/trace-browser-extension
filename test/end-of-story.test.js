@@ -9,6 +9,7 @@ const RESOURCES = path.join(__dirname, "..", "Shared (Extension)", "Resources");
 const FIXTURES = path.join(__dirname, "fixtures", "end-of-story");
 const COLLECTOR_SRC = fs.readFileSync(path.join(RESOURCES, "collector.js"), "utf8");
 const FINISH_SRC = fs.readFileSync(path.join(RESOURCES, "trace-finish-qualify.js"), "utf8");
+const READING_SRC = fs.readFileSync(path.join(RESOURCES, "trace-reading.js"), "utf8");
 const DWELL_MS = 2_000;
 const VIEWPORT = 800;
 
@@ -37,6 +38,7 @@ function openStory({
   statusResponder,
   prepare,
   background = null,
+  reading = false,
 }) {
   const html = fs.readFileSync(path.join(FIXTURES, fixture), "utf8");
   const dom = new JSDOM(html, { url, contentType: "text/html", runScripts: "outside-only" });
@@ -87,6 +89,10 @@ function openStory({
         }
         if (message.type === "TRACE_SET_READER_STATUS" && callback) {
           callback(statusResponder ? statusResponder(message.payload) : { ok: true });
+          return;
+        }
+        if (message.type === "TRACE_PATCH_LIBRARY_ENTRY" && callback) {
+          callback({ ok: true });
           return;
         }
         if (!background || !callback) return;
@@ -141,6 +147,7 @@ function openStory({
         clock.timers.delete(id);
       },
     });
+  if (reading) window.eval(READING_SRC);
   window.eval(COLLECTOR_SRC);
   window.document.dispatchEvent(new window.Event("DOMContentLoaded", { bubbles: true }));
 
@@ -273,6 +280,39 @@ test("AO3 last chapter note sits before the end notes", () => {
   const live = page.document.querySelector("[data-trace-page-live-region]");
   assert.ok(live, "the page live region exists");
   assert.ok(!note.contains(page.document.activeElement), "the note never steals focus");
+});
+
+test("with reading extras, the end-of-story note asks How was it? and saves the rating", async () => {
+  const entryId = "00000000-0000-4000-8000-00000000e0a1";
+  const page = openStory({
+    fixture: "ao3_last_chapter.html",
+    url: "https://archiveofourown.org/works/99055501/chapters/990777003",
+    workKey: "ao3:99055501",
+    entry: entryFor(entryId, "READING", { current: 3, total: 3 }),
+    bodySelector: "[data-fixture-final-text]",
+    initialRect: BELOW,
+    finishResponder: resolvedResponder(entryId, "ao3:99055501", "FINISHED", { current: 3, total: 3 }),
+    reading: true,
+  });
+  try {
+    page.wheel();
+    page.scrollTo(END_IN_VIEW);
+    page.advance(DWELL_MS);
+    const note = page.document.querySelector("[data-trace-finish-done]");
+    assert.ok(note);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const card = note.querySelector("[data-trace-end-card]");
+    assert.ok(card, "the card sits inside the inline note");
+    assert.match(card.textContent, /How was it\?/);
+    card.querySelector("[data-trace-end-card-star='4']").click();
+    const patch = page.sent.find((message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY");
+    assert.deepEqual(plainJson(patch.payload), { workKey: "ao3:99055501", entryId, patch: { rating: 4 } });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(card.querySelector("[data-trace-end-card-message]").textContent, "Saved");
+    assert.match(note.textContent, /You’ve reached the end/, "the note itself is unchanged");
+  } finally {
+    page.window.close();
+  }
 });
 
 test("scrolling past the last AO3 lines doesn't finish", () => {
