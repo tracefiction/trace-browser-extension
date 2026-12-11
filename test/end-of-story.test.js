@@ -43,6 +43,8 @@ function openStory({
   const { window } = dom;
   const sent = [];
   const storageListeners = [];
+  const messageListeners = [];
+  const network = { online: true };
   const clock = { now: 10_000, timers: new Map(), nextId: 1 };
   let rect = Object.assign({}, initialRect);
   const geometry = {
@@ -66,6 +68,7 @@ function openStory({
   }
   Object.defineProperty(window, "innerHeight", { value: VIEWPORT, configurable: true });
   Object.defineProperty(window.document, "visibilityState", { value: "visible", configurable: true });
+  Object.defineProperty(window.navigator, "onLine", { get: () => network.online, configurable: true });
 
   const storage = {
     authToken: "test-token",
@@ -73,7 +76,8 @@ function openStory({
   };
   const chrome = {
     runtime: {
-      onMessage: { addListener() {} },
+      id: "trace-test-extension",
+      onMessage: { addListener(listener) { messageListeners.push(listener); } },
       lastError: null,
       sendMessage(message, callback) {
         sent.push(message);
@@ -184,8 +188,18 @@ function openStory({
     }
   }
 
+  // A message from the background (sender: this extension, no tab).
+  function fromBackground(message) {
+    for (const listener of messageListeners) listener(message, { id: "trace-test-extension" }, () => {});
+  }
+
+  function goOnline() {
+    network.online = true;
+    window.dispatchEvent(new window.Event("online"));
+  }
+
   return { dom, window, document: window.document, body, sent, advance, wheel, touch, scrollTo, finishSignals,
-    accountChanged };
+    accountChanged, network, fromBackground, goOnline };
 }
 
 function resolvedResponder(entryId, workKey, status, chapters) {
@@ -721,4 +735,291 @@ test("same account's reading still counts after a re-read", () => {
   background.entry = entryFor(FIRST_READER, "READING", { current: 3, total: 3 });
   page.accountChanged();
   assert.deepEqual(acknowledged, [FIRST_READER], "the same reader's reading still counts once the save lands");
+});
+
+function ao3LastChapter(entryId, finishResponder, extra = {}) {
+  return openStory(Object.assign({
+    fixture: "ao3_last_chapter.html",
+    url: "https://archiveofourown.org/works/99055501/chapters/990777003",
+    workKey: "ao3:99055501",
+    entry: entryFor(entryId, "READING", { current: 3, total: 3 }),
+    bodySelector: "[data-fixture-final-text]",
+    initialRect: BELOW,
+    finishResponder,
+  }, extra));
+}
+
+function ffnWipLastChapter(entryId, finishResponder, extra = {}) {
+  return openStory(Object.assign({
+    fixture: "ffn_wip_mobile.html",
+    url: "https://m.fanfiction.net/s/99135002/6/",
+    workKey: "ffn:99135002",
+    entry: entryFor(entryId, "READING", { current: 6, total: 6 }),
+    bodySelector: "#storycontent",
+    initialRect: BELOW,
+    finishResponder,
+  }, extra));
+}
+
+const KEPT = { ok: false, error: "unavailable", queued: true, snapshot: { state: "connected" },
+  command: { kind: "failed", reason: "unavailable" } };
+
+function acknowledgement(entryId, workKey, status, chapters) {
+  return { kind: "acknowledged", state: "resolved", eventId: null, operationId: null, workKey,
+    entry: entryFor(entryId, status, chapters) };
+}
+
+function liveText(page) {
+  return new Promise((resolve) => {
+    page.window.setTimeout(() => {
+      const live = page.document.querySelector("[data-trace-page-live-region]");
+      resolve(live ? live.textContent : "");
+    }, 5);
+  });
+}
+
+test("an automatic Finished offline is kept, said plainly, and lands when the background sends it", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f001";
+  const page = ao3LastChapter(entryId, () => KEPT);
+  page.network.online = false;
+
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+
+  assert.equal(page.finishSignals("resolved").length, 1);
+  assert.equal(page.document.querySelector("[data-trace-finish-recovery]"), null, "no error card for a kept answer");
+  const waiting = page.document.querySelector("[data-trace-finish-waiting]");
+  assert.ok(waiting, "the page says the answer is waiting");
+  assert.match(waiting.textContent, /You’re offline/);
+  assert.match(waiting.textContent, /Trace will mark this Finished when you’re back online\./);
+  assert.doesNotMatch(waiting.textContent, /Couldn’t update/);
+  assert.equal(page.body.nextElementSibling, waiting, "in the note's place after the story");
+
+  page.fromBackground({ type: "TRACE_FINISH_WAITING_CLEARED", workKey: "ao3:99055501",
+    finish: acknowledgement(entryId, "ao3:99055501", "FINISHED", { current: 3, total: 3 }) });
+  const note = page.document.querySelector("[data-trace-finish-done]");
+  assert.ok(note, "the kept Finished is confirmed once it lands");
+  assert.match(note.textContent, /Marked\s*Finished/);
+  assert.ok(note.querySelector("[data-trace-finish-undo]"), "with its Undo");
+  assert.equal(page.finishSignals("resolved").length, 1, "the page didn't send it again");
+});
+
+test("a kept answer dropped because the status changed elsewhere leaves quietly", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f002";
+  const page = ao3LastChapter(entryId, () => KEPT);
+  page.network.online = false;
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  const waiting = page.document.querySelector("[data-trace-finish-waiting]");
+  assert.ok(waiting);
+
+  page.fromBackground({ type: "TRACE_FINISH_WAITING_CLEARED", workKey: "ao3:99055501", finish: null });
+  assert.equal(waiting.style.opacity, "0", "the waiting note goes");
+  assert.equal(page.document.querySelector("[data-trace-finish-done]"), null);
+  page.goOnline();
+  assert.equal(page.finishSignals("resolved").length, 1, "nothing is sent over the other change");
+});
+
+test("another story's or a page's own message can't clear a kept answer", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f003";
+  const page = ao3LastChapter(entryId, () => KEPT);
+  page.network.online = false;
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  page.fromBackground({ type: "TRACE_FINISH_WAITING_CLEARED", workKey: "ao3:1", finish: null });
+  assert.notEqual(page.document.querySelector("[data-trace-finish-waiting]").style.opacity, "0");
+});
+
+test("a real failure names the action and is sent again when the page is back online", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f004";
+  let reachable = false;
+  const ok = resolvedResponder(entryId, "ao3:99055501", "FINISHED", { current: 3, total: 3 });
+  const page = ao3LastChapter(entryId, (payload) =>
+    reachable ? ok(payload) : { ok: false, error: "unavailable", command: { kind: "failed", reason: "unavailable" } });
+  page.network.online = false;
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+
+  const card = page.document.querySelector("[data-trace-finish-recovery]");
+  assert.ok(card, "not kept (an older background): the recovery card shows");
+  assert.match(card.textContent, /Couldn’t mark this Finished/);
+  assert.doesNotMatch(card.textContent, /Couldn’t update|couldn’t save the update/);
+  assert.equal(card.getAttribute("aria-label"), "Trace: Couldn’t mark this Finished");
+
+  reachable = true;
+  page.goOnline();
+  assert.equal(page.finishSignals("resolved").length, 2, "sent again on the page's online event");
+  assert.ok(page.document.querySelector("[data-trace-finish-done]"));
+  page.goOnline();
+  assert.equal(page.finishSignals("resolved").length, 2, "only once");
+});
+
+test("a refused finish isn't sent again on the online event", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f005";
+  const page = ao3LastChapter(entryId, () =>
+    ({ ok: false, error: "finish_qualification_disabled", command: { kind: "failed", reason: "finish_qualification_disabled" } }));
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  assert.ok(page.document.querySelector("[data-trace-finish-recovery]"));
+  page.goOnline();
+  assert.equal(page.finishSignals("resolved").length, 1);
+});
+
+test("the reader's answer offline is kept and says which status it will set", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f006";
+  const page = ffnWipLastChapter(entryId, (payload) => payload.state === "open"
+    ? resolvedResponder(entryId, "ffn:99135002", "CAUGHT_UP", { current: 6, total: 6 })(payload)
+    : KEPT);
+  page.touch();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  const band = page.document.querySelector("[data-trace-finish-qualify]");
+  page.network.online = false;
+  band.querySelector("[data-trace-work-choice='wip']").click();
+  assert.equal(band.getAttribute("data-trace-finish-waiting"), "1");
+  assert.match(band.textContent, /Trace will mark this Caught up when you’re back online\./);
+  assert.equal(band.querySelector("[data-trace-work-choice]"), null, "the answer can't be sent twice");
+});
+
+test("online but unreachable, a kept answer doesn't claim the reader is offline", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f007";
+  const page = ao3LastChapter(entryId, () => KEPT);
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  const waiting = page.document.querySelector("[data-trace-finish-waiting]");
+  assert.doesNotMatch(waiting.textContent, /offline/);
+  assert.match(waiting.textContent, /Trace will mark this Finished as soon as it can\./);
+});
+
+test("a failed answer to the question names the status it couldn't set", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f008";
+  const page = ffnWipLastChapter(entryId, (payload) => payload.state === "open"
+    ? resolvedResponder(entryId, "ffn:99135002", "CAUGHT_UP", { current: 6, total: 6 })(payload)
+    : { ok: false, error: "invalid_response", command: { kind: "failed", reason: "invalid_response" } });
+  page.touch();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  const band = page.document.querySelector("[data-trace-finish-qualify]");
+  band.querySelector("[data-trace-work-choice='complete']").click();
+  assert.match(band.querySelector("[data-trace-finish-qualify-error]").textContent, /Couldn’t mark this Finished\. Try again\./);
+});
+
+test("the answered question offers the same Undo as the automatic note", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f009";
+  const statusRequests = [];
+  const page = ffnWipLastChapter(entryId, resolvedResponder(entryId, "ffn:99135002", "FINISHED", { current: 6, total: 6 }), {
+    entry: entryFor(entryId, "PAUSED", { current: 6, total: 6 }),
+    statusResponder(payload) {
+      statusRequests.push(payload);
+      return { ok: true };
+    },
+  });
+  page.touch();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  const band = page.document.querySelector("[data-trace-finish-qualify]");
+  band.querySelector("[data-trace-work-choice='complete']").click();
+  assert.match(band.textContent, /Marked complete/);
+  const undo = band.querySelector("[data-trace-finish-undo]");
+  assert.ok(undo, "Undo after a mis-tap");
+  assert.equal(undo.getAttribute("aria-label"), "Undo, keep this story as Paused");
+  assert.ok(band.querySelector("[data-trace-finish-open]"), "Open in Trace stays");
+  undo.click();
+  assert.deepEqual(plainJson(statusRequests), [{ workKey: "ffn:99135002", entryId, status: "PAUSED" }]);
+  assert.match(band.textContent, /Undone/);
+  assert.match(band.textContent, /Your status is\s*Paused/);
+  assert.equal(band.querySelector("[data-trace-finish-undo]"), null);
+  assert.equal(page.document.activeElement, band, "focus stays on the band");
+
+  page.scrollTo(BELOW);
+  page.touch();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS * 3);
+  assert.equal(page.document.querySelectorAll("[data-trace-work-choice]").length, 0, "not asked again");
+});
+
+test("the question is announced politely when it appears", async () => {
+  const entryId = "00000000-0000-4000-8000-00000000f010";
+  const page = ffnWipLastChapter(entryId, resolvedResponder(entryId, "ffn:99135002", "CAUGHT_UP", { current: 6, total: 6 }));
+  page.touch();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  assert.ok(page.document.querySelector("[data-trace-finish-qualify]"));
+  assert.equal(await liveText(page), "Trace: you’ve reached the latest chapter. Is this story complete on FanFiction.net?");
+  const live = page.document.querySelector("[data-trace-page-live-region]");
+  assert.equal(live.getAttribute("aria-live"), "polite");
+});
+
+// Positions on the way down a long final chapter: each a separate scroll.
+const READING_DOWN = [
+  { top: -300, bottom: 2_400 },
+  { top: -900, bottom: 1_800 },
+  { top: -1_500, bottom: 1_200 },
+];
+
+test("scrolling through the story and staying at the end counts without a touch (VoiceOver, Reader)", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f011";
+  const page = ao3LastChapter(entryId, resolvedResponder(entryId, "ao3:99055501", "FINISHED", { current: 3, total: 3 }));
+  for (const position of READING_DOWN) {
+    page.scrollTo(position);
+    page.advance(1_500);
+  }
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  assert.equal(page.finishSignals().length, 0, "the short dwell needs a touch");
+  page.advance(8_000 - DWELL_MS - 1);
+  assert.equal(page.finishSignals().length, 0);
+  page.advance(1);
+  assert.equal(page.finishSignals("resolved").length, 1, "the long stay at the end counts");
+});
+
+test("one jump to the end isn't reading, however long the page stays there", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f012";
+  const page = ao3LastChapter(entryId, resolvedResponder(entryId, "ao3:99055501", "FINISHED", { current: 3, total: 3 }));
+  // A link or restored position: several scroll events in one burst.
+  page.scrollTo({ top: -300, bottom: 2_400 });
+  page.advance(100);
+  page.scrollTo({ top: -1_200, bottom: 1_500 });
+  page.advance(100);
+  page.scrollTo(END_IN_VIEW);
+  page.advance(60_000);
+  assert.equal(page.finishSignals().length, 0);
+});
+
+test("the passive stay doesn't count while the page is hidden", () => {
+  const entryId = "00000000-0000-4000-8000-00000000f013";
+  const page = ao3LastChapter(entryId, resolvedResponder(entryId, "ao3:99055501", "FINISHED", { current: 3, total: 3 }));
+  for (const position of READING_DOWN) {
+    page.scrollTo(position);
+    page.advance(1_500);
+  }
+  page.scrollTo(END_IN_VIEW);
+  page.advance(3_000);
+  Object.defineProperty(page.document, "visibilityState", { value: "hidden", configurable: true });
+  page.document.dispatchEvent(new page.window.Event("visibilitychange"));
+  page.advance(60_000);
+  assert.equal(page.finishSignals().length, 0);
+  Object.defineProperty(page.document, "visibilityState", { value: "visible", configurable: true });
+  page.document.dispatchEvent(new page.window.Event("visibilitychange"));
+  page.advance(5_000);
+  assert.equal(page.finishSignals().length, 1, "the time visible adds up");
+});
+
+test("the finish toast is centred on phones and shows the status dot", () => {
+  const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "outside-only" });
+  dom.window.eval(FINISH_SRC);
+  dom.window.TraceFinishQualify.toast({ kind: "finished", story: { title: "Stay Standing" }, autoDismissMs: 1 });
+  const toast = dom.window.document.querySelector("[data-trace-finish-toast]");
+  assert.equal(toast.querySelector("[data-trace-finish-toast-dot]").getAttribute("data-trace-finish-toast-dot"), "finished");
+  assert.equal(toast.querySelector("svg"), null, "no generic check");
+  const css = dom.window.document.getElementById("trace-finish-motion").textContent;
+  assert.match(css, /@media \(max-width:600px\)\{\[data-trace-finish-toast\]\{left:12px!important;right:12px!important;margin:0 auto!important;max-width:420px!important/);
+  dom.window.TraceFinishQualify.toast({ kind: "caughtup", autoDismissMs: 1 });
+  assert.equal(dom.window.document.querySelectorAll("[data-trace-finish-toast-dot='caughtup']").length, 1);
 });
