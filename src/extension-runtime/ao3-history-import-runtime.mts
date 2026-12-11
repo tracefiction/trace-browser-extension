@@ -119,7 +119,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       ".mark{grid-column:1;display:flex;align-items:center;gap:6px;margin:0 0 4px;color:var(--text-2);" +
         "font:600 12px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}",
       ".mark svg{display:block;flex:0 0 auto;width:14px;height:14px}",
-      "button{grid-row:1/4}",
+      ".act,.close{grid-row:1/4}",
     ].join("");
     const box = document.createElement("div");
     box.className = "bar";
