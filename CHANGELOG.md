@@ -4,13 +4,20 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- On AO3 and FanFiction.net lists and on the story page, a story with chapters after your place says how many: **Caught up 12/15 +3 new**. Screen readers hear it too, along with a Hiatus or Abandoned mark. The note beside Hiatus now says **+2 new** in place of **+2 ch**.
+- AO3 collection and challenge listings (exchanges, prompt memes) show Trace's badges and **+ Add to Trace**, like other AO3 lists.
+- If **+ Add to Trace** on a list fails, it keeps saying **Couldn’t add** with a short reason until you tap it again. Tapped while offline, it says **Will add when online** and adds the story once you're back online, while the page is open.
+- A story you hid in a list now reads **You hid *title* · Show**.
+- AO3 stories with several authors are saved with all of them ("A, B"), and anonymous stories with **Anonymous**.
+- The In Library badge in AO3 lists has a taller tap area, like **+ Add to Trace** and **Hide**, without changing how it looks.
+- Reading progress follows what you read, not just what you open. Opening a chapter more than one past your place (a "new chapter" link, a peek at the ending) shows **Opened ch 12** and moves your place only after about 30 seconds of reading with some scrolling; the automatic Finished on a story's last chapter waits the same way. AO3's Entire Work view, including the "Show the whole work by default" setting, now updates your chapter as you read, and can ask whether the story is complete at its end. Reading to the end of chapter 1 marks a Saved story Reading, and a Saved story you opened says **Opened chapter 1 · today** instead of **Not started**.
 - On a phone, the story sheet and the sheet in story lists fill the width, dim the page behind them, and slide up and down (a quick fade with Reduce Motion). Tap the dimmed page to close. The story sheet uses the app's text sizes and status grid. It offers **Continue at chapter 6** when you open an earlier chapter, and **Read chapter 13** when new chapters are out. **Catch up to 14** is now **Mark read to 14**. **Hide** on the story sheet says **Hide in lists**, and afterwards **Hidden from AO3 lists · Undo**. If saving a chapter fails for a story already in your Library, it keeps its status and says **Chapter 10 not saved yet** instead of **Not saved**.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
 
 - Keep a Copy follows your Keep a Copy filter in Trace, once Trace offers one: it copies the stories the filter picks. A story it stops copying keeps its file, which isn't updated any more. Without a filter it copies every story except Dropped, as before.
-- If you turn on **Read my AO3 subscriptions** in Trace, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers for the Subscribed on AO3 filter. It sends nothing else from the page, and only a read that got through every page.
+- If you turn on **Also copy stories I subscribe to on AO3** under **Which stories** in Trace's Keep a Copy and save, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers, so it can copy the ones in your Library and Trace can show them under Subscribed on AO3. It sends nothing else from the page, and only a read that got through every page.
 - If an automatic progress save can't reach Trace, Trace keeps it and sends it later instead of dropping it. The story page and the popup say **Will save when online** while you're offline, or **Will save soon** if Trace is busy, in place of **Not saved**.
 - When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
 

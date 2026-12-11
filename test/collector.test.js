@@ -536,16 +536,17 @@ function authorFixtureDom(name, url) {
   return domFromFixture(path.join("ao3-author", name), url);
 }
 
-test("collectAO3Work gives anonymous works no author", () => {
+test("collectAO3Work keeps the Anonymous byline as the author", () => {
   const dom = authorFixtureDom("anonymous-work-comments.html", "https://archiveofourown.org/works/99000010");
   const item = createCollectorBindings(dom).collectAO3Work();
   assert.equal(item.t, "The Lamplighter's Ledger");
-  assert.equal(item.a, null, "the plain-text Anonymous byline has no author link");
+  assert.equal(item.a, "Anonymous", "the plain-text byline stands in when there is no author link");
+  assert.notEqual(item.a, "donwell_abbey", "a commenter's byline is never the author");
 });
 
-test("collectAO3Work reads the first co-author, pseuds included", () => {
+test("collectAO3Work joins every co-author, pseuds included", () => {
   const dom = authorFixtureDom("co-authored-work.html", "https://archiveofourown.org/works/99000012");
-  assert.equal(createCollectorBindings(dom).collectAO3Work().a, "Barton Letters");
+  assert.equal(createCollectorBindings(dom).collectAO3Work().a, "Barton Letters, Ink (donwell_abbey)");
 });
 
 test("bookmark blurbs never credit the bookmarker or recipient", () => {
@@ -554,9 +555,18 @@ test("bookmark blurbs never credit the bookmarker or recipient", () => {
   const anonymous = items.find((i) => i.u.includes("/works/99000011"));
   const coAuthored = items.find((i) => i.u.includes("/works/99000012"));
   assert.equal(anonymous.ctx, "bookmark");
-  assert.equal(anonymous.a, null);
-  assert.equal(coAuthored.a, "Barton Letters");
+  assert.equal(anonymous.a, "Anonymous");
+  assert.equal(coAuthored.a, "Barton Letters, Ink (donwell_abbey)", "every co-author, never the gift recipient");
   assert.ok(items.every((i) => i.a !== "Northanger_Reader" && i.a !== "highbury_post"));
+});
+
+test("collection listings keep every co-author and the Anonymous byline", () => {
+  const dom = domFromFixture("ao3_collection_listing.html", "https://archiveofourown.org/collections/midwinter_letters_2026/works");
+  const items = plainJson(createCollectorBindings(dom).collectAO3Listings());
+  const byId = (id) => items.find((i) => i.u.includes("/works/" + id));
+  assert.equal(byId("99300001").a, "Anonymous", "never the gift recipient");
+  assert.equal(byId("99300002").a, "Barton Letters, Ink (donwell_abbey)");
+  assert.equal(byId("99300003").a, "grimpen_mire");
 });
 
 test("bookmarks page gives no item the bookmarker as author", () => {
@@ -1556,6 +1566,80 @@ test("the story handle never shows a bare Error", () => {
   }
   dom.window.close();
 });
+
+test("story handle shows and speaks new chapters and the hiatus mark", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100022",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const hooks = dom.window.__traceTestHooks;
+  const drawn = (entry) => {
+    const handle = dom.window.document.createElement("button");
+    hooks.applyStoryInlineHandleState(handle, hooks.storyHandlePresentation({ hasAuth: true, entry }));
+    return handle;
+  };
+  const caughtUp = {
+    status: "CAUGHT_UP",
+    readerStatus: "CAUGHT_UP",
+    canonicalReaderStatus: "CAUGHT_UP",
+    chapters: { current: 12, total: 15 },
+  };
+
+  const behind = drawn({ ...caughtUp, catchupState: "BEHIND", newChapterCount: 3 });
+  const fresh = behind.querySelector("[data-trace-inline-new-chapters]");
+  assert.equal(fresh.textContent, "+3 new");
+  assert.match(fresh.getAttribute("style"), /color:\s*var\(--trace-page-ink\)/);
+  assert.ok(precedesNode(behind.textContent, "12/15", "+3 new"), "the count follows the fraction");
+  assert.equal(behind.getAttribute("aria-label"), "Trace: Caught up, chapter 12 of 15, 3 new chapters");
+
+  const one = drawn({ ...caughtUp, catchupState: "BEHIND", newChapterCount: 1 });
+  assert.equal(one.getAttribute("aria-label"), "Trace: Caught up, chapter 12 of 15, 1 new chapter");
+
+  for (const quiet of [
+    { ...caughtUp, catchupState: "UP", newChapterCount: 0 },
+    { ...caughtUp, catchupState: "BEHIND", newChapterCount: 0 },
+    { ...caughtUp, catchupState: "BEHIND" },
+  ]) {
+    const handle = drawn(quiet);
+    assert.equal(handle.querySelector("[data-trace-inline-new-chapters]"), null);
+    assert.equal(handle.getAttribute("aria-label"), "Trace: Caught up, chapter 12 of 15");
+  }
+
+  const hiatus = drawn({
+    status: "READING",
+    readerStatus: "READING",
+    chapters: { current: 17, total: 52 },
+    workMark: { kind: "hiatus", challenge: { kind: "chapter-count-changed", chapterDelta: 2 } },
+  });
+  assert.equal(hiatus.querySelector("[data-trace-inline-work-mark-challenge]").textContent, "+2 new");
+  assert.doesNotMatch(hiatus.textContent, /\+2 ch\b/);
+  assert.equal(
+    hiatus.getAttribute("aria-label"),
+    "Trace: Reading, chapter 17 of 52, marked on hiatus, 2 new chapters since you marked it",
+  );
+
+  const both = drawn({
+    status: "READING",
+    readerStatus: "READING",
+    chapters: { current: 17, total: 52 },
+    catchupState: "BEHIND",
+    newChapterCount: 3,
+    workMark: { kind: "abandoned", challenge: { kind: "chapter-count-changed", chapterDelta: 2 } },
+  });
+  assert.equal(both.querySelector("[data-trace-inline-new-chapters]").textContent, "+3 new");
+  assert.equal(both.querySelector("[data-trace-inline-work-mark-challenge]"), null, "one count, not two");
+  assert.equal(both.getAttribute("aria-label"), "Trace: Reading, chapter 17 of 52, 3 new chapters, marked abandoned");
+  dom.window.close();
+});
+
+function precedesNode(text, first, second) {
+  const a = text.indexOf(first);
+  const b = text.indexOf(second);
+  return a >= 0 && b > a;
+}
 
 test("saved handle names its chapter like the popup sheet", () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
