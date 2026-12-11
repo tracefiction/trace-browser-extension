@@ -123,7 +123,7 @@ import {
 import {
   isSavedFilterSyncRequest,
 } from "./saved-filter-sync-sender.mjs";
-import { storyTrackCommandFromMessage } from "./story-command-sender.mjs";
+import { isPrivateBrowsingSender, storyTrackCommandFromMessage } from "./story-command-sender.mjs";
 import {
   BrowserTraceWebNavigation,
   traceWebNavigationRequestFromMessage,
@@ -1307,6 +1307,11 @@ export class SessionRuntimeController {
   ): Promise<RuntimeResponse | null> {
     const admitted = storyTrackCommandFromMessage(message, sender);
     if (admitted === null) return null;
+    // Private Browsing: nothing is saved or moved on its own. The reader
+    // can still tap "+ Add to Trace" (a quick add) or change a status.
+    if (message.type === SESSION_MESSAGE_TYPES.autoTrack && isPrivateBrowsingSender(sender)) {
+      return this.#response(undefined, "private_browsing");
+    }
     await this.start();
     const tabId = sender?.tab?.id;
     const mode = this.#storyAdmission === null || typeof tabId !== "number"
