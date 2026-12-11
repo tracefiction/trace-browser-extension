@@ -6349,7 +6349,8 @@ test("known-source finish failures offer a lasting retry", () => {
 
   const recovery = dom.window.document.querySelector("[data-trace-finish-recovery]");
   assert.ok(recovery);
-  assert.match(recovery.textContent || "", /couldn.t .*update/i);
+  assert.match(recovery.textContent || "", /Couldn’t mark this Finished/, "names what failed");
+  assert.doesNotMatch(recovery.textContent || "", /couldn.t .*update/i);
   assert.ok(recovery.querySelector("[data-trace-finish-open]"));
   recovery.querySelector("[data-trace-finish-retry]").click();
 
