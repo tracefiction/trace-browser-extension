@@ -4219,8 +4219,11 @@ function traceRefreshPageTokens() {
     }
 
     // "Couldn’t add · <reason>" stays until the next tap, which tries again.
+    // Library full isn't carried into a redraw: after the reader removes a
+    // story or upgrades, the redrawn button must be able to add again.
     function showQuickAddFailure(failure) {
-      quickAddFailures[workKey] = failure;
+      if (failure.error === "free_limit_reached") delete quickAddFailures[workKey];
+      else quickAddFailures[workKey] = failure;
       delete waitingOnlineAdds[workKey];
       btn.removeAttribute("data-trace-quick-add-waiting");
       btn.setAttribute("data-trace-quick-add-failed", failure.error || "unavailable");

@@ -3669,3 +3669,27 @@ test("library-overlay full Library says so on the Add button", async () => {
   assert.equal(button.getAttribute("data-trace-capacity-blocked"), "1");
   assert.ok(window.document.querySelector("[data-trace-capacity-notice]"));
 });
+
+test("library-overlay Library full is not kept through a redraw, so Add can try again", async () => {
+  let full = true;
+  const { state, ready } = offlineOverlay((msg) => (msg.type === "TRACE_QUICK_ADD"
+    ? (full
+      ? { ok: false, error: "free_limit_reached", capacity: { blocked: true, prompt: true } }
+      : undefined)
+    : { ok: true }));
+  const window = await ready;
+  state.online = true;
+  window.document.querySelector("button[data-trace-quick-add]").click();
+  await sleep(80);
+  assert.equal(window.document.querySelector("button[data-trace-quick-add]").getAttribute("data-trace-capacity-blocked"), "1");
+  // The reader frees a place in the app; the list is drawn again.
+  full = false;
+  window.__traceSetStorage({ libraryOverlayCache: { entries: {}, syncVersion: "v-full-redraw" } });
+  await sleep(150);
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  assert.equal(button.textContent, "+ Add to Trace");
+  assert.equal(button.hasAttribute("data-trace-capacity-blocked"), false);
+  button.click();
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 2, "the tap after the redraw tries again");
+});
