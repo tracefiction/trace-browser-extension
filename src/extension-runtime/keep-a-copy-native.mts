@@ -50,6 +50,7 @@ export const MAX_QUEUE_WORKS = 100;
 export const NATIVE_TIMEOUT_MS = 5_000;
 export const MAX_TRANSFER_FAILURES = 3;
 export const QUEUE_EVERY_MS = 5 * 60_000;
+export const SUBSCRIPTIONS_ASK_EVERY_MS = 30_000;
 export const TRANSFER_KEY = "nativeTransferV1";
 export const SIGNED_IN_KEY = "nativeSignedInV1";
 export const SIGNED_IN_EVERY_MS = 60 * 60_000;
@@ -302,6 +303,7 @@ export class NativeCopyHandoff {
   readonly #ended = new Set<string>();
   #pumping: Promise<void> | null = null;
   #lastQueueAt = -Infinity;
+  #lastSubscriptionsAt = -Infinity;
   #leaseUnsupported = false;
   #stepTab: ReaderTab | null = null;
   readonly #turns: Ao3Turns;
@@ -407,6 +409,7 @@ export class NativeCopyHandoff {
    * reader signed in to AO3 in the open tab.
    */
   async askSubscriptions(): Promise<void> {
+    this.#lastSubscriptionsAt = this.deps.clock.now();
     const answer = await this.#send({ type: KEEP_COPY_NATIVE.subscriptions });
     // An app without "Read my AO3 subscriptions" says nothing: nothing is read.
     if (!isRecord(answer) || answer.ok !== true || typeof answer.read !== "boolean") return;
@@ -419,6 +422,15 @@ export class NativeCopyHandoff {
       if (user) await this.engine.noteUser(user);
     }
     await this.engine.readSubscriptions();
+  }
+
+  /** An AO3 page opened: asks now, so turning reading on in Trace doesn't wait for the next queue. */
+  async askSubscriptionsSoon(): Promise<void> {
+    if (this.deps.clock.now() - this.#lastSubscriptionsAt < SUBSCRIPTIONS_ASK_EVERY_MS) return;
+    if (!(await this.engine.view()).settings.enabled) return;
+    const tab = await this.deps.tabs.find().catch(() => null);
+    if (tab === null || tab.incognito) return;
+    await this.askSubscriptions();
   }
 
   /**
@@ -643,6 +655,7 @@ export interface NativeKeepEnvironment {
   sendNative(message: Readonly<Record<string, unknown>>, timeoutMs: number): Promise<unknown>;
   newId(): string;
   readonly turns?: Ao3Turns;
+  readonly clock?: { now(): number };
 }
 
 const NATIVE_ALARM = "trace-keep-a-copy-native";
@@ -706,7 +719,7 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
     native: { send: (message) => env.sendNative(message, NATIVE_TIMEOUT_MS) },
     tabs,
     store: new IndexedDbKeepStore(env.indexedDB),
-    clock: Date,
+    clock: env.clock ?? Date,
     random: Math.random,
     newId: () => env.newId(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -714,6 +727,7 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
   });
 
   let running = false;
+  let ask = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const alarm = async (on: boolean) => {
     if (!on) return void Promise.resolve(env.alarms.clear?.(NATIVE_ALARM)).catch(() => undefined);
@@ -722,11 +736,14 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
   const run = async (force = false) => {
     if (running) return;
     running = true;
+    const asking = ask;
+    ask = false;
     if (timer) clearTimeout(timer);
     timer = null;
     try {
       if ((await tabs.find()) === null) return void (await alarm(false));
       await handoff.askQueue(force);
+      if (asking) await handoff.askSubscriptionsSoon().catch(() => undefined);
       await handoff.stillReading();
       const wait = await handoff.engine.tick();
       if (wait === null) return void (await alarm(false));
@@ -735,7 +752,14 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
     } catch {
     } finally {
       running = false;
+      // A page opened while this run was busy.
+      if (ask) void run();
     }
+  };
+  const pageOpened = () => {
+    void handoff.noteSignedIn();
+    ask = true;
+    void run();
   };
 
   env.alarms.onAlarm.addListener((fired) => {
@@ -743,13 +767,9 @@ export function installNativeKeepACopy(env: NativeKeepEnvironment): NativeCopyHa
   });
   env.tabs.onUpdated?.addListener((_tabId, change, tab) => {
     if (change.status !== "complete" || !isAo3(tab.url ?? change.url)) return;
-    void handoff.noteSignedIn();
-    void run();
+    pageOpened();
   });
-  env.tabs.onActivated?.addListener(() => {
-    void handoff.noteSignedIn();
-    void run();
-  });
+  env.tabs.onActivated?.addListener(pageOpened);
   void handoff.noteSignedIn();
   void run(true);
   return handoff;
