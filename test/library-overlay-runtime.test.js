@@ -1708,7 +1708,7 @@ test("library-overlay collapses hidden entries", async () => {
   assert.ok(wrap);
   assert.equal(wrap.getAttribute("data-trace-placement"), "hidden-placeholder");
   assert.equal(row.getAttribute("data-trace-row-hidden"), "1");
-  assert.match(wrap.textContent || "", /Hidden by Trace\s*Unhide/i);
+  assert.match(wrap.textContent || "", /^You hid Hidden Work\s*·\s*Show$/);
   assert.equal(wrap.querySelector("[data-trace-hidden-placeholder]") !== null, true);
   assert.equal(row.querySelector("h4.heading").style.display, "none");
   assert.doesNotMatch(wrap.textContent || "", /Reading\s*7\/\?/);
@@ -1731,7 +1731,7 @@ test("library-overlay hidden-only work collapses without status", async () => {
   const row = window.document.querySelector("li.work");
   assert.ok(wrap);
   assert.equal(row.getAttribute("data-trace-row-hidden"), "1");
-  assert.match(wrap.textContent || "", /Hidden by Trace\s*Unhide/i);
+  assert.match(wrap.textContent || "", /^You hid Hidden Only\s*·\s*Show$/);
   assert.doesNotMatch(wrap.textContent || "", /Saved|Reading|Caught up|Paused|Finished|Dropped/);
   assert.equal(wrap.querySelector("button[data-trace-quick-add]"), null);
 });
@@ -1759,7 +1759,7 @@ test("library-overlay hides FFN byline on collapsed rows", async () => {
   const wrap = row.querySelector("[data-trace-library-overlay-wrap]");
   assert.ok(wrap);
   assert.equal(row.getAttribute("data-trace-row-hidden"), "1");
-  assert.match(wrap.textContent || "", /Hidden by Trace\s*Unhide/i);
+  assert.match(wrap.textContent || "", /^You hid Hidden FFN Work\s*·\s*Show$/);
   assert.equal(
     Array.from(row.childNodes).some(
       (node) => node.nodeType === window.Node.TEXT_NODE && /\S/.test(node.nodeValue || ""),
@@ -1989,7 +1989,7 @@ test("library-overlay Hide calls the endpoint and collapses", async () => {
     type: "TRACE_SET_HIDDEN_WORK",
     payload: { key: "ao3:99877779", hidden: true },
   });
-  assert.match(wrap.textContent || "", /Hidden by Trace\s*Unhide/i);
+  assert.match(wrap.textContent || "", /^You hid Unknown Hide Work\s*·\s*Show$/);
   assert.equal(window.document.querySelector("li.work").getAttribute("data-trace-row-hidden"), "1");
   assert.equal(wrap.querySelector("button[data-trace-quick-add]"), null);
 });
@@ -2184,7 +2184,7 @@ test("library-overlay Add ignores an unconfirmed ok", async () => {
   await sleep(5);
 
   assert.equal(messages.at(-1).type, "TRACE_QUICK_ADD");
-  assert.match(button.textContent || "", /^Couldn’t add$/);
+  assert.match(button.textContent || "", /^Couldn’t add\s*· Trace didn’t confirm$/);
   assert.equal(button.disabled, false);
   assert.equal(button.querySelector("span[aria-hidden='true']"), null);
 });
@@ -2232,7 +2232,7 @@ test("library-overlay quick add shows pending and ignores repeats", async () => 
   assert.equal(messages.length, 1);
 
   pendingCallback({ ok: true });
-  assert.match(button.textContent || "", /^Couldn’t add$/);
+  assert.match(button.textContent || "", /^Couldn’t add\s*· Trace didn’t confirm$/);
   assert.equal(button.disabled, false);
   assert.equal(button.querySelector("span[aria-hidden='true']"), null);
 });
@@ -2466,7 +2466,7 @@ test("library-overlay hide keeps the reading status", async () => {
     type: "TRACE_SET_HIDDEN_WORK",
     payload: { key: "ao3:99888888", hidden: true },
   });
-  assert.match(wrap.textContent || "", /Hidden by Trace\s*Unhide/i);
+  assert.match(wrap.textContent || "", /^You hid Known Work\s*·\s*Show$/);
   assert.equal(window.document.querySelector("li.work").getAttribute("data-trace-row-hidden"), "1");
   assert.equal(window.document.querySelector("[data-trace-library-lens]"), null);
 });
@@ -2525,7 +2525,7 @@ test("library-overlay does not show hide controls when signed out", async () => 
 
   const wrap = window.document.querySelector("[data-trace-library-overlay-wrap]");
   assert.ok(wrap);
-  assert.match(wrap.textContent || "", /Hidden by Trace/i);
+  assert.match(wrap.textContent || "", /^You hid Signed Out Hidden$/);
   assert.equal(wrap.querySelector("button[data-trace-hidden-action]"), null);
   assert.ok(window.document.querySelector("[data-trace-connect-notice]"));
 });
@@ -2636,8 +2636,13 @@ test("library-overlay workMark challenges name the chapter", async () => {
   const wrap = window.document.querySelector("[data-trace-library-overlay-wrap]");
   assert.ok(wrap);
   assert.match(wrap.textContent || "", /Reading/);
-  assert.match(wrap.textContent || "", /\+4 ch/);
+  assert.match(wrap.textContent || "", /Abandoned\s*\+4 new$/);
+  assert.doesNotMatch(wrap.textContent || "", /\+4 ch/);
   assert.ok(wrap.querySelector("[data-trace-inline-work-mark-challenge]"));
+  assert.equal(
+    wrap.querySelector("[data-trace-library-lens]").getAttribute("aria-label"),
+    "Open Trace actions: Reading, marked abandoned, 4 new chapters since you marked it",
+  );
   const { surface } = openTraceLens(window);
   assert.match(surface.textContent || "", /4 new chapters since you marked it/i);
 });
@@ -2663,11 +2668,15 @@ test("library-overlay free limit shows the recovery notice", async () => {
   assert.match(button.textContent || "", /Add to Trace/);
   button.click();
   await sleep(5);
-  assert.match(button.textContent || "", /Full/i);
+  assert.equal(button.textContent, "Library full");
+  assert.ok(button.querySelector("svg circle"), "with an info glyph");
+  assert.match(button.style.color, /trace-page-secondary/, "in secondary ink, not red");
   assert.equal(button.disabled, false);
   const notice = window.document.querySelector("[data-trace-capacity-notice]");
   assert.ok(notice);
+  assert.equal(notice.getAttribute("data-trace-capacity-reason"), "refused");
   assert.match(notice.textContent || "", /wasn’t added/i);
+  assert.equal(notice.querySelector("[data-trace-mark]")?.textContent, "Trace");
   assert.match(notice.textContent || "", /See Trace Unlimited/i);
   assert.match(notice.textContent || "", /Open Library/i);
   const upgrade = Array.from(notice.querySelectorAll("a")).find((link) =>
@@ -2681,6 +2690,28 @@ test("library-overlay free limit shows the recovery notice", async () => {
   assert.equal(window.document.querySelector("[data-trace-capacity-notice]"), null);
   button.click();
   assert.ok(window.document.querySelector("[data-trace-capacity-notice]"));
+});
+
+test("the listing's Library-full reminder says the Library is full", async () => {
+  const win = await renderOverlayListing({ html: loadFixture("ao3_listing.html"), sessionMode: "kernel",
+    cache: { entries: {}, capacity: { blocked: true, prompt: true } } });
+  const notice = win.document.querySelector("[data-trace-capacity-notice]");
+  assert.ok(notice);
+  assert.equal(notice.getAttribute("data-trace-capacity-reason"), "reminder");
+  assert.equal(notice.querySelector("h2").textContent, "Your Library is full");
+  assert.equal(notice.querySelector("p").textContent,
+    "New stories won’t be added until you make room or get Trace Unlimited.");
+  assert.doesNotMatch(notice.textContent || "", /wasn’t added/);
+  assert.equal(notice.firstElementChild.getAttribute("data-trace-mark"), "1");
+  win.close();
+});
+
+test("on a story page the listing script leaves the reminder to the story's own script", async () => {
+  const win = await renderOverlayListing({ html: loadFixture("ao3_listing.html"), sessionMode: "kernel",
+    url: "https://archiveofourown.org/works/99100022/chapters/991000101",
+    cache: { entries: {}, capacity: { blocked: true, prompt: true } } });
+  assert.equal(win.document.querySelector("[data-trace-capacity-notice]"), null);
+  win.close();
 });
 
 test("library-overlay exits on pages with password fields", async () => {
@@ -3189,19 +3220,27 @@ test("library-overlay bare AO3 link asks collector for details", async () => {
   assert.deepEqual(quickAdd.payload.item, read);
 });
 
-test("library-overlay bare AO3 link failure explains and resets", async () => {
-  const { window, sent } = ao3SubscriptionsOverlay((_workId, done) => done(null, "unavailable"));
+test("library-overlay bare AO3 link failure explains until the next tap", async () => {
+  let reads = 0;
+  const { window, sent } = ao3SubscriptionsOverlay((_workId, done) => {
+    reads += 1;
+    done(null, "unavailable");
+  });
   await sleep(220);
   const button = window.document.querySelector("[data-trace-library-overlay-wrap] button[data-trace-quick-add]");
   button.click();
   await sleep(5);
   assert.equal(sent.filter((m) => m && m.type === "TRACE_QUICK_ADD").length, 0);
-  assert.equal(button.textContent, "Couldn’t add");
+  assert.equal(button.textContent, "Couldn’t add· AO3 didn’t answer");
+  assert.equal(button.querySelector("[data-trace-quick-add-reason]").textContent, "· AO3 didn’t answer");
   assert.match(button.title, /AO3 didn’t answer/);
-  assert.equal(button.disabled, true, "no retry until it resets");
-  await sleep(2_600);
-  assert.equal(button.textContent, "+ Add to Trace");
+  assert.equal(button.getAttribute("aria-label"), "Couldn’t add The Long Way Home: AO3 didn’t answer. Tap to try again");
   assert.equal(button.disabled, false);
+  await sleep(2_600);
+  assert.equal(button.textContent, "Couldn’t add· AO3 didn’t answer", "stays until the next tap");
+  button.click();
+  await sleep(5);
+  assert.equal(reads, 2, "the next tap tries again");
 });
 
 test("library-overlay Add paints Adding… before reading the tapped row only", async () => {
@@ -3344,13 +3383,19 @@ test("library-overlay list actions grow their tap area without moving layout", a
   for (const selector of [
     '[data-trace-library-overlay-wrap][data-trace-placement="ao3-action-row"] > button[data-trace-quick-add]',
     '[data-trace-library-overlay-wrap][data-trace-placement="ao3-action-row"] > button[data-trace-hidden-action]',
+    '[data-trace-library-overlay-wrap][data-trace-placement="ao3-action-row"] > button[data-trace-library-lens]',
   ]) {
     assert.ok(css.includes(selector + "::before"), `${selector} has a hit-area pseudo-element`);
   }
+  assert.ok(
+    css.includes('[data-trace-library-overlay-wrap][data-trace-placement="ao3-action-row"] > button[data-trace-library-lens]{position:relative!important}'),
+    "the In Library badge anchors its hit area",
+  );
+  assert.ok(!css.includes("[data-trace-library-lens]:active"), "the badge keeps its own look");
   for (const kind of ["ao3-heading-fallback", "ffn-meta-row", "ffn-row-end", "ffn-title-fallback"]) {
     assert.ok(!css.includes(kind), `${kind} keeps the button's own hit area`);
   }
-  assert.equal((css.match(/::before/g) || []).length, 2, "only the AO3 action row grows its tap area");
+  assert.equal((css.match(/::before/g) || []).length, 3, "only the AO3 action row grows its tap area");
   const hitArea = css.match(/::before\{([^}]*)\}/);
   assert.ok(hitArea);
   assert.match(hitArea[1], /content:""/);
@@ -3419,4 +3464,260 @@ test("library-overlay Add timing marks each step with the debug flag", async () 
     marks,
     ["press", "tap", "painted", "read", "sent"].map((name) => "trace-add:" + name),
   );
+});
+
+const COLLECTION_URL = "https://archiveofourown.org/collections/midwinter_letters_2026/works";
+
+test("library-overlay marks stories on AO3 collection listings", async () => {
+  const sent = [];
+  const window = await renderOverlayListing({
+    sessionMode: "kernel",
+    url: COLLECTION_URL,
+    html: loadFixture("ao3_collection_listing.html"),
+    cache: { entries: {}, workPreferences: {}, syncVersion: "v-collection" },
+    sendMessage(msg, cb) {
+      sent.push(msg);
+      if (typeof cb !== "function") return;
+      if (msg.type === "TRACE_ACCOUNT_PROJECTION_GET") {
+        cb({
+          ok: true,
+          snapshot: { state: "connected", reason: "none", canExecuteAuthenticated: true },
+          projection: scopedOverlayCache({ entries: {}, workPreferences: {}, syncVersion: "v-collection" }),
+        });
+        return;
+      }
+      cb({ ok: true });
+    },
+  });
+
+  const request = sent.find((m) => m.type === "TRACE_ACCOUNT_PROJECTION_GET");
+  assert.deepEqual(plainJson(request.workKeys), ["ao3:99300001", "ao3:99300002", "ao3:99300003"]);
+  for (const id of ["99300001", "99300002", "99300003"]) {
+    const wrap = window.document.querySelector(`#work_${id} [data-trace-library-overlay-wrap]`);
+    assert.ok(wrap, `work ${id} gets Trace's row`);
+    assert.equal(wrap.getAttribute("data-trace-placement"), "ao3-action-row");
+    assert.ok(wrap.querySelector("button[data-trace-quick-add]"), `work ${id} offers + Add to Trace`);
+  }
+
+  window.document.querySelector("#work_99300001 button[data-trace-quick-add]").click();
+  window.document.querySelector("#work_99300002 button[data-trace-quick-add]").click();
+  await sleep(80);
+  const adds = sent.filter((m) => m.type === "TRACE_QUICK_ADD").map((m) => m.payload.item);
+  assert.equal(adds.length, 2);
+  assert.equal(adds[0].u, "https://archiveofourown.org/works/99300001", "the story's own address");
+  assert.equal(adds[0].a, "Anonymous", "the byline, never the gift recipient");
+  assert.equal(adds[1].u, "https://archiveofourown.org/works/99300002");
+  assert.equal(adds[1].a, "Barton Letters, Ink (donwell_abbey)");
+});
+
+test("library-overlay leaves odd collection paths alone", async () => {
+  const window = await renderOverlayListing({
+    url: COLLECTION_URL,
+    html:
+      "<!doctype html><html><body><ol>" +
+      "<li class='work blurb group' id='work_99300011'><h4 class='heading'><a href='/collections/a/b/works/99300011'>Nested</a></h4></li>" +
+      "<li class='work blurb group' id='work_99300012'><h4 class='heading'><a href='/collections/midwinter_letters_2026/works/99300012/bookmarks'>Bookmarks</a></h4></li>" +
+      "<li class='work blurb group' id='work_99300013'><h4 class='heading'><a href='/collections/midwinter_letters_2026/works/99300013/chapters/993000131'>Chapter</a></h4></li>" +
+      "</ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-collection-odd" },
+  });
+  assert.equal(window.document.querySelectorAll("[data-trace-library-overlay-wrap]").length, 0);
+});
+
+function behindEntry(extra = {}) {
+  return {
+    entryId: "00000000-0000-4000-8000-000000300002",
+    status: "CAUGHT_UP",
+    readerStatus: "CAUGHT_UP",
+    canonicalReaderStatus: "CAUGHT_UP",
+    chapters: { current: 12, total: 15 },
+    catchupState: "BEHIND",
+    newChapterCount: 3,
+    ...extra,
+  };
+}
+
+test("library-overlay row badge shows and speaks new chapters", async () => {
+  const window = await renderOverlayListing({
+    url: COLLECTION_URL,
+    html: loadFixture("ao3_collection_listing.html"),
+    cache: {
+      entries: {
+        "ao3:99300002": behindEntry(),
+        "ao3:99300003": {
+          status: "READING",
+          readerStatus: "READING",
+          chapters: { current: 9, total: 24 },
+          catchupState: "BEHIND",
+          newChapterCount: 2,
+          workMark: { kind: "hiatus", challenge: { kind: "chapter-count-changed", chapterDelta: 2 } },
+        },
+      },
+      syncVersion: "v-behind",
+    },
+  });
+
+  const lens = window.document.querySelector("#work_99300002 [data-trace-library-lens]");
+  assert.ok(lens, "the collection row shows the In Library badge");
+  assert.match(lens.textContent, /^Caught up\s*12\/15\s*\+3 new$/);
+  const fresh = lens.querySelector("[data-trace-inline-new-chapters]");
+  assert.equal(fresh.textContent, "+3 new");
+  assert.match(fresh.getAttribute("style"), /color:\s*var\(--trace-page-ink\)/);
+  assert.equal(lens.getAttribute("aria-label"), "Open Trace actions: Caught up, chapter 12 of 15, 3 new chapters");
+
+  const marked = window.document.querySelector("#work_99300003 [data-trace-library-lens]");
+  assert.match(marked.textContent, /^Reading\s*9\/24\s*\+2 new\s*Hiatus$/);
+  assert.equal(marked.querySelector("[data-trace-inline-work-mark-challenge]"), null, "one count, not two");
+  assert.equal(marked.getAttribute("aria-label"), "Open Trace actions: Reading, chapter 9 of 24, 2 new chapters, marked on hiatus");
+
+  const css = window.document.querySelector("style[data-trace-listing-action-styles]").textContent;
+  assert.ok(css.includes('[data-trace-placement="ao3-action-row"] > button[data-trace-library-lens]::before'), "the badge's tap area grows");
+  assert.match(lens.getAttribute("style"), /padding:\s*2px 0/, "the badge keeps its look");
+});
+
+test("library-overlay row badge stays quiet without a new-chapter count", async () => {
+  for (const extra of [{ catchupState: "UP", newChapterCount: 0 }, { newChapterCount: 0 }, { newChapterCount: undefined }]) {
+    const window = await renderOverlayListing({
+      html:
+        "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99300021'>Quiet</a></h4></li></ol></body></html>",
+      cache: { entries: { "ao3:99300021": behindEntry(extra) }, syncVersion: "v-quiet" },
+    });
+    const lens = window.document.querySelector("[data-trace-library-lens]");
+    assert.equal(lens.querySelector("[data-trace-inline-new-chapters]"), null);
+    assert.equal(lens.getAttribute("aria-label"), "Open Trace actions: Caught up, chapter 12 of 15");
+  }
+});
+
+test("library-overlay hidden row names the story on one line", async () => {
+  const title = "A Very Long Title About Snow, Letters, Shrubberies and Several Patient Gardeners at Longbourn";
+  const window = await renderOverlayListing({
+    mobile: true,
+    html:
+      `<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99300031'>${title}</a></h4></li></ol></body></html>`,
+    cache: { entries: {}, workPreferences: { "ao3:99300031": { browsePreference: { hidden: true } } }, syncVersion: "v-hidden-title" },
+  });
+  const placeholder = window.document.querySelector("[data-trace-hidden-placeholder]");
+  assert.equal(placeholder.textContent, `You hid ${title}·Show`);
+  const label = placeholder.querySelector("[data-trace-hidden-label]");
+  assert.match(label.getAttribute("style"), /text-overflow:\s*ellipsis/);
+  assert.match(label.getAttribute("style"), /white-space:\s*nowrap/);
+  assert.match(placeholder.getAttribute("style"), /calc\(12px\*/, "same 12 px grey line");
+  const show = placeholder.querySelector("button[data-trace-hidden-action='undo']");
+  assert.equal(show.textContent, "Show");
+  assert.equal(show.getAttribute("aria-label"), `Show ${title} in this list again`);
+});
+
+function offlineOverlay(response) {
+  const state = { online: false, sent: [] };
+  const ready = renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group' id='work_99300041'><h4 class='heading'><a href='/works/99300041'>Tunnel Reading</a></h4></li></ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-offline" },
+    beforeEval(win) {
+      Object.defineProperty(win.navigator, "onLine", { configurable: true, get: () => state.online });
+    },
+    sendMessage(msg, cb) {
+      state.sent.push(msg);
+      if (typeof cb === "function") cb(typeof response === "function" ? response(msg) : response);
+    },
+  });
+  return { state, ready };
+}
+
+test("library-overlay keeps an offline Add and sends it when back online", async () => {
+  const { state, ready } = offlineOverlay({ ok: false, error: "unavailable" });
+  const window = await ready;
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  button.click();
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 0, "nothing is sent offline");
+  assert.equal(button.textContent, "Will add when online");
+  assert.equal(button.getAttribute("data-trace-quick-add-waiting"), "1");
+  assert.equal(button.getAttribute("aria-label"), "Will add Tunnel Reading to Trace when you’re back online");
+  assert.equal(button.disabled, false);
+  button.click();
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 0, "a second tap offline keeps waiting");
+  assert.equal(button.textContent, "Will add when online");
+
+  state.online = true;
+  window.dispatchEvent(new window.Event("online"));
+  await sleep(80);
+  const adds = state.sent.filter((m) => m.type === "TRACE_QUICK_ADD");
+  assert.equal(adds.length, 1, "the add goes once Safari is back online");
+  assert.equal(adds[0].payload.item.t, "Tunnel Reading");
+  assert.equal(button.textContent, "Couldn’t add· Trace didn’t answer");
+  window.dispatchEvent(new window.Event("online"));
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 1, "sent once");
+});
+
+test("library-overlay Add that fails offline waits instead of failing", async () => {
+  const { state, ready } = offlineOverlay({ ok: false, error: "unavailable" });
+  const window = await ready;
+  state.online = true;
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  button.click();
+  state.online = false;
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 1);
+  assert.equal(button.textContent, "Will add when online");
+});
+
+test("library-overlay failed Add keeps its reason through a redraw", async () => {
+  const { state, ready } = offlineOverlay((msg) => (msg.type === "TRACE_QUICK_ADD" ? undefined : { ok: true }));
+  const window = await ready;
+  state.online = true;
+  window.document.querySelector("button[data-trace-quick-add]").click();
+  await sleep(80);
+  let button = window.document.querySelector("button[data-trace-quick-add]");
+  assert.equal(button.textContent, "Couldn’t add· Trace didn’t answer");
+  assert.equal(button.getAttribute("aria-label"), "Couldn’t add Tunnel Reading: Trace didn’t answer. Tap to try again");
+  window.__traceSetStorage({ libraryOverlayCache: { entries: {}, syncVersion: "v-offline-redraw" } });
+  await sleep(150);
+  button = window.document.querySelector("button[data-trace-quick-add]");
+  assert.equal(button.textContent, "Couldn’t add· Trace didn’t answer", "still there after the list is drawn again");
+  button.click();
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 2, "the next tap tries again");
+});
+
+test("library-overlay full Library says so on the Add button", async () => {
+  const { state, ready } = offlineOverlay((msg) => (msg.type === "TRACE_QUICK_ADD"
+    ? { ok: false, error: "free_limit_reached", capacity: { blocked: true, prompt: true } }
+    : { ok: true }));
+  const window = await ready;
+  state.online = true;
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  button.click();
+  await sleep(80);
+  assert.equal(button.textContent, "Library full");
+  assert.ok(button.querySelector("svg circle"), "with an info glyph");
+  assert.equal(button.getAttribute("aria-label"), "Library full. This story wasn’t added.");
+  assert.equal(button.getAttribute("data-trace-capacity-blocked"), "1");
+  assert.ok(window.document.querySelector("[data-trace-capacity-notice]"));
+});
+
+test("library-overlay Library full is not kept through a redraw, so Add can try again", async () => {
+  let full = true;
+  const { state, ready } = offlineOverlay((msg) => (msg.type === "TRACE_QUICK_ADD"
+    ? (full
+      ? { ok: false, error: "free_limit_reached", capacity: { blocked: true, prompt: true } }
+      : undefined)
+    : { ok: true }));
+  const window = await ready;
+  state.online = true;
+  window.document.querySelector("button[data-trace-quick-add]").click();
+  await sleep(80);
+  assert.equal(window.document.querySelector("button[data-trace-quick-add]").getAttribute("data-trace-capacity-blocked"), "1");
+  // The reader frees a place in the app; the list is drawn again.
+  full = false;
+  window.__traceSetStorage({ libraryOverlayCache: { entries: {}, syncVersion: "v-full-redraw" } });
+  await sleep(150);
+  const button = window.document.querySelector("button[data-trace-quick-add]");
+  assert.equal(button.textContent, "+ Add to Trace");
+  assert.equal(button.hasAttribute("data-trace-capacity-blocked"), false);
+  button.click();
+  await sleep(80);
+  assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 2, "the tap after the redraw tries again");
 });

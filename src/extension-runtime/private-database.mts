@@ -8,6 +8,7 @@ export const PRIVATE_RECORD_KEYS = Object.freeze({
   sessionCredentials: "session-credentials",
   accountData: "account-data",
   pendingProgress: "pending-progress",
+  pendingFinish: "pending-finish",
 } as const);
 
 export type PrivateRecordKey =

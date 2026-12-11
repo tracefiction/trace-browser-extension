@@ -961,6 +961,16 @@ html[data-trace-platform="ios"], body[data-trace-platform="ios"] {
 body[data-trace-platform="ios"] { font: -apple-system-body; overflow-y: auto; }
 body[data-trace-platform="ios"] .popup { overflow: visible; }
 body[data-trace-platform="ios"] .popup-brand { display: none; }
+/* Safari's popup sheet has no title on iOS, so the Trace icon sits beside
+   the heading instead of the brand header. */
+.popup-heading-mark { display: none; }
+body[data-trace-platform="ios"] .popup-heading-mark {
+    display: block;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    margin-top: 0.1em;
+}
 body[data-trace-platform="ios"] .popup-privacy { display: none; }
 body[data-trace-platform="ios"] .popup-footer { padding-top: 6px; }
 
