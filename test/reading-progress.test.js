@@ -324,6 +324,22 @@ test("a fast scroll through Entire Work moves nothing", () => {
   assert.deepEqual(page.tracked(), [1, 5], "scrolling back never moves the place back");
 });
 
+test("a jump to the comments below Entire Work moves nothing", () => {
+  const page = openStory({
+    url: `https://archiveofourown.org/works/${WORK_ID}?view_full_work=true`,
+    html: ao3Html({ posted: 5, rendered: [1, 2, 3, 4, 5] }),
+    entry: entryFor("READING", { current: 2, total: 5 }),
+  });
+  // Below the last chapter: end notes, kudos and comments.
+  page.scrollTo(400 + 5 * CHAPTER_HEIGHT + 200);
+  page.advance(120_000);
+  assert.deepEqual(page.tracked(), [1], "lingering past the last chapter isn't reading it");
+
+  page.scrollIntoChapter(5);
+  page.advance(30_000);
+  assert.deepEqual(page.tracked(), [1, 5], "staying in the last chapter still counts");
+});
+
 test("Entire Work settling pauses while the page is hidden", () => {
   const page = openStory({
     url: `https://archiveofourown.org/works/${WORK_ID}?view_full_work=true`,

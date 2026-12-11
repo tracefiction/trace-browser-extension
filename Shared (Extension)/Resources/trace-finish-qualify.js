@@ -884,6 +884,9 @@
         if (els[i].getBoundingClientRect().top <= 0) current = i + 1;
         else break;
       }
+      // Past the last chapter (end notes, kudos, comments) the reader isn't
+      // in any chapter, so a jump to the bottom sends nothing.
+      if (current === els.length && els[current - 1].getBoundingClientRect().bottom <= 0) return null;
       return current;
     }
     function cancelTimer() {
