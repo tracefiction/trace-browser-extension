@@ -1519,12 +1519,20 @@ export class SessionRuntimeController {
     const cleared = new Map<string, FinishQualificationResult | null>();
     try {
       // A story removed since, already Finished, or whose status changed some
-      // other way is dropped, never sent. A status is worth the latest Library.
+      // other way is dropped, never sent. A status is worth the latest Library:
+      // when it can't be loaded, the stored copy may miss a change made
+      // elsewhere, so nothing is sent until it can.
       this.#projection.invalidate();
-      for (const workKey of await this.#pendingFinish.prune(
-        scope.accountId,
-        await this.#overlayEntries(scope, true),
-      )) cleared.set(workKey, null);
+      const refreshed = await this.#projection.refreshIfNeeded(true).catch(() => null);
+      const latest = refreshed?.kind === "refreshed" && refreshed.overlay === "published"
+        ? await this.#overlayEntries(scope, false)
+        : null;
+      if (latest === null) {
+        const minutes = await this.#pendingFinish.failedAttempt();
+        if (minutes !== null) await this.#pendingFinishAlarm.schedule(minutes);
+        return;
+      }
+      for (const workKey of await this.#pendingFinish.prune(scope.accountId, latest)) cleared.set(workKey, null);
       for (const { command, queuedAt } of await this.#pendingFinish.due(scope.accountId)) {
         if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
         const result = await this.#finishQualification.execute(command);

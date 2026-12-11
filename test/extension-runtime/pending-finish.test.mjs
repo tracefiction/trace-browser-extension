@@ -119,6 +119,14 @@ test("this extension's own save moves the noted status, so it doesn't drop the a
   assert.deepEqual(await pending.prune("account-a", { [WORK_KEY]: libraryEntry("PAUSED") }), [WORK_KEY]);
 });
 
+test("a confirmed save showing Paused from elsewhere doesn't become the noted status", async () => {
+  const { pending } = queue();
+  await pending.queue("account-a", finishCommand(), "READING");
+  // A save never pauses a story: the entry it returns shows a change made in the app.
+  await pending.settled("account-a", WORK_KEY, libraryEntry("PAUSED"));
+  assert.deepEqual(await pending.prune("account-a", { [WORK_KEY]: libraryEntry("PAUSED") }), [WORK_KEY]);
+});
+
 test("answers older than a week, other accounts' answers and everything on sign-out are thrown away", async () => {
   let now = Date.parse("2026-12-11T12:00:00.000Z");
   const { pending } = queue({ now: () => now });
@@ -160,7 +168,7 @@ async function kernel({ reachable, overlayStatus = "READING" }) {
   await database.put(PRIVATE_RECORD_KEYS.sessionCredentials, {
     version: 1, entries: { "credential-a": "private-token" },
   });
-  const state = { reachable, overlayStatus, finishBodies: [], alarms: [], tabMessages: [], patches: [] };
+  const state = { reachable, overlayReachable: true, overlayStatus, finishBodies: [], alarms: [], tabMessages: [], patches: [] };
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
   const controller = installSessionRuntime({
     mode: "kernel",
@@ -184,6 +192,7 @@ async function kernel({ reachable, overlayStatus = "READING" }) {
         return json({ account_id: "account-a", library_count: 1, pro: false });
       }
       if (path === "/api/extension/library-overlay") {
+        if (!state.overlayReachable) return json({ success: false }, 503);
         return json({ success: true, data: {
           entries: { [WORK_KEY]: libraryEntry(state.overlayStatus) },
           workPreferences: {},
@@ -261,6 +270,25 @@ test("a status changed elsewhere before the retry drops the kept finish", async 
   assert.equal(await database.get(PRIVATE_RECORD_KEYS.pendingFinish), null);
   const told = state.tabMessages.find(({ message }) => message.type === FINISH_WAITING_CLEARED_MESSAGE);
   assert.equal(told.message.finish, null);
+});
+
+test("a kept finish waits when the latest Library can't be loaded", async () => {
+  const { controller, database, state } = await kernel({ reachable: false });
+  await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: WORK_KEY }, storySender);
+  assert.equal((await controller.handle(finishMessage, storySender)).queued, true);
+  // Changed in the app, but the Library can't be loaded to see it.
+  state.reachable = true;
+  state.overlayReachable = false;
+  state.overlayStatus = "PAUSED";
+  state.alarms.length = 0;
+  await controller.retryPendingFinish();
+  assert.equal(state.finishBodies.length, 0, "not sent over a change the stored Library can't show");
+  assert.ok(await database.get(PRIVATE_RECORD_KEYS.pendingFinish), "still kept");
+  assert.ok(state.alarms.some((alarm) => alarm.create === PENDING_FINISH_ALARM && alarm.delayInMinutes === 2));
+  state.overlayReachable = true;
+  await controller.retryPendingFinish();
+  assert.equal(state.finishBodies.length, 0, "dropped once the change is seen");
+  assert.equal(await database.get(PRIVATE_RECORD_KEYS.pendingFinish), null);
 });
 
 test("the reader setting a status by hand drops the kept finish", async () => {

@@ -38,6 +38,8 @@ const WORK_STATUSES: ReadonlySet<string> = new Set(["complete", "wip", "hiatus",
 const MAX_CHAPTER = 100_000;
 /** Statuses after which a kept answer has nothing left to do. */
 const SETTLED_STATUSES: ReadonlySet<string> = new Set(["FINISHED", "COMPLETED", "DROPPED"]);
+/** Statuses only the reader sets; this extension's saves never move a story to them. */
+const MANUAL_ONLY_STATUSES: ReadonlySet<string> = new Set(["SAVED", "PLANNING", "PAUSED"]);
 
 export function retriesFailedFinish(reason: LibraryCommandFailure): boolean {
   return RETRYABLE_FAILURES.has(reason);
@@ -222,7 +224,10 @@ export class PendingFinishQueue {
         record: {
           ...record,
           entries: record.entries.map((candidate) =>
-            candidate.accountId === accountId && candidate.workKey === workKey && status !== null
+            candidate.accountId === accountId && candidate.workKey === workKey && status !== null &&
+              // A save never moves a story to Saved or Paused: the confirmed
+              // entry then shows a change made elsewhere, which must still drop it.
+              (status === candidate.status || !MANUAL_ONLY_STATUSES.has(status))
               ? Object.freeze({ ...candidate, status })
               : candidate),
         },
