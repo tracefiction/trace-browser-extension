@@ -35,7 +35,11 @@ test("dark popup and history-import bar use the app's dark palette and vermilion
   }
   assert.doesNotMatch(css + read("background.js"), /ff8458/i, "the old pale vermilion is gone");
   const runtime = fs.readFileSync(path.join(__dirname, "..", "src", "extension-runtime", "ao3-history-import-runtime.mts"), "utf8");
-  assert.match(runtime, /--action:#fc6a38\}\}/);
+  // The bar follows the AO3 page's own background: dark pages get the dark
+  // vermilion, light pages the light one, never the phone's dark mode.
+  assert.match(runtime, /--action:#fc6a38;--action-ink:#07090c;/);
+  assert.match(runtime, /--action:#c24c22;--action-ink:#ffffff;/);
+  assert.doesNotMatch(runtime, /prefers-color-scheme/);
 });
 
 test("page panel font sizes scale from the system body and default to the old px", () => {

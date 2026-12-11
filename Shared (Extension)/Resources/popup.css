@@ -1022,16 +1022,24 @@ body[data-trace-platform="ios"] .popup-footer { padding-top: 6px; }
 
 body[data-trace-first-tap-state] .popup-earned-fixed-pin .popup-earned-pin { border-top: 1px solid var(--rule); }
 
-.popup-earned-prompt { margin: 12px 0 2px; }
+.popup-earned-prompt { margin: 14px 0 2px; }
 
+/* The lead runs full width; Safari's prompt picture sits centred under it. */
 .popup-earned-lead-row {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    column-gap: 16px;
+    flex-direction: column;
+    align-items: stretch;
 }
-.popup-earned-lead-row > .popup-step-lead { flex: 1 1 8.5em; min-width: 0; }
-.popup-earned-lead-row > .popup-earned-prompt { flex: none; }
+.popup-earned-lead-row > .popup-step-lead { min-width: 0; }
+.popup-earned-lead-row > .popup-earned-prompt { flex: none; align-self: center; }
+/* In the half-height sheet there's no room below the lead, so the picture
+   sits beside it at its smaller size, as before. */
+@media (max-height: 520px) {
+    .popup-earned-lead-row { flex-direction: row; flex-wrap: wrap; align-items: flex-start; column-gap: 16px; }
+    .popup-earned-lead-row > .popup-step-lead { flex: 1 1 8.5em; }
+    .popup-earned-lead-row > .popup-earned-prompt { align-self: flex-start; margin-top: 12px; }
+    .popup-earned-lead-row .popup-earned-prompt-sheet { font-size: 0.588em; }
+}
 .popup-earned-prompt[hidden],
 .popup-earned-text-ax .popup-earned-prompt { display: none; }
 .popup-earned-prompt-sheet {
@@ -1044,7 +1052,7 @@ body[data-trace-first-tap-state] .popup-earned-fixed-pin .popup-earned-pin { bor
     border: 1px solid var(--rule);
     border-radius: 2.2em;
     background: var(--prompt-sheet);
-    font: 500 0.588em/1.2 var(--trace-font);
+    font: 500 0.7em/1.2 var(--trace-font);
     letter-spacing: 0;
 }
 .popup-earned-prompt-bar {

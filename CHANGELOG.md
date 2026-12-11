@@ -20,6 +20,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - When your Library is full, the daily reminder card now says **Your Library is full** instead of **This story wasn’t added**, and it doesn't appear on a story that's already in your Library. A story that couldn't be added shows **Library full** in grey with an info mark, not a red **Full**.
 - Trace's cards on AO3 and FanFiction.net carry a small Trace mark, and with your system's increased-contrast setting on, Trace's buttons and outlines on those pages are darker.
 - The **Automatic progress** setting is now called **Save as you read**: "Saves stories you open and updates your chapter". It always did both, so turning it off also stops new stories being saved.
+- AO3 History import: when Trace has read your History, the bar on the AO3 page has a **Review** button that opens it in Trace, a small × to hide it, and the same light or dark look as the page. Once Trace has your History, the popup shows one line, **History sent to Trace**, with **Review again** and **Clear**, and clears it from this device by itself after 7 days. **Delete** is now **Clear from this device**, and **Stop and delete…** sits apart from **Pause**, below it.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 
 ## 1.0.13
