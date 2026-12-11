@@ -14,7 +14,7 @@ import { SUBSCRIPTIONS_MAX_WORKS, type SubscriptionsRead } from "./keep-a-copy.m
  * kept here for when Trace can't be reached. A work that leaves the list
  * keeps its file and stops being updated.
  *
- * While the reader has said yes to "Read my AO3 subscriptions" in Trace, the
+ * While the reader has "Also copy stories I subscribe to on AO3" turned on in Trace, the
  * queue also reads their AO3 Subscriptions page and sends Trace the work ids
  * of a whole read, and nothing else.
  */
