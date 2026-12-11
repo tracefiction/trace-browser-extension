@@ -403,6 +403,8 @@ function traceHostPageTokens() {
     "status-saved": "#666E68", "status-reading": "#246DCC",
     "status-caught-up": "#4C6F88", "status-paused": "#82651E",
     "status-finished": "#197A5B", "status-dropped": "#7C5282",
+    // The saved-filters sheet's scrim (ao3-saved-filters.js pageTokens).
+    scrim: "rgba(13, 20, 26, 0.32)",
   };
   var dark = {
     ground: "#07090C", surface: "#121418", raised: "#1D1F23", rule: "#212429", control: "#686D75",
@@ -412,6 +414,7 @@ function traceHostPageTokens() {
     "status-saved": "#B5B9C0", "status-reading": "#86B8EC",
     "status-caught-up": "#93BCCB", "status-paused": "#C9BE96",
     "status-finished": "#8ACDB2", "status-dropped": "#BBA6CB",
+    scrim: "rgba(0, 0, 0, 0.5)",
   };
   function background(element) {
     if (!element || typeof window.getComputedStyle !== "function") return null;
@@ -2424,7 +2427,8 @@ function traceRefreshPageTokens() {
     text.textContent = "Set progress to chapter " + patch.chapters.current + ".";
     var button = document.createElement("button");
     button.type = "button";
-    button.textContent = "Catch up to " + patch.chapters.current;
+    // It marks chapters read; it doesn't go to them.
+    button.textContent = "Mark read to " + patch.chapters.current;
     button.style.cssText = surfaceGhostButtonStyle(UPDATED_THEME) + ";flex:0 0 auto;margin-right:-8px;font-size:calc(13px*var(--trace-page-scale,1))";
     button.addEventListener("click", function (event) {
       event.preventDefault();
@@ -2476,7 +2480,7 @@ function traceRefreshPageTokens() {
       "@media (max-width:640px),(pointer:coarse){" +
         "[" + ACTION_SURFACE_CLOSE_ATTR + "]{min-width:44px!important;min-height:44px!important}}" +
       "@media (prefers-reduced-motion:reduce){" +
-        "[" + ACTION_SURFACE_ATTR + "],[" + ACTION_SURFACE_ATTR + "] *{" +
+        "[" + ACTION_SURFACE_ATTR + "] *{" +
           "animation-duration:0.001ms!important;animation-iteration-count:1!important;" +
           "transition-duration:0.001ms!important;scroll-behavior:auto!important}}";
     (document.head || document.documentElement).appendChild(style);
@@ -2642,6 +2646,14 @@ function traceRefreshPageTokens() {
     }
   }
 
+  // The shared sheet frame lives in collector.js, which loads before this
+  // file on every story page and list. Without it the sheet still works,
+  // just without the scrim and the slide.
+  function listingSheetFrame() {
+    var frame = globalThis.__traceSheetFrame;
+    return frame && typeof frame.present === "function" ? frame : null;
+  }
+
   function closeListingActionSurface(options) {
     var preserveModal = options && options.preserveModal === true;
     var existing = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
@@ -2652,7 +2664,27 @@ function traceRefreshPageTokens() {
     } else {
       listingActionSurfacePending = false;
     }
-    if (existing) existing.remove();
+    var frame = listingSheetFrame();
+    if (
+      existing && frame && options && options.animate === true &&
+      existing.getAttribute("data-trace-action-surface-placement") === "bottom"
+    ) {
+      // It slides down (from the finger, after a drag) as a leftover the
+      // rest of the page no longer treats as the sheet.
+      var leaving = existing;
+      leaving.removeAttribute(ACTION_SURFACE_ATTR);
+      leaving.removeAttribute("id");
+      leaving.setAttribute("aria-hidden", "true");
+      leaving.style.pointerEvents = "none";
+      frame.dismiss(leaving, "list", {
+        animate: true,
+        fromOffset: options.fromOffset,
+        done: function () { leaving.remove(); },
+      });
+    } else {
+      if (existing) existing.remove();
+      if (frame) frame.removeScrim("list");
+    }
     if (listingActionSurfaceOpener && listingActionSurfaceOpener.isConnected) {
       listingActionSurfaceOpener.setAttribute("aria-expanded", "false");
     }
@@ -2789,6 +2821,8 @@ function traceRefreshPageTokens() {
       startY = pointerY(e);
       if (e && e.cancelable) e.preventDefault();
       if (e && e.stopPropagation) e.stopPropagation();
+      // A finished open slide would otherwise hold the sheet in place.
+      surface.removeAttribute("data-trace-sheet-motion");
       surface.style.transition = "none";
       if (handle.setPointerCapture && e && e.pointerId != null) {
         try { handle.setPointerCapture(e.pointerId); } catch (_) {}
@@ -2806,10 +2840,11 @@ function traceRefreshPageTokens() {
       if (e && e.cancelable) e.preventDefault();
       if (e && e.stopPropagation) e.stopPropagation();
       var delta = Math.max(0, pointerY(e) - startY);
+      // Past the threshold the sheet keeps going down from the finger.
       if (delta >= 56) {
-        resetDrag();
-        closeFn();
-        return;
+        dragging = false;
+        surface.style.transition = "";
+        if (closeFn({ fromOffset: delta }) !== false) return;
       }
       if (listingPrefersReducedMotion()) {
         resetDrag();
@@ -2873,13 +2908,16 @@ function traceRefreshPageTokens() {
     }
   }
 
-  function requestCloseListingActionSurface() {
+  function requestCloseListingActionSurface(options) {
     var surface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
     if (surface && surface.getAttribute("data-trace-modal-pending") === "1") {
       announceListingSurface("Saving is still in progress.");
       return false;
     }
-    closeListingActionSurface();
+    closeListingActionSurface({
+      animate: true,
+      fromOffset: options && options.fromOffset,
+    });
     return true;
   }
 
@@ -3389,6 +3427,7 @@ function traceRefreshPageTokens() {
 
   function renderListingActionSurface(trigger, entry, workKey, showActions, rerender, platform, anchor, preserveModal) {
     var existingSurface = document.querySelector("[" + ACTION_SURFACE_ATTR + "]");
+    var freshOpen = !existingSurface;
     var inheritedPending = !!(
       (existingSurface && existingSurface.getAttribute("data-trace-modal-pending") === "1") ||
       (preserveModal === true && listingActionSurfacePending)
@@ -3586,8 +3625,13 @@ function traceRefreshPageTokens() {
     trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-controls", ACTION_SURFACE_ID);
     trigger.setAttribute("aria-expanded", "true");
-    if (mobile) lockListingBottomSheetPageScroll();
-    else positionDesktopListingSurface(surface, trigger);
+    if (mobile) {
+      lockListingBottomSheetPageScroll();
+      var frame = listingSheetFrame();
+      if (frame) frame.present(surface, "list", { animate: freshOpen, zIndex: 2147483647 });
+    } else {
+      positionDesktopListingSurface(surface, trigger);
+    }
     addListingViewportListeners();
     setTimeout(function () {
       if (!surface.isConnected) return;
