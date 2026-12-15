@@ -27,13 +27,13 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - The note at the end of a story asks **How was it?** with five stars, and on AO3 offers **Read next** for the next part of a series you haven't finished. If you pass the stars by three times running, the note goes back to how it was.
 - The story sheet and the sheet in story lists carry the small Trace mark too. The list sheet opens on the story's title, like the story sheet, so the chosen status no longer shows a second focus ring. With increased contrast on, the AO3 History bar's grey text is darker and its grey button and × get an outline. The × on **Where you stopped** and on the **Fold what I've read** offer is easier to tap, without looking any different. If you switch Trace accounts while a chapter you jumped ahead to is waiting to count, that page can still update your chapter.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
+- When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
 
 ## 1.0.13
 
 - Keep a Copy follows your Keep a Copy filter in Trace, once Trace offers one: it copies the stories the filter picks. A story it stops copying keeps its file, which isn't updated any more. Without a filter it copies every story except Dropped, as before.
 - If you turn on **Also copy stories I subscribe to on AO3** under **Which stories** in Trace's Keep a Copy and save, Keep a Copy reads the works on your AO3 Subscriptions page about once a day, signed in, at the same pace as its copies, and sends Trace their AO3 work numbers, so it can copy the ones in your Library and Trace can show them under Subscribed on AO3. It sends nothing else from the page, and only a read that got through every page.
 - If an automatic progress save can't reach Trace, Trace keeps it and sends it later instead of dropping it. The story page and the popup say **Will save when online** while you're offline, or **Will save soon** if Trace is busy, in place of **Not saved**.
-- When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
 
 ## 1.0.12
 
