@@ -4,7 +4,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
-- On AO3 and FanFiction.net lists and on the story page, a story with chapters after your place says how many: **Caught up 12/15 +3 new**. Screen readers hear it too, along with a Hiatus or Abandoned mark. The note beside Hiatus now says **+2 new** in place of **+2 ch**.
+- On AO3 and FanFiction.net lists and on the story page, a story you'd caught up with or finished says how many chapters came out since: **Caught up 12/15 +3 new**. Screen readers hear it too, along with a Hiatus or Abandoned mark. The note beside Hiatus now says **+2 new** in place of **+2 ch**. A story you're partway through shows its place (**Reading 3/52**) without a count, and one you've only saved doesn't show **+N new** or **Mark read to**.
 - AO3 collection and challenge listings (exchanges, prompt memes) show Trace's badges and **+ Add to Trace**, like other AO3 lists.
 - If **+ Add to Trace** on a list fails, it keeps saying **Couldn’t add** with a short reason until you tap it again. Tapped while offline, it says **Will add when online** and adds the story once you're back online, while the page is open.
 - A story you hid in a list now reads **You hid *title* · Show**.

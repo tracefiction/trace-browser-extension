@@ -5453,9 +5453,22 @@ function storyHandlePresentation(view) {
   };
 }
 
-// Chapters after the reader's place, when Trace knows how many.
+// New chapters are counted from the reader's place. A story that's only
+// saved hasn't been started, so every posted chapter would count as new the
+// moment it's saved ("+20 new" on a 20-chapter story). Saved stories show
+// no new-chapter count or catch-up state.
+function storyCatchupState(entry) {
+  if (!entry || entryStatus(entry) === "SAVED") return null;
+  return entry.catchupState || null;
+}
+
+// Chapters posted since the reader caught up, when Trace knows how many.
+// Partway through a story, the chapters after the place are unread, not
+// new, and the fraction (3/52) already says how many are left.
 function storyNewChapterCount(entry) {
-  if (!entry || entry.catchupState !== "BEHIND") return 0;
+  if (storyCatchupState(entry) !== "BEHIND") return 0;
+  var status = entryStatus(entry);
+  if (status !== "CAUGHT_UP" && status !== "FINISHED") return 0;
   var count = entry.newChapterCount;
   if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
   return Math.trunc(count);
@@ -5466,7 +5479,7 @@ function storyNewChaptersSpoken(count) {
 }
 
 // The hiatus/abandoned challenge's "+N new" is left out when the handle
-// already says how many chapters are new after the reader's place.
+// already shows the story's own +N new (Caught up or Finished).
 function storyWorkMarkChallengeText(presentation) {
   var challenge = presentation && presentation.workMark && presentation.workMark.challenge;
   if (!challenge || presentation.newChapters > 0) return null;
@@ -6620,7 +6633,7 @@ function storyEntryRatingValue(entry) {
 }
 
 function storyCatchupProgressPatch(entry) {
-  if (!entry || entry.catchupState !== "BEHIND") return null;
+  if (storyCatchupState(entry) !== "BEHIND") return null;
   var count = Number(entry.newChapterCount);
   if (!Number.isFinite(count) || count <= 0) return null;
   var chapters = entry.chapters;
@@ -6651,7 +6664,7 @@ function storySheetChapterJump(entry, pageChapter, postedChapters) {
   var posted = Number(postedChapters);
   var known = Number.isFinite(posted) && posted >= 1 ? Math.trunc(posted) : null;
   var newCount = Number(entry.newChapterCount);
-  if (entry.catchupState === "BEHIND" && Number.isFinite(newCount) && newCount > 0) {
+  if (storyCatchupState(entry) === "BEHIND" && Number.isFinite(newCount) && newCount > 0) {
     var firstUnread = saved + 1;
     if (known != null && firstUnread > known) return null;
     return page < firstUnread ? { kind: "read", chapter: firstUnread } : null;
