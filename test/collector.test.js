@@ -1635,6 +1635,61 @@ test("story handle shows and speaks new chapters and the hiatus mark", () => {
   dom.window.close();
 });
 
+test("story handle shows no new chapters on a saved story", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://archiveofourown.org/works/99100023",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  installCollectorChrome(dom, createChromeMockForHooks());
+  dom.window.eval(collectorTestSource(fs.readFileSync(path.join(__dirname, "..", "Shared (Extension)", "Resources", "collector.js"), "utf8")));
+  const hooks = dom.window.__traceTestHooks;
+  const drawn = (entry) => {
+    const handle = dom.window.document.createElement("button");
+    hooks.applyStoryInlineHandleState(handle, hooks.storyHandlePresentation({ hasAuth: true, entry }));
+    return handle;
+  };
+
+  // Saved but not started: the server counts every chapter after "no place"
+  // as new, which isn't news the moment the story is saved.
+  for (const status of ["SAVED", "PLANNING"]) {
+    const justSaved = drawn({
+      status,
+      readerStatus: status,
+      chapters: { current: 0, total: 20 },
+      catchupState: "BEHIND",
+      newChapterCount: 20,
+    });
+    assert.equal(justSaved.querySelector("[data-trace-inline-new-chapters]"), null);
+    assert.doesNotMatch(justSaved.textContent, /new/i);
+    assert.equal(justSaved.getAttribute("aria-label"), "Trace: Saved to your Library");
+  }
+
+  const savedWithPlace = drawn({
+    status: "SAVED",
+    readerStatus: "SAVED",
+    canonicalReaderStatus: "SAVED",
+    chapters: { current: 3, total: 20 },
+    catchupState: "BEHIND",
+    newChapterCount: 17,
+  });
+  assert.equal(savedWithPlace.querySelector("[data-trace-inline-new-chapters]"), null);
+  assert.equal(savedWithPlace.getAttribute("aria-label"), "Trace: Saved to your Library, chapter 3 of 20");
+
+  // A hiatus mark's own count is news since the reader marked it, so it stays.
+  const marked = drawn({
+    status: "SAVED",
+    readerStatus: "SAVED",
+    chapters: { current: 0, total: 20 },
+    catchupState: "BEHIND",
+    newChapterCount: 20,
+    workMark: { kind: "hiatus", challenge: { kind: "chapter-count-changed", chapterDelta: 2 } },
+  });
+  assert.equal(marked.querySelector("[data-trace-inline-new-chapters]"), null);
+  assert.equal(marked.querySelector("[data-trace-inline-work-mark-challenge]").textContent, "+2 new");
+  dom.window.close();
+});
+
 function precedesNode(text, first, second) {
   const a = text.indexOf(first);
   const b = text.indexOf(second);
@@ -10598,6 +10653,8 @@ test("P7: the story sheet offers the reader's place or the first unread chapter"
   assert.deepEqual(jump(Object.assign({}, finished, { catchupState: "BEHIND", newChapterCount: 1 }), 1, 13), { kind: "read", chapter: 13 });
   assert.equal(jump({ chapters: { current: 6, total: 14 } }, 1, 14), null, "not in the Library");
   assert.equal(jump({ status: "PLANNING", readerStatus: "PLANNING", chapters: { current: 0, total: 14 } }, 1, 14), null);
+  const savedWithPlace = { status: "SAVED", readerStatus: "SAVED", chapters: { current: 3, total: 14 }, catchupState: "BEHIND", newChapterCount: 11 };
+  assert.deepEqual(jump(savedWithPlace, 1, 14), { kind: "continue", chapter: 3 }, "a saved story has no unread chapters to skip to");
 
   assert.equal(hooks.storySheetChapterUrl(1), "https://archiveofourown.org/works/99877891/chapters/998100001");
   assert.equal(hooks.storySheetChapterUrl(6), "https://archiveofourown.org/works/99877891/chapters/998100106");

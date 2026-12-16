@@ -3655,6 +3655,38 @@ test("library-overlay row badge stays quiet without a new-chapter count", async 
   }
 });
 
+test("library-overlay shows no new chapters on a saved story", async () => {
+  for (const status of ["SAVED", "PLANNING"]) {
+    const window = await renderOverlayListing({
+      html:
+        "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99300031'>Just Saved</a></h4></li></ol></body></html>",
+      cache: {
+        entries: {
+          "ao3:99300031": {
+            entryId: "00000000-0000-4000-8000-000000300031",
+            status,
+            readerStatus: status,
+            chapters: { current: 0, total: 20 },
+            catchupState: "BEHIND",
+            newChapterCount: 20,
+          },
+        },
+        syncVersion: "v-saved-" + status,
+      },
+    });
+    const lens = window.document.querySelector("[data-trace-library-lens]");
+    assert.ok(lens);
+    assert.equal(lens.querySelector("[data-trace-inline-new-chapters]"), null);
+    assert.equal(lens.getAttribute("data-trace-new-chapters"), null);
+    assert.doesNotMatch(lens.textContent, /new/i);
+    assert.doesNotMatch(lens.getAttribute("aria-label"), /new chapter/i);
+
+    const { surface } = openTraceLens(window);
+    assert.doesNotMatch(surface.textContent || "", /new chapter/i);
+    assert.equal(surface.querySelector("[data-trace-catchup-action]"), null);
+  }
+});
+
 test("library-overlay hidden row names the story on one line", async () => {
   const title = "A Very Long Title About Snow, Letters, Shrubberies and Several Patient Gardeners at Longbourn";
   const window = await renderOverlayListing({

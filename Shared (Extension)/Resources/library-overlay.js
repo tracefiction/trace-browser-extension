@@ -2267,8 +2267,17 @@ function traceRefreshPageTokens() {
     return null;
   }
 
+  // New chapters are counted from the reader's place. A story that's only
+  // saved hasn't been started, so every posted chapter would count as new
+  // the moment it's saved ("+20 new" on a 20-chapter story). Saved stories
+  // show no new-chapter count or catch-up state.
+  function entryCatchupState(entry) {
+    if (!entry || entryDisplayStatusValue(entry) === "SAVED") return null;
+    return entry.catchupState || null;
+  }
+
   function newChaptersDisplay(entry, compact) {
-    if (!entry || entry.catchupState !== "BEHIND") return null;
+    if (entryCatchupState(entry) !== "BEHIND") return null;
     var count = entry.newChapterCount;
     if (typeof count === "number" && Number.isFinite(count)) {
       if (count <= 0) return null;
@@ -2285,7 +2294,7 @@ function traceRefreshPageTokens() {
 
   // Chapters after the reader's place, when Trace knows how many.
   function newChapterCountValue(entry) {
-    if (!entry || entry.catchupState !== "BEHIND") return 0;
+    if (entryCatchupState(entry) !== "BEHIND") return 0;
     var count = entry.newChapterCount;
     if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
     return Math.trunc(count);
@@ -2330,7 +2339,7 @@ function traceRefreshPageTokens() {
   function catchupLabel(entry) {
     var newChapters = newChaptersDisplay(entry, false);
     if (newChapters) return newChapters;
-    if (entry && entry.catchupState === "UP") return "Caught up";
+    if (entryCatchupState(entry) === "UP") return "Caught up";
     return null;
   }
 
@@ -2341,7 +2350,7 @@ function traceRefreshPageTokens() {
   }
 
   function catchupProgressPatch(entry) {
-    if (!entry || entry.catchupState !== "BEHIND") return null;
+    if (entryCatchupState(entry) !== "BEHIND") return null;
     var count = Number(entry.newChapterCount);
     if (!Number.isFinite(count) || count <= 0) return null;
     var chapters = entry.chapters;
@@ -3197,7 +3206,7 @@ function traceRefreshPageTokens() {
 
     var side = document.createElement("span");
     side.className = "pct";
-    side.style.cssText = "font:" + (entry && entry.catchupState === "BEHIND" ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entry && entry.catchupState === "BEHIND" ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
+    side.style.cssText = "font:" + (entryCatchupState(entry) === "BEHIND" ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entryCatchupState(entry) === "BEHIND" ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
     var catchup = catchupLabel(entry);
     side.textContent = catchup || (percent == null ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
