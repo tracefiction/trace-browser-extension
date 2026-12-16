@@ -2301,7 +2301,7 @@ function traceRefreshPageTokens() {
     return compact ? "New" : "New chapters";
   }
 
-  // Chapters after the reader's place, when Trace knows how many.
+  // Chapters posted since the reader caught up, when Trace knows how many.
   function newChapterCountValue(entry) {
     if (!entryShowsNewChapters(entry)) return 0;
     var count = entry.newChapterCount;
@@ -2314,7 +2314,7 @@ function traceRefreshPageTokens() {
   }
 
   // The hiatus/abandoned challenge's "+N new" is left out when the row
-  // already says how many chapters are new after the reader's place.
+  // already shows the story's own +N new (Caught up or Finished).
   function workMarkChallengeText(entry) {
     var challenge = entry && entry.workMark && entry.workMark.challenge;
     if (!challenge || newChapterCountValue(entry) > 0) return null;

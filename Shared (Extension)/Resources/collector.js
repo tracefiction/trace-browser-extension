@@ -5479,7 +5479,7 @@ function storyNewChaptersSpoken(count) {
 }
 
 // The hiatus/abandoned challenge's "+N new" is left out when the handle
-// already says how many chapters are new after the reader's place.
+// already shows the story's own +N new (Caught up or Finished).
 function storyWorkMarkChallengeText(presentation) {
   var challenge = presentation && presentation.workMark && presentation.workMark.challenge;
   if (!challenge || presentation.newChapters > 0) return null;
