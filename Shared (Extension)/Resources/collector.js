@@ -5462,9 +5462,13 @@ function storyCatchupState(entry) {
   return entry.catchupState || null;
 }
 
-// Chapters after the reader's place, when Trace knows how many.
+// Chapters posted since the reader caught up, when Trace knows how many.
+// Partway through a story, the chapters after the place are unread, not
+// new, and the fraction (3/52) already says how many are left.
 function storyNewChapterCount(entry) {
   if (storyCatchupState(entry) !== "BEHIND") return 0;
+  var status = entryStatus(entry);
+  if (status !== "CAUGHT_UP" && status !== "FINISHED") return 0;
   var count = entry.newChapterCount;
   if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
   return Math.trunc(count);

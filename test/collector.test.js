@@ -1622,8 +1622,8 @@ test("story handle shows and speaks new chapters and the hiatus mark", () => {
   );
 
   const both = drawn({
-    status: "READING",
-    readerStatus: "READING",
+    status: "CAUGHT_UP",
+    readerStatus: "CAUGHT_UP",
     chapters: { current: 17, total: 52 },
     catchupState: "BEHIND",
     newChapterCount: 3,
@@ -1631,7 +1631,30 @@ test("story handle shows and speaks new chapters and the hiatus mark", () => {
   });
   assert.equal(both.querySelector("[data-trace-inline-new-chapters]").textContent, "+3 new");
   assert.equal(both.querySelector("[data-trace-inline-work-mark-challenge]"), null, "one count, not two");
-  assert.equal(both.getAttribute("aria-label"), "Trace: Reading, chapter 17 of 52, 3 new chapters, marked abandoned");
+  assert.equal(both.getAttribute("aria-label"), "Trace: Caught up, chapter 17 of 52, 3 new chapters, marked abandoned");
+
+  const finished = drawn({
+    status: "FINISHED",
+    readerStatus: "FINISHED",
+    chapters: { current: 12, total: 13 },
+    catchupState: "BEHIND",
+    newChapterCount: 1,
+  });
+  assert.equal(finished.querySelector("[data-trace-inline-new-chapters]").textContent, "+1 new");
+
+  // Partway through, the chapters after your place are unread, not new:
+  // the fraction already says how many are left.
+  for (const status of ["READING", "PAUSED", "DROPPED"]) {
+    const partway = drawn({
+      status,
+      readerStatus: status,
+      chapters: { current: 3, total: 52 },
+      catchupState: "BEHIND",
+      newChapterCount: 49,
+    });
+    assert.equal(partway.querySelector("[data-trace-inline-new-chapters]"), null, status);
+    assert.doesNotMatch(partway.getAttribute("aria-label"), /new chapter/, status);
+  }
   dom.window.close();
 });
 

@@ -2276,8 +2276,17 @@ function traceRefreshPageTokens() {
     return entry.catchupState || null;
   }
 
+  // "+N new" means chapters posted since the reader caught up. Partway
+  // through a story, the chapters after the place are unread, not new, and
+  // the fraction (3/52) already says how many are left.
+  function entryShowsNewChapters(entry) {
+    if (entryCatchupState(entry) !== "BEHIND") return false;
+    var status = entryDisplayStatusValue(entry);
+    return status === "CAUGHT_UP" || status === "FINISHED";
+  }
+
   function newChaptersDisplay(entry, compact) {
-    if (entryCatchupState(entry) !== "BEHIND") return null;
+    if (!entryShowsNewChapters(entry)) return null;
     var count = entry.newChapterCount;
     if (typeof count === "number" && Number.isFinite(count)) {
       if (count <= 0) return null;
@@ -2294,7 +2303,7 @@ function traceRefreshPageTokens() {
 
   // Chapters after the reader's place, when Trace knows how many.
   function newChapterCountValue(entry) {
-    if (entryCatchupState(entry) !== "BEHIND") return 0;
+    if (!entryShowsNewChapters(entry)) return 0;
     var count = entry.newChapterCount;
     if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
     return Math.trunc(count);
@@ -3206,7 +3215,7 @@ function traceRefreshPageTokens() {
 
     var side = document.createElement("span");
     side.className = "pct";
-    side.style.cssText = "font:" + (entryCatchupState(entry) === "BEHIND" ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entryCatchupState(entry) === "BEHIND" ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
+    side.style.cssText = "font:" + (entryShowsNewChapters(entry) ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entryShowsNewChapters(entry) ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
     var catchup = catchupLabel(entry);
     side.textContent = catchup || (percent == null ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
