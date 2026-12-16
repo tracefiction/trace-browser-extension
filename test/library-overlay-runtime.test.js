@@ -932,7 +932,9 @@ test("library-overlay renders WIP new-chapter context", async () => {
   assert.doesNotMatch(wrap.textContent || "", /\+2 new chapters/i);
   assert.doesNotMatch(wrap.textContent || "", /Finished/i);
   const lens = window.document.querySelector("[data-trace-library-lens]");
-  assert.equal(lens.getAttribute("data-trace-new-chapters"), "1");
+  // Partway through (4 of 8), the chapters after the place are unread, not new.
+  assert.equal(lens.getAttribute("data-trace-new-chapters"), null);
+  assert.equal(lens.querySelector("[data-trace-inline-new-chapters]"), null);
   assert.equal(lens.getAttribute("data-trace-work-status"), "wip");
 
   const { surface } = openTraceLens(window);
@@ -941,7 +943,7 @@ test("library-overlay renders WIP new-chapter context", async () => {
   assert.equal(workRow, null);
   assert.ok(position);
   assert.doesNotMatch(surface.textContent || "", /Work status|Work in progress/i);
-  assert.match(position.textContent || "", /\+2 new chapters/i);
+  assert.doesNotMatch(position.textContent || "", /new chapters/i);
 
   const ratingControl = surface.querySelector("[data-trace-rating-control]");
   assert.ok(ratingControl);
@@ -3612,8 +3614,8 @@ test("library-overlay row badge shows and speaks new chapters", async () => {
       entries: {
         "ao3:99300002": behindEntry(),
         "ao3:99300003": {
-          status: "READING",
-          readerStatus: "READING",
+          status: "CAUGHT_UP",
+          readerStatus: "CAUGHT_UP",
           chapters: { current: 9, total: 24 },
           catchupState: "BEHIND",
           newChapterCount: 2,
@@ -3633,9 +3635,9 @@ test("library-overlay row badge shows and speaks new chapters", async () => {
   assert.equal(lens.getAttribute("aria-label"), "Open Trace actions: Caught up, chapter 12 of 15, 3 new chapters");
 
   const marked = window.document.querySelector("#work_99300003 [data-trace-library-lens]");
-  assert.match(marked.textContent, /^Reading\s*9\/24\s*\+2 new\s*Hiatus$/);
+  assert.match(marked.textContent, /^Caught up\s*9\/24\s*\+2 new\s*Hiatus$/);
   assert.equal(marked.querySelector("[data-trace-inline-work-mark-challenge]"), null, "one count, not two");
-  assert.equal(marked.getAttribute("aria-label"), "Open Trace actions: Reading, chapter 9 of 24, 2 new chapters, marked on hiatus");
+  assert.equal(marked.getAttribute("aria-label"), "Open Trace actions: Caught up, chapter 9 of 24, 2 new chapters, marked on hiatus");
 
   const css = window.document.querySelector("style[data-trace-listing-action-styles]").textContent;
   assert.ok(css.includes('[data-trace-placement="ao3-action-row"] > button[data-trace-library-lens]::before'), "the badge's tap area grows");
@@ -3652,6 +3654,38 @@ test("library-overlay row badge stays quiet without a new-chapter count", async 
     const lens = window.document.querySelector("[data-trace-library-lens]");
     assert.equal(lens.querySelector("[data-trace-inline-new-chapters]"), null);
     assert.equal(lens.getAttribute("aria-label"), "Open Trace actions: Caught up, chapter 12 of 15");
+  }
+});
+
+test("library-overlay shows no new chapters on a saved story", async () => {
+  for (const status of ["SAVED", "PLANNING"]) {
+    const window = await renderOverlayListing({
+      html:
+        "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99300031'>Just Saved</a></h4></li></ol></body></html>",
+      cache: {
+        entries: {
+          "ao3:99300031": {
+            entryId: "00000000-0000-4000-8000-000000300031",
+            status,
+            readerStatus: status,
+            chapters: { current: 0, total: 20 },
+            catchupState: "BEHIND",
+            newChapterCount: 20,
+          },
+        },
+        syncVersion: "v-saved-" + status,
+      },
+    });
+    const lens = window.document.querySelector("[data-trace-library-lens]");
+    assert.ok(lens);
+    assert.equal(lens.querySelector("[data-trace-inline-new-chapters]"), null);
+    assert.equal(lens.getAttribute("data-trace-new-chapters"), null);
+    assert.doesNotMatch(lens.textContent, /new/i);
+    assert.doesNotMatch(lens.getAttribute("aria-label"), /new chapter/i);
+
+    const { surface } = openTraceLens(window);
+    assert.doesNotMatch(surface.textContent || "", /new chapter/i);
+    assert.equal(surface.querySelector("[data-trace-catchup-action]"), null);
   }
 });
 
