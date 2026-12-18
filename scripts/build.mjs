@@ -710,13 +710,20 @@ async function writeKeepACopyFiles(outDir, browser) {
 const skipResources = (full, name) =>
   name === ".DS_Store" || name === "page-manual-mode.js" || full.endsWith("manifest.json");
 
+// The Chrome Web Store takes the listing's title from the manifest.
+const CHROME_STORE_NAME = "Trace: Fanfiction Reading Tracker for AO3 and FanFiction.net";
+
 const distChrome = path.join(ROOT, "dist", "chrome");
 rmrf(distChrome);
 copyDirFiltered(RES, distChrome, { skip: (sp, name) => skipResources(sp, name) });
 await writeKeepACopyFiles(distChrome, "chrome");
 fs.writeFileSync(
   path.join(distChrome, "manifest.json"),
-  JSON.stringify(withKeepACopy(packagedManifest, "chrome"), null, 2) + "\n",
+  JSON.stringify(
+    { ...withKeepACopy(packagedManifest, "chrome"), name: CHROME_STORE_NAME, short_name: extensionName },
+    null,
+    2,
+  ) + "\n",
 );
 
 const distFf = path.join(ROOT, "dist", "firefox");
