@@ -360,6 +360,76 @@ test("in Private Browsing, reading keeps no place on this device", async () => {
   }
 });
 
+test("AO3's adult-content Continue after a look keeps no place either", async () => {
+  const page = await openChapter({
+    url: "https://archiveofourown.org/works/99100022/chapters/991000101?view_adult=true",
+    prepare(window) {
+      window.sessionStorage.setItem("traceLookPage", JSON.stringify({ work: "99100022", at: Date.now() }));
+    },
+  });
+  try {
+    page.layout.readerScrollsTo(600 + 1250 - 160);
+    page.window.dispatchEvent(new page.window.Event("pagehide"));
+    await sleep(20);
+    assert.equal(page.storage.state.traceReadingPlacesV1[WORK], undefined);
+  } finally {
+    page.window.close();
+  }
+});
+
+test("Continue redirected to the first chapter keeps no place either", async () => {
+  const page = await openChapter({
+    prepare(window) {
+      window.sessionStorage.setItem("traceLookPage", JSON.stringify({ work: "99100022", at: Date.now() }));
+      window.performance.getEntriesByType = (type) => (type === "navigation" ? [{ redirectCount: 1 }] : []);
+    },
+  });
+  try {
+    page.layout.readerScrollsTo(600 + 1250 - 160);
+    page.window.dispatchEvent(new page.window.Event("pagehide"));
+    await sleep(20);
+    assert.equal(page.storage.state.traceReadingPlacesV1[WORK], undefined);
+  } finally {
+    page.window.close();
+  }
+});
+
+for (const [name, url, work, at] of [
+  ["the chapter after AO3's notice", "", "99100022", 0],
+  ["Continue to another work", "?view_adult=true", "99100099", 0],
+  ["an anchor after Continue", "?view_adult=true#workskin", "99100022", 0],
+  ["a notice from long ago", "?view_adult=true", "99100022", 11 * 60_000],
+]) {
+  test(`${name} keeps your place as usual`, async () => {
+    const page = await openChapter({
+      url: `https://archiveofourown.org/works/99100022/chapters/991000101${url}`,
+      prepare(window) {
+        window.sessionStorage.setItem("traceLookPage", JSON.stringify({ work, at: Date.now() - at }));
+      },
+    });
+    try {
+      page.layout.readerScrollsTo(600 + 1250 - 160);
+      page.window.dispatchEvent(new page.window.Event("pagehide"));
+      await sleep(20);
+      assert.equal(page.storage.state.traceReadingPlacesV1[WORK].p, 12);
+    } finally {
+      page.window.close();
+    }
+  });
+}
+
+test("a chapter Trace opened to look keeps no place on this device", async () => {
+  const page = await openChapter({ url: "https://archiveofourown.org/works/99100022/chapters/991000101#trace-look" });
+  try {
+    page.layout.readerScrollsTo(600 + 1250 - 160);
+    page.window.dispatchEvent(new page.window.Event("pagehide"));
+    await sleep(20);
+    assert.equal(page.storage.state.traceReadingPlacesV1[WORK], undefined);
+  } finally {
+    page.window.close();
+  }
+});
+
 test("a page that opens at the top and isn't scrolled doesn't overwrite your place", async () => {
   const place = { ch: 1, p: 20, f: 0.5, n: 34, cf: 0.46, t: Date.now() - DAY };
   const page = await openChapter({ places: { [WORK]: place } });

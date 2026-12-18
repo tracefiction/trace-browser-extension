@@ -73,11 +73,14 @@ function entryFor(status, chapters, extra = {}) {
   );
 }
 
-function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false, incognito = false, binding }) {
+function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false, incognito = false, binding, session = {}, redirected = false }) {
   const dom = new JSDOM(html, { url, contentType: "text/html", runScripts: "outside-only" });
   const { window } = dom;
+  for (const [key, value] of Object.entries(session)) window.sessionStorage.setItem(key, value);
+  if (redirected) window.performance.getEntriesByType = (type) => (type === "navigation" ? [{ redirectCount: 1 }] : []);
   const sent = [];
   const storageListeners = [];
+  const messageListeners = [];
   const account = { binding };
   const clock = { now: 50_000, timers: new Map(), nextId: 1 };
   let scrollY = 0;
@@ -110,7 +113,8 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
   );
   const chrome = {
     runtime: {
-      onMessage: { addListener() {} },
+      id: "trace-test",
+      onMessage: { addListener(listener) { messageListeners.push(listener); } },
       lastError: null,
       sendMessage(message, callback) {
         sent.push(message);
@@ -238,8 +242,13 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
   const handle = () => window.document.querySelector("[data-trace-story-handle]");
   const ofType = (type) => sent.filter((message) => message.type === type);
   const tracked = () => ofType("TRACE_AUTO_TRACK").map((message) => message.payload.item.chn);
+  function receive(message, sender = { id: "trace-test" }) {
+    let answer;
+    for (const listener of messageListeners) listener(message, sender, (value) => { answer = value; });
+    return answer;
+  }
   return { dom, window, document: window.document, sent, advance, scrollTo, scrollIntoChapter, touchText,
-    handle, ofType, tracked, storage, switchAccount };
+    handle, ofType, tracked, storage, switchAccount, receive };
 }
 
 // P1 (a): AO3's "Show the whole work by default" preference.
@@ -388,12 +397,14 @@ test("Entire Work tracking stays off with Automatic progress off", () => {
 
 // P6: jumps ahead wait for reading.
 
-function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel, incognito, binding } = {}) {
+function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel, incognito, binding, look, query = "", session, redirected } = {}) {
   return openStory({
     kernel,
     incognito,
     binding,
-    url: `https://archiveofourown.org/works/${WORK_ID}/chapters/${chapterId(current)}`,
+    session,
+    redirected,
+    url: `https://archiveofourown.org/works/${WORK_ID}/chapters/${chapterId(current)}${query}${look ? "#trace-look" : ""}`,
     html: ao3Html({ posted, total: complete ? posted : null, complete, rendered: [current], current }),
     entry,
     store,
@@ -587,6 +598,114 @@ test("chapter 1's end in Private Browsing changes nothing", () => {
   page.advance(5_000);
   assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 0);
   assert.equal(page.ofType("TRACE_AUTO_TRACK").length, 0);
+});
+
+test("a chapter opened from Trace to look isn't logged", () => {
+  const page = chapterPage(6, { entry: entryFor("READING", { current: 5, total: null }), look: true });
+  page.scrollTo(1_000);
+  page.touchText();
+  page.advance(60_000);
+  page.scrollTo(1_200);
+  assert.deepEqual(page.tracked(), []);
+});
+
+function adultNotice() {
+  return `<!doctype html><html><body class="logged-out"><div id="main" class="works-show region" role="main">
+    <p class="caution">This work could have adult content. If you continue, you have agreed that you are willing to see such content.</p>
+    <ul class="actions"><li><a href="/works/${WORK_ID}?view_adult=true">Yes, Continue</a></li><li><a href="/">No, Go Back</a></li></ul>
+    <div id="chapters"></div>
+  </div></body></html>`;
+}
+
+function afterNotice(work = WORK_ID, at = Date.now()) {
+  return { traceLookPage: JSON.stringify({ work, at }) };
+}
+
+test("AO3's adult notice on a look page remembers the work for Continue", () => {
+  const notice = openStory({ url: `https://archiveofourown.org/works/${WORK_ID}#trace-look`, html: adultNotice() });
+  assert.equal(JSON.parse(notice.window.sessionStorage.getItem("traceLookPage")).work, WORK_ID);
+  const look = chapterPage(6, { entry: entryFor("READING", { current: 5, total: null }), look: true });
+  assert.equal(look.window.sessionStorage.getItem("traceLookPage"), null, "an ordinary look page remembers nothing");
+});
+
+test("AO3's adult-content Continue keeps a look page from counting", () => {
+  const page = chapterPage(6, {
+    entry: entryFor("READING", { current: 5, total: null }),
+    query: "?view_adult=true",
+    session: afterNotice(),
+  });
+  assert.deepEqual(page.tracked(), []);
+  assert.equal(page.window.location.hash, "#trace-look", "the mark is back for tab reuse");
+});
+
+test("Continue redirected to the first chapter still counts as a look", () => {
+  const page = chapterPage(1, {
+    posted: 3,
+    entry: entryFor("SAVED", { current: 0, total: 3 }),
+    session: afterNotice(),
+    redirected: true,
+  });
+  page.scrollTo(2_400);
+  page.touchText();
+  page.advance(5_000);
+  assert.equal(page.ofType("TRACE_AUTO_TRACK").length, 0);
+  assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 0);
+});
+
+test("the next chapter after the notice counts", () => {
+  const page = chapterPage(6, { entry: entryFor("READING", { current: 5, total: null }), session: afterNotice() });
+  assert.deepEqual(page.tracked(), [6]);
+  assert.equal(page.window.sessionStorage.getItem("traceLookPage"), null);
+});
+
+test("another work, an anchor or an old notice counts", () => {
+  const entry = entryFor("READING", { current: 5, total: null });
+  assert.deepEqual(chapterPage(6, { entry, query: "?view_adult=true", session: afterNotice("99077999") }).tracked(), [6]);
+  assert.deepEqual(chapterPage(6, { entry, query: "?view_adult=true#workskin", session: afterNotice() }).tracked(), [6]);
+  const old = chapterPage(6, { entry, query: "?view_adult=true", session: afterNotice(WORK_ID, Date.now() - 11 * 60_000) });
+  assert.deepEqual(old.tracked(), [6]);
+  assert.equal(old.window.location.hash, "");
+});
+
+test("a page tells the background whether Trace opened it to look", () => {
+  const look = chapterPage(6, { entry: entryFor("READING", { current: 5, total: null }), look: true });
+  const reading = chapterPage(6, { entry: entryFor("READING", { current: 5, total: null }) });
+  assert.deepEqual(plainJson(look.receive({ type: "TRACE_STORY_TAB_LOOK" })), { look: true });
+  assert.deepEqual(plainJson(reading.receive({ type: "TRACE_STORY_TAB_LOOK" })), { look: false });
+  assert.equal(look.receive({ type: "TRACE_STORY_TAB_LOOK" }, { id: "trace-test", tab: { id: 3 } }), undefined);
+});
+
+test("chapter 1's end on a page opened to look changes nothing", () => {
+  const page = chapterPage(1, {
+    posted: 3,
+    entry: entryFor("SAVED", { current: 0, total: 3 }),
+    look: true,
+  });
+  page.scrollTo(2_400);
+  page.touchText();
+  page.advance(5_000);
+  assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 0);
+  assert.equal(page.ofType("TRACE_AUTO_TRACK").length, 0);
+});
+
+test("a complete one-shot opened to look isn't finished at its end", () => {
+  const finishReply = (payload) => ({
+    ok: true,
+    command: { kind: "acknowledged", state: payload.state, eventId: null, workKey: WORK_KEY,
+      entry: entryFor("FINISHED", { current: 1, total: 1 }) },
+  });
+  const read = (look) => {
+    const page = chapterPage(1, { posted: 1, complete: true, entry: entryFor("SAVED", { current: 0, total: 1 }), finishReply, look });
+    page.scrollTo(2_400);
+    page.touchText();
+    page.advance(35_000);
+    page.scrollTo(2_300);
+    page.scrollTo(2_400);
+    page.advance(5_000);
+    return page.ofType("TRACE_FINISH_QUALIFICATION_SIGNAL").length;
+  };
+  assert.ok(read(false) > 0, "without the mark the end finishes it");
+  assert.equal(read(true), 0);
 });
 
 function sheetPosition(page) {

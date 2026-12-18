@@ -86,6 +86,66 @@ function traceInPrivateBrowsing() {
   }
 }
 
+// #trace-look: Trace opened this story to look at, so nothing saves on its own, as in Private Browsing.
+// If AO3 shows its adult-content notice there, the tab keeps the mark for the load its Continue leads to.
+var TRACE_LOOK_MARK = "#trace-look";
+var TRACE_LOOK_PAGE_KEY = "traceLookPage";
+var TRACE_LOOK_PAGE_FOR_MS = 10 * 60 * 1000;
+var TRACE_LOOK_TAB_MESSAGE = "TRACE_STORY_TAB_LOOK";
+
+function traceLookWorkId() {
+  var match = /\/works\/([1-9]\d{0,19})(?:\/|$)/.exec(location.pathname);
+  return match ? match[1] : null;
+}
+
+function traceOnAdultNotice() {
+  return !!document.querySelector("#main p.caution") && !!document.querySelector("#main a[href*='view_adult']");
+}
+
+function traceArrivedByRedirect() {
+  try {
+    var entry = performance.getEntriesByType("navigation")[0];
+    return !!entry && entry.redirectCount > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+var traceOpenedToLook = (function () {
+  if (window.top !== window) return false;
+  if (location.hash === TRACE_LOOK_MARK) {
+    try {
+      if (traceOnAdultNotice() && traceLookWorkId()) {
+        window.sessionStorage.setItem(TRACE_LOOK_PAGE_KEY, JSON.stringify({ work: traceLookWorkId(), at: Date.now() }));
+      }
+    } catch (_) {
+    }
+    return true;
+  }
+  try {
+    var page = JSON.parse(window.sessionStorage.getItem(TRACE_LOOK_PAGE_KEY) || "null");
+    if (!page) return false;
+    window.sessionStorage.removeItem(TRACE_LOOK_PAGE_KEY);
+    var age = Date.now() - page.at;
+    if (
+      location.hash ||
+      page.work !== traceLookWorkId() ||
+      (new URLSearchParams(location.search).get("view_adult") !== "true" && !traceArrivedByRedirect()) ||
+      !(age >= 0 && age < TRACE_LOOK_PAGE_FOR_MS)
+    ) {
+      return false;
+    }
+    history.replaceState(history.state, "", location.pathname + location.search + TRACE_LOOK_MARK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+})();
+
+function traceSavesNothingHere() {
+  return traceOpenedToLook || traceInPrivateBrowsing();
+}
+
 var TRACE_MANUAL_MODE_HELD_MESSAGES = [
   "TRACE_AUTO_TRACK",
   "TRACE_ARCHIVE_SEEN",
@@ -1805,7 +1865,7 @@ var AUTO_TRACK_TRANSIENT_RETRY_MS = 1_500;
 var AUTO_TRACK_FAILURE_RECHECK_MS = 4_000;
 
 function sendAutoTrackForStory(validStory, options) {
-  if (tracePageManualMode() || traceInPrivateBrowsing()) return;
+  if (tracePageManualMode() || traceSavesNothingHere()) return;
   var deliveryAttempt =
     options && Number.isInteger(options.deliveryAttempt) ? options.deliveryAttempt : 0;
   var accountGeneration = storyAccountGeneration;
@@ -4015,6 +4075,11 @@ function reuseOpenStoryTabForTraceLink() {
 reuseOpenStoryTabForTraceLink();
 
 function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
+  if (msg?.type === TRACE_LOOK_TAB_MESSAGE) {
+    if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) return false;
+    sendResponse({ look: traceOpenedToLook });
+    return false;
+  }
   if (msg?.type === "TRACE_FINISH_WAITING_CLEARED") {
     // Only the background may say so, and only for this page's story.
     if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) return false;
@@ -4444,7 +4509,7 @@ function startDwellTimer(attempt) {
     }
     return;
   }
-  if (traceInPrivateBrowsing()) {
+  if (traceSavesNothingHere()) {
     clearAutoTrackPendingForStory(validStory);
     return;
   }
@@ -4755,7 +4820,7 @@ function setupChapterOneRead(view, workKey) {
     return;
   }
   // Private Browsing: chapter 1 doesn't move the story on its own either.
-  if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceInPrivateBrowsing()) return;
+  if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceSavesNothingHere()) return;
   var entry = view.entry;
   if (!entry || !entry.entryId || !readerStatusProgressPatch(entry, "READING")) return;
   var item = storySheetCurrentItem();
@@ -4781,7 +4846,7 @@ function setupChapterOneRead(view, workKey) {
 }
 
 function markChapterOneRead(workKey, state) {
-  if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode() || traceInPrivateBrowsing()) return;
+  if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode() || traceSavesNothingHere()) return;
   var view = state.view;
   var entry = view && view.entry;
   var patch = entry && entry.entryId ? readerStatusProgressPatch(entry, "READING") : null;
@@ -9154,7 +9219,7 @@ function mountFinishQualifyRecovery(decision, view, workKey, flowState, message)
 
 function setupFinishQualify(view, workKey) {
   // Private Browsing: a story isn't marked Finished on its own either.
-  if (traceInPrivateBrowsing()) return;
+  if (traceSavesNothingHere()) return;
   var decision = finishQualifyDecision(view, workKey);
   var signature = decision
     ? [
