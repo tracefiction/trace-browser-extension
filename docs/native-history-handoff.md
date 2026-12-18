@@ -45,7 +45,7 @@ traceauth://open?destination=history-import&handoff=<canonical-lowercase-UUID>
 
 The reading bar on the AO3 page offers **Review** (on a computer, **Continue in Trace**) once the History is ready. A page can't open the app, so it sends `tab_review` to the background, which makes the same handoff and opens that link in the AO3 tab with `tabs.update`, the way the popup does. On a computer it opens the review page in a new tab. If either fails, the bar points the reader at the Trace button in the toolbar.
 
-When a finished History has been handed over, the run keeps `handedOffAt`. The popup then shows one line, "History sent to Trace", with **Review again** and **Clear** (on a computer, "Ready in Trace", with **Continue in Trace** and **Remove from the extension**), and the background clears the History from the device 7 days after the last handoff. On a computer the run also keeps `sentToWebAt` after any handoff, finished or paused, because Trace's import page keeps its own copy for 7 days; removing the run then says that copy stays.
+When a finished History has been handed over, the run keeps `handedOffAt`. The popup then shows one line, "History sent to Trace", with **Review again** and **Clear** (on a computer, "Ready in Trace", with **Continue in Trace** and **Remove from the extension**), and the background clears the History from the device 7 days after the last handoff. On a computer the run also keeps `sentToWebAt` after any handoff, finished or paused, because Trace's import page may keep its own copy for up to 7 days; removing the run then says a copy may stay.
 
 ## On a computer
 

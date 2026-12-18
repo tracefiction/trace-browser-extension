@@ -311,6 +311,29 @@ test("Add stories doesn't promise a pick on a computer", async () => {
     await flush(dom.window);
     return dom.window.document.getElementById("popup-add-stories-lead").textContent;
   };
+  const before = async (answer) => {
+    const dom = new JSDOM(`<!doctype html><html><head></head><body>
+      <div id="popup-add-stories"><p id="popup-add-stories-lead">Bring in stories you’ve already read. You pick what to add in Trace.</p>
+      <div id="popup-add-stories-list"></div></div><div class="popup-actions"></div>
+    </body></html>`, { runScripts: "outside-only", url: "chrome-extension://trace-test/popup.html" });
+    windows.push(dom.window);
+    let reply = null;
+    dom.window.browser = {
+      runtime: { sendMessage: () => new Promise((resolve, reject) => { reply = { resolve, reject }; }) },
+      tabs: { async query() { return [{ id: TAB }]; } },
+    };
+    dom.window.eval(PANEL);
+    await flush(dom.window);
+    const lead = dom.window.document.getElementById("popup-add-stories-lead");
+    const waiting = lead.style.visibility;
+    answer(reply);
+    await flush(dom.window);
+    return [waiting, lead.style.visibility, lead.textContent];
+  };
+  assert.deepEqual(await before((reply) => reply.resolve({ ok: true, view: { status: "idle" }, startable: true, web: true })),
+    ["hidden", "", "Bring in stories you’ve already read."], "no iPhone words before Trace says it's a computer");
+  assert.deepEqual(await before((reply) => reply.reject(new Error("gone"))),
+    ["hidden", "", "Bring in stories you’ve already read. You pick what to add in Trace."]);
   const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
   assert.equal(await run(true, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"),
     "Bring in stories you’ve already read.");
@@ -414,7 +437,7 @@ test("on a computer, a read AO3 stopped can still add what it found", async () =
   assert.deepEqual(s.buttons(), ["Carry on", "Continue in Trace", "Cancel the import"]);
   await s.click("Cancel the import");
   assert.deepEqual(s.text().slice(1),
-    ["The 214 stories Trace has read so far will be removed from the extension. The copy on Trace’s import page stays for 7 days, or until you add it."]);
+    ["The 214 stories Trace has read so far will be removed from the extension. A copy may stay on Trace’s import page for up to 7 days, or until you add it."]);
   assert.deepEqual(s.buttons(), ["Cancel the import", "Keep the import"]);
 
   const empty = sheet({ replies: { status: onComputer(view({ status: "paused", reason: "server_error", works: 0 })) } });
@@ -500,7 +523,7 @@ test("on a computer, a finished read goes on to Add to Library", async () => {
   await s.click("Remove from the extension");
   assert.equal(s.$("#popup-history-heading").textContent, "Remove your History from the extension?");
   assert.deepEqual(s.text().slice(1),
-    ["The 588 stories Trace found will be removed from the extension. The copy on Trace’s import page stays for 7 days, or until you add it."]);
+    ["The 588 stories Trace found will be removed from the extension. A copy may stay on Trace’s import page for up to 7 days, or until you add it."]);
   assert.deepEqual(s.buttons(), ["Remove from the extension", "Keep"]);
   await s.click("Remove from the extension");
   assert.equal(s.sent.some((m) => m.action === "delete"), true);
@@ -512,7 +535,24 @@ test("on a computer, a finished read goes on to Add to Library", async () => {
   const none = sheet({ replies: { status: onComputer(view({ status: "finished", reason: "reached_last_page", pagesRead: 1, totalPages: 1, works: 0, remainingMs: null })) } });
   await flush(none.window);
   assert.deepEqual(none.text(), ["No stories found", "Your AO3 History is empty or turned off. You can turn it on in AO3’s Preferences."]);
-  assert.deepEqual(none.buttons(), ["Cancel the import"], "nothing to add");
+  assert.deepEqual(none.buttons(), ["Close"], "nothing to add, and nothing to lose");
+  await none.click("Close");
+  assert.deepEqual(none.sent.filter((m) => m.action !== "status").map((m) => m.action), ["delete"], "without asking first");
+});
+
+test("on a computer, removing shows Removing…, not Preparing…", async () => {
+  const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
+  let release = null;
+  const s = sheet({ replies: { status: onComputer(finished),
+    delete: () => new Promise((resolve) => { release = () => resolve({ ok: true, view: { status: "idle" }, startable: true }); }) } });
+  await flush(s.window);
+  await s.click("Cancel the import");
+  await s.click("Cancel the import");
+  assert.deepEqual(s.buttons(), ["Removing…", "Keep the import"]);
+  assert.equal(s.text().includes("Getting your History ready for Trace…"), false);
+  release();
+  await flush(s.window);
+  assert.deepEqual(s.buttons(), ["Import your whole History"]);
 });
 
 test("on iPhone, a year ready mid-read changes nothing", async () => {
@@ -802,6 +842,22 @@ test("on a computer, the bar uses the popup's words", async () => {
       ["No stories found", "Your AO3 History is empty or turned off.", null]);
   } finally {
     none.restore();
+  }
+  const limit = ao3Page([{ stop: true, view: view({ status: "paused", reason: "page_limit" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.equal(bar(limit.window).line, "Trace stopped at its page limit. To add what it found, click the Trace button in your browser’s toolbar.");
+  } finally {
+    limit.restore();
+  }
+  const off = ao3Page([{ stop: true, view: view({ status: "paused", reason: "history_empty", pagesRead: 0, works: 0 }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.equal(bar(off.window).line, "Your AO3 History is empty or turned off.", "nothing to carry on");
+  } finally {
+    off.restore();
   }
   const early = ao3Page([{ stop: true, view: view({ status: "paused", reason: "paused_by_you", pagesRead: 0, works: 0 }) }]);
   try {

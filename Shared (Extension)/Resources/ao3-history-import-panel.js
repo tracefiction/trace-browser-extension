@@ -68,7 +68,7 @@
   var FINISH_LATER = " You can also pause and finish another day.";
   var KEEP_INSIDE = "Nothing in your Library or on AO3 changes.";
   var WEB_COPY_KEPT_MS = 7 * 86400000;
-  var WEB_COPY_STAYS = "The copy on Trace’s import page stays for 7 days, or until you add it.";
+  var WEB_COPY_STAYS = "A copy may stay on Trace’s import page for up to 7 days, or until you add it.";
 
   var START_ERROR = {
     no_site_access: "Allow Trace on AO3 first, then try again.",
@@ -171,6 +171,7 @@
   var entryHelp = element("p", "popup-import-recovery-help");
   var addStoriesLead = document.getElementById("popup-add-stories-lead");
   var addStoriesLeadText = addStoriesLead ? addStoriesLead.textContent : "";
+  var flowKnown = false;
 
   function step(number, label) {
     var node = element("li");
@@ -378,7 +379,10 @@
       ? "Trace reads every page of your AO3 History, then you add the stories to your Library."
       : "Trace reads every page of your AO3 History, then you pick what to add in Trace.";
     entry.disabled = busy;
-    if (addStoriesLead) addStoriesLead.textContent = web ? "Bring in stories you’ve already read." : addStoriesLeadText;
+    if (addStoriesLead) {
+      addStoriesLead.textContent = web ? "Bring in stories you’ve already read." : addStoriesLeadText;
+      addStoriesLead.style.visibility = flowKnown ? "" : "hidden";
+    }
     if (web) heading.tabIndex = -1;
     else heading.removeAttribute("tabindex");
     card.hidden = !showCard;
@@ -405,7 +409,7 @@
       lineOne.textContent = works === 0 ? KEEP_INSIDE
         : onWeb ? found + " will be removed from the extension. " + WEB_COPY_STAYS
         : found + " will be removed from this browser. " + KEEP_INSIDE;
-      setButton(primary, sent ? "Remove from the extension" : "Cancel the import", "delete", "warning");
+      setButton(primary, busy && busyAction === "delete" ? "Removing…" : sent ? "Remove from the extension" : "Cancel the import", "delete", "warning");
       setButton(secondary, "", "");
       setButton(tertiary, sent ? "Keep" : "Keep the import", "keep");
       return;
@@ -529,17 +533,17 @@
       lineOne.textContent = PAUSED.history_empty[0];
       setButton(primary, "", "");
       setButton(secondary, "", "");
-      setButton(tertiary, "Cancel the import", "ask_delete", "warning");
+      setButton(tertiary, "Close", "delete");
       return;
     }
     if (web) {
       heading.textContent = plural(works, "story", "stories") + " found";
       lineOne.textContent = "Trace has finished reading. Next, add " + (works === 1 ? "it" : "them") + " to your Library.";
       lineTwo.textContent = "Getting your History ready for Trace…";
-      lineTwo.hidden = !busy;
+      lineTwo.hidden = !(busy && busyAction === "review");
       quiet.textContent = skipped.join(" · ") + ".";
       quiet.hidden = !skipped.length;
-      setButton(primary, !handoff && busy ? "Preparing…" : "Continue in Trace", handoff ? "open" : "review");
+      setButton(primary, !handoff && busy && busyAction === "review" ? "Preparing…" : "Continue in Trace", handoff ? "open" : "review");
       setButton(secondary, "", "");
       setButton(tertiary, "Cancel the import", "ask_delete", "warning");
       return;
@@ -584,14 +588,23 @@
   function refresh() {
     if (busy) return;
     send("status").then(function (reply) {
-      if (!reply || reply.ok !== true) return;
+      var waited = !flowKnown;
+      flowKnown = true;
+      if (!reply || reply.ok !== true) {
+        if (waited) render();
+        return;
+      }
       lastView = reply.view || null;
       startable = reply.startable === true;
       web = reply.web === true;
       pageMs = typeof reply.pageMs === "number" && reply.pageMs > 0 ? reply.pageMs : null;
       if (mode === "confirm-start" && lastView && lastView.status !== "idle") mode = "auto";
       render();
-    }, function () {});
+    }, function () {
+      if (flowKnown) return;
+      flowKnown = true;
+      render();
+    });
   }
 
   function start() {

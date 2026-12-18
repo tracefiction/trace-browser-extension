@@ -267,9 +267,10 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       closable = false;
     } else if (v.status === "paused") {
       title = "Paused";
-      line = web
-        ? (works ? `Trace has found ${plural(works, "story", "stories")} so far. ` : "") + `To carry on, click the Trace button in ${toolbar}.`
-        : `${plural(works, "story", "stories")} kept. To continue, tap the Trace button in ${toolbar}.`;
+      line = !web ? `${plural(works, "story", "stories")} kept. To continue, tap the Trace button in ${toolbar}.`
+        : v.reason === "page_limit" ? `Trace stopped at its page limit. To add what it found, click the Trace button in ${toolbar}.`
+        : v.reason === "history_empty" ? "Your AO3 History is empty or turned off."
+        : (works ? `Trace has found ${plural(works, "story", "stories")} so far. ` : "") + `To carry on, click the Trace button in ${toolbar}.`;
       buttonAction = null;
     } else if (sent) {
       title = web ? "Ready in Trace" : "History sent to Trace";
