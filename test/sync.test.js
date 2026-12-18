@@ -431,7 +431,7 @@ test("sync answers status requests with sanitised state", async () => {
           lastTokenSyncAt: Date.parse("2026-05-01T12:00:00.000Z"),
           firstSaveSeen: true,
           browserKind: "chrome",
-          capabilities: { firstStoryAdd: true },
+          capabilities: { lookOnlyOpen: true, firstStoryAdd: true },
           lastArchiveSeenAt: Date.parse("2026-05-01T12:01:00.987Z"),
           lastArchiveHostKind: "ao3",
           lastArchiveActionAt: Date.parse("2026-05-01T12:02:00.987Z"),
@@ -575,6 +575,7 @@ test("sync drops invalid readiness without failing status", async () => {
           installed: true,
           connected: true,
           authState: "connected",
+          capabilities: { lookOnlyOpen: true },
         },
       },
       targetOrigin: "https://tracefiction.com",
@@ -885,7 +886,7 @@ test("sync forwards status pushes sanitised", async () => {
     authState: "connected",
     firstSaveSeen: false,
     browserKind: "chrome",
-    capabilities: { firstStoryAdd: true },
+    capabilities: { lookOnlyOpen: true, firstStoryAdd: true },
   });
   assert.equal(typeof forwarded[0].data.at, "number");
 });
@@ -942,7 +943,20 @@ test("status tells the Trace page it can ask for a reconnect", async () => {
   dispatchPageMessage(h, { type: "TRACE_EXTENSION_STATUS_REQUEST", nonce: "cap-1" });
   await flush();
   const [response] = postedOfType(h, "TRACE_EXTENSION_STATUS_RESPONSE");
-  assert.deepEqual(response.data.state.capabilities, { sessionReconnect: true });
+  assert.deepEqual(response.data.state.capabilities, { lookOnlyOpen: true, sessionReconnect: true });
+});
+
+test("status tells the Trace page a story can be opened just to look", async () => {
+  const h = createSyncHarness("https://tracefiction.com", {
+    sendMessageImpl(message, callback) {
+      callback?.({ installed: true, connected: false, authState: "signed_out" });
+    },
+  });
+  dispatchPageMessage(h, { type: "TRACE_EXTENSION_STATUS_REQUEST", nonce: "look-1" });
+  h.emitRuntimeMessage({ type: "TRACE_EXTENSION_STATUS_PUSH", state: { installed: true, connected: false, authState: "signed_out" } });
+  await flush();
+  assert.deepEqual(postedOfType(h, "TRACE_EXTENSION_STATUS_RESPONSE").map((item) => item.data.state.capabilities), [{ lookOnlyOpen: true }]);
+  assert.deepEqual(postedOfType(h, "TRACE_EXTENSION_STATUS_UPDATE").map((item) => item.data.state.capabilities), [{ lookOnlyOpen: true }]);
 });
 
 test("Reconnect runs Connect when signed out", async () => {
