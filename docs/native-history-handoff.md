@@ -43,9 +43,9 @@ The popup shows "Open in Trace" only after `ready_to_open`, and a fresh tap open
 traceauth://open?destination=history-import&handoff=<canonical-lowercase-UUID>
 ```
 
-The reading bar on the AO3 page offers **Review** once the History (or, on a computer, this year's part of it) is ready. A page can't open the app, so it sends `tab_review` to the background, which makes the same handoff and opens that link in the AO3 tab with `tabs.update`, the way the popup does. On a computer it opens the review page in a new tab. If either fails, the bar points the reader at the Trace button in the toolbar.
+The reading bar on the AO3 page offers **Review** (on a computer, **Continue in Trace**) once the History is ready. A page can't open the app, so it sends `tab_review` to the background, which makes the same handoff and opens that link in the AO3 tab with `tabs.update`, the way the popup does. On a computer it opens the review page in a new tab. If either fails, the bar points the reader at the Trace button in the toolbar.
 
-When a finished History has been handed over, the run keeps `handedOffAt`. The popup then shows one line, "History sent to Trace", with **Review again** and **Clear**, and the background clears the History from the device 7 days after the last handoff.
+When a finished History has been handed over, the run keeps `handedOffAt`. The popup then shows one line, "History sent to Trace", with **Review again** and **Clear** (on a computer, "Ready in Trace", with **Continue in Trace** and **Remove from the extension**), and the background clears the History from the device 7 days after the last handoff. On a computer the run also keeps `sentToWebAt` after any handoff, finished or paused, because Trace's import page may keep its own copy for up to 7 days; removing the run then says a copy may stay.
 
 ## On a computer
 
@@ -57,6 +57,6 @@ There is no app, so the sheet opens `<web origin>/import/history#handoff=<uuid>`
 | `TRACE_WEB_HISTORY_RESPONSE` | `sync.js` | `requestId`, `answer` |
 | `TRACE_WEB_HISTORY_RECEIVED` | page | `requestId`, `handoffID`, once every part is kept |
 
-The declaration carries the account id, part count, bytes, items, the SHA-256 of the whole and the expiry. It also says how much of the History the parts hold: `complete` (the read reached the last page), `since` (a day, when the parts hold only the stories last visited on or after it; otherwise null), `through` (the oldest last-visited day on any row read so far), `deleted` and `unreadable` (row counts) and `started` (when the read began). A part is the same JSON text as on iPhone.
+The declaration carries the account id, part count, bytes, items, the SHA-256 of the whole and the expiry. It also says how much of the History the parts hold: `complete` (the read reached the last page), `since` (always null: the parts hold every story read so far), `through` (the oldest last-visited day on any row read so far), `deleted` and `unreadable` (row counts) and `started` (when the read began). A part is the same JSON text as on iPhone.
 
 The background answers only a content script on Trace's own site, only for the account that started the handoff, for 30 minutes, and not after `RECEIVED`. While the extension isn't connected it answers `history_handoff_not_connected`, and for another account `history_handoff_account_changed`. Nothing goes to Trace's server until the reader imports.

@@ -23,7 +23,6 @@ import {
   PAGE_GAP_MS,
   RETRY_MAX_MS,
   SAVE_SETTLE_MS,
-  yearFirstDay,
 } from "../../.trace-build/extension-runtime/ao3-history-import.mjs";
 import {
   IndexedDbHistoryStore,
@@ -90,7 +89,6 @@ function harness({
   saves = { inFlight: 0, lastEndedAt: 0 },
   account = { id: ACCOUNT },
   instance = "1",
-  yearFirst,
   turn,
 } = {}) {
   const requests = [];
@@ -119,7 +117,6 @@ function harness({
     saveActivity: () => saves,
     async ensureLoop(tabId) { loops.push(tabId); return "started"; },
     alarm: { start() {}, stop() {} },
-    ...(yearFirst ? { yearFirst } : {}),
     ...(turn ? { turn } : {}),
   });
   async function drive({ tabId = TAB, limit = 300, until = () => false } = {}) {
@@ -399,52 +396,26 @@ test("the view shows progress and time left and no works", async () => {
   assert.doesNotMatch(text, /Secret title/);
 });
 
-test("year review appears on a computer after a pre-January row", async () => {
+test("the view says how far back the read has got", async () => {
   const november = Date.parse("2026-11-10T12:00:00");
-  assert.equal(yearFirstDay(november), "2026-01-01");
-  assert.equal(yearFirstDay(Date.parse("2027-01-31T23:00:00")), "2026-01-01", "in January the year looked back on is last year");
-  assert.equal(yearFirstDay(Date.parse("2027-02-01T00:00:00")), "2027-01-01");
-  const answers = () => [
+  const h = harness({ answers: [
     ok([work(99800001, { visited: "03 Nov 2026" }), work(99800002, { visited: "01 Jan 2026" })], 2, { last: 3 }),
     ok([work(99800003, { visited: "01 Jan 2026" }), work(99800004, { visited: "31 Dec 2025", later: true })], 3, { last: 3 }),
     ok([work(99800005, { visited: "02 Feb 2024" })]),
-  ];
-  const h = harness({ answers: answers(), clock: fakeClock(november), yearFirst: async () => true });
+  ], clock: fakeClock(november) });
   await h.history.start(USER, TAB);
   await h.drive({ until: () => h.store.run.counts.pages === 1 });
-  assert.deepEqual([(await h.history.view()).through, (await h.history.view()).yearFirst], ["2026-01-01", null],
-    "1 January itself may run on to the next page");
+  assert.equal((await h.history.view()).through, "2026-01-01");
   await h.drive({ until: () => h.store.run.counts.pages === 2 });
-  assert.deepEqual([(await h.history.view()).through, (await h.history.view()).yearFirst], ["2025-12-31", "2026-01-01"],
-    "a row marked for later counts: it sits in the listing by its day too");
-  await h.history.pause();
-  assert.equal((await h.history.view()).yearFirst, null, "a paused run offers what it found, as before");
-  await h.history.resume(TAB);
+  assert.equal((await h.history.view()).through, "2025-12-31", "a row marked for later counts: it sits in the listing by its day too");
+  assert.equal("yearFirst" in await h.history.view(), false, "no year is offered partway through");
   assert.equal((await h.drive()).stop, true);
-  const done = await h.history.view();
-  assert.deepEqual([done.status, done.through, done.yearFirst], ["finished", "2024-02-02", null]);
+  assert.deepEqual([(await h.history.view()).status, (await h.history.view()).through], ["finished", "2024-02-02"]);
 
-  const quiet = harness({ answers: [ok([work(99800006, { visited: "30 Dec 2025" }), work(99800007, { visited: "04 Jun 2026", later: true })], 2), ok([work(99800008, { visited: "01 Dec 2025" })])],
-    clock: fakeClock(november), yearFirst: async () => true });
-  await quiet.history.start(USER, TAB);
-  await quiet.drive({ until: () => quiet.store.run.counts.pages === 1 });
-  assert.deepEqual([(await quiet.history.view()).through, (await quiet.history.view()).yearFirst], ["2025-12-30", null]);
-
-  const undated = harness({ answers: [ok([work(99800009, { visited: "03 Nov 2026" }), work(99800010, { visited: "about 2 hours ago" })], 2), ok([work(99800011, { visited: "01 Dec 2025" })], 3), ok([work(99800012, { visited: "01 Nov 2025" })])],
-    clock: fakeClock(november), yearFirst: async () => true });
-  await undated.history.start(USER, TAB);
-  await undated.drive({ until: () => undated.store.run.counts.pages === 2 });
-  assert.deepEqual([(await undated.history.view()).through, (await undated.history.view()).yearFirst], ["2025-12-01", null]);
-
-  const { through: _through, newest: _newest, ...older } = h.store.run;
-  const upgraded = harness({ answers: [], clock: fakeClock(november), yearFirst: async () => true });
+  const { through: _through, ...older } = h.store.run;
+  const upgraded = harness({ answers: [], clock: fakeClock(november) });
   upgraded.store.run = { ...older, status: "running", reason: null };
-  assert.deepEqual([(await upgraded.history.view()).status, (await upgraded.history.view()).yearFirst], ["running", null]);
-
-  const phone = harness({ answers: answers(), clock: fakeClock(november) });
-  await phone.history.start(USER, TAB);
-  await phone.drive({ until: () => phone.store.run.counts.pages === 2 });
-  assert.deepEqual([(await phone.history.view()).through, (await phone.history.view()).yearFirst], ["2025-12-31", null]);
+  assert.deepEqual([(await upgraded.history.view()).status, (await upgraded.history.view()).through], ["running", null]);
 });
 
 test("a work on two pages is kept once", async () => {
@@ -795,6 +766,10 @@ test("loop ticks answered only on AO3 pages", async () => {
   const reply = await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_tick" }, AO3_TAB);
   assert.equal(reply.stop, true);
   assert.equal(reply.view.status, "idle", "each reply carries the run's view, for the reading bar");
+  assert.equal(reply.web, false);
+  const computer = wiring({ reviewOnWeb: async () => true });
+  assert.equal((await computer.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_tick" }, AO3_TAB)).web, true,
+    "and whether it's for Trace's website");
   const elsewhere = { ...AO3_TAB, url: "https://example.org/", tab: { id: 9, url: "https://example.org/" } };
   assert.equal(await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_tick" }, elsewhere), undefined);
 });
@@ -961,53 +936,67 @@ test("Review in Trace opens the review page on a computer", async () => {
   assert.equal(discarded, 1, "a deleted History is no longer offered");
 });
 
-test("computer hands over the year's stories while still reading", async () => {
+test("computer hands over the whole History, once it's read", async () => {
   const handoffID = "00000000-0000-4000-8000-0000000000ab";
   const url = `https://www.tracefiction.test/import/history#handoff=${handoffID}`;
   const handed = [];
-  const run = (through) => ({
-    v: 1, runId: "r", account: ACCOUNT, user: USER, status: "running", reason: null, tabId: TAB, nextPage: 3, totalPages: 9,
-    lastPageDigest: null, through, newest: `${new Date().getFullYear()}-12-31`, inFlight: null, counts: { pages: 2, works: 4, later: 1, deleted: 2, unreadable: 0, repeats: 0 },
+  const run = (status) => ({
+    v: 1, runId: "r", account: ACCOUNT, user: USER, status, reason: status === "finished" ? "reached_last_page" : null, tabId: TAB, nextPage: 3, totalPages: 9,
+    lastPageDigest: null, through: "2025-12-31", inFlight: null, counts: { pages: 2, works: 4, later: 1, deleted: 2, unreadable: 0, repeats: 0 },
     timing: { startedAt: 0, finishedAt: null, pausedAt: null, pausedMs: 0, dueAt: Date.now() + 60_000, gapMs: 6_000, lastKeptAt: null, keptGapMsTotal: 0, keptGapCount: 0 },
     retry: { consecutive: 0, code: null },
   });
-  const thisYear = new Date().getFullYear() - (new Date().getMonth() === 0 ? 1 : 0);
-  const rows = [work(99800001, { visited: `03 Nov ${thisYear}` }), work(99800002, { visited: `01 Jan ${thisYear}` }),
-    work(99800003, { visited: `31 Dec ${thisYear - 1}` }), work(99800004, { visited: `05 Jun ${thisYear}`, later: true })];
-  const computer = (through, result) => {
+  const rows = [work(99800001, { visited: "03 Nov 2026" }), work(99800002, { visited: "01 Jan 2026" }),
+    work(99800003, { visited: "31 Dec 2025" }), work(99800004, { visited: "05 Jun 2026", later: true })];
+  const computer = (status, result) => {
     const w = wiring({ reviewOnWeb: async () => true,
       handOff: async (build, about) => { handed.push({ history: await build(), about }); return result ?? { ok: true, state: "opened_on_web", handoffID, expiresAtMs: Date.now() + 60_000, url }; } });
-    w.store.run = run(through);
+    w.store.run = run(status);
     for (const kept of readHistoryPage(page(rows), USER, 1).works) w.store.works.set(kept.id, kept);
     return w;
   };
-  const year = (w) => w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "review_year", tabId: TAB }, POPUP);
+  const review = (w, action = "review") => w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action, tabId: TAB }, POPUP);
 
-  const early = computer(`${thisYear}-01-01`);
-  assert.equal((await early.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "status", tabId: TAB }, POPUP)).view.yearFirst, null);
-  assert.equal((await year(early)).error, "review_not_ready", "not before the read has passed 1 January");
+  const reading = computer("running");
+  const status = await reading.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "status", tabId: TAB }, POPUP);
+  assert.deepEqual([status.web, status.pageMs], [true, 8_000], "the popup is told it's the website's import, and the pace");
+  assert.equal((await review(reading)).error, "review_not_ready", "nothing goes to Trace while it reads");
+  assert.equal((await review(reading, "review_year")).error, "unknown_action");
+  assert.equal(handed.length, 0);
 
-  const passed = computer(`${thisYear - 1}-12-31`);
-  assert.equal((await passed.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "status", tabId: TAB }, POPUP)).view.yearFirst, `${thisYear}-01-01`);
-  const reply = await year(passed);
+  const done = computer("finished");
+  const reply = await review(done);
   assert.equal(reply.ok, true, JSON.stringify(reply));
   assert.equal(reply.handoff.url, url);
-  assert.equal(reply.view.status, "running", "the read carries on");
   const { history, about } = handed.at(-1);
   const items = history.parts.flatMap((part) => JSON.parse(new TextDecoder().decode(part)).items);
-  assert.deepEqual(items.map((item) => item.u.split("/").pop()), ["99800001", "99800002"],
-    "only the stories last visited this year: none older, none only marked for later");
-  assert.deepEqual(about, { complete: false, since: `${thisYear}-01-01`, through: `${thisYear - 1}-12-31`, deleted: 2, unreadable: 0,
+  assert.equal(items.length, 4, "every story it found, marked for later too");
+  assert.deepEqual(about, { complete: true, since: null, through: "2025-12-31", deleted: 2, unreadable: 0,
     started: "1970-01-01T00:00:00.000Z" });
-  assert.equal((await passed.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "review", tabId: TAB }, POPUP)).error, "review_not_ready",
-    "the whole History still waits for the read to finish");
+  assert.equal(typeof reply.view.handedOffAt, "number");
+  assert.equal(typeof reply.view.sentToWebAt, "number", "the popup knows Trace's import page has a copy");
+
+  const stopped = computer("paused");
+  stopped.store.run.reason = "server_error";
+  const partway = await review(stopped);
+  assert.equal(partway.ok, true, JSON.stringify(partway));
+  assert.deepEqual([partway.view.status, partway.view.handedOffAt, typeof partway.view.sentToWebAt], ["paused", null, "number"]);
 
   const phone = wiring({ handOff: async () => { throw new Error("never asked"); } });
-  phone.store.run = run(`${thisYear - 1}-12-31`);
-  assert.equal((await year(phone)).error, "review_not_ready", "the app takes a History as a whole");
+  phone.store.run = run("running");
+  assert.equal((await phone.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "status", tabId: TAB }, POPUP)).web, false);
 
-  const failed = await year(computer(`${thisYear - 1}-12-31`, { ok: false, error: "history_handoff_unavailable" }));
+  const failed = await review(computer("finished", { ok: false, error: "history_handoff_unavailable" }));
   assert.deepEqual([failed.error, failed.web], ["history_handoff_unavailable", true], "the sheet is told it was for Trace's page, not the app");
+});
+
+test("the loop is told whether it runs for Trace's website", async () => {
+  for (const web of [true, false]) {
+    const w = wiring({ scriptResult: (details) => (details.args?.length ? "started" : [USER]), ...(web ? { reviewOnWeb: async () => true } : {}) });
+    await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "start", tabId: TAB }, POPUP);
+    const loop = w.scripts.find((details) => details.args?.[0] === AO3_HISTORY_IMPORT_MESSAGE);
+    assert.equal(loop.args[3], web);
+  }
 });
 
 const finishedRun = () => ({

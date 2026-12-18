@@ -84,7 +84,7 @@ export class WebHistoryHandoff {
   readonly #randomID: () => string;
   readonly #now: () => number;
   readonly #keep: WebHistoryKeep | null;
-  #source: ((capturedAt: string, since: string | null) => Promise<HistoryParts | null>) | null = null;
+  #source: ((capturedAt: string) => Promise<HistoryParts | null>) | null = null;
   #offered: OfferRecord | null = null;
   #parts: { readonly handoffID: string; readonly history: HistoryParts } | null = null;
   #loading: Promise<void> | null = null;
@@ -98,7 +98,7 @@ export class WebHistoryHandoff {
     this.#keep = options.keep ?? null;
   }
 
-  useSource(source: (capturedAt: string, since: string | null) => Promise<HistoryParts | null>): void {
+  useSource(source: (capturedAt: string) => Promise<HistoryParts | null>): void {
     this.#source = source;
   }
 
@@ -190,7 +190,7 @@ export class WebHistoryHandoff {
     if (source === null) return null;
     if (this.#rebuilding?.handoffID !== offered.handoffID) {
       this.#rebuilding = { handoffID: offered.handoffID,
-        history: source(offered.capturedAt, offered.coverage?.since ?? null).catch(() => null) };
+        history: source(offered.capturedAt).catch(() => null) };
     }
     const generation = this.#generation;
     const rebuilt = await this.#rebuilding.history;

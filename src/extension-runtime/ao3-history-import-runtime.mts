@@ -4,13 +4,13 @@ import {
   AO3_HISTORY_IMPORT_MESSAGE,
   Ao3HistoryImport,
   REQUEST_TIMEOUT_MS,
+  pageEstimateMs,
   type HistoryRunView,
   type HistoryTurn,
 } from "./ao3-history-import.mjs";
 import {
   AO3_USERNAME_PATTERN,
   MAX_HISTORY_PAGE_CHARS,
-  type HistoryWork,
   type LoadFailCode,
   type LoadedPage,
 } from "./ao3-history-page.mjs";
@@ -21,7 +21,7 @@ import { WEB_HISTORY_RECEIVED, WEB_HISTORY_REQUEST, type HistoryCoverage, type W
 export const AO3_HISTORY_IMPORT_ALARM = "trace-ao3-history-import";
 const AO3_SITE_PATTERN = "https://*.archiveofourown.org/*";
 
-export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs: number): unknown {
+export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs: number, web = false): unknown {
   const scope = globalThis as unknown as Record<string, unknown>;
   const key = "__traceAo3HistoryImportLoopV1";
   const existing = scope[key] as { poke(): void } | undefined;
@@ -51,11 +51,13 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
   let bar: Bar | null = null;
   let hidden = false;
   let buttonAction: "pause" | "review" | null = "pause";
-  // What the bar's Review already handed to Trace in this tab: the year, or all of it.
-  let sent: "year" | "all" | null = null;
+  let sent = false;
   let reviewing = false;
   let lastView: unknown = null;
   const plural = (count: number, one: string, many: string) => `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
+  const addThem = (count: number) => `Next, add ${count === 1 ? "it" : "them"} to your Library.`;
+  const timeLeft = (minutes: number) => minutes < 1 ? "Less than a minute left"
+    : `About ${minutes > 90 ? plural(Math.round(minutes / 60), "hour", "hours") : plural(minutes, "minute", "minutes")} left`;
   const agent = typeof navigator === "object" && typeof navigator.userAgent === "string" ? navigator.userAgent : "";
   const toolbar = /Safari\//.test(agent) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg\//.test(agent)
     ? "Safari’s toolbar"
@@ -219,15 +221,15 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
   // opens Trace from this tab; if it can't, the bar points at the toolbar button.
   function review(): void {
     if (reviewing || bar === null) return;
-    const v = (lastView ?? {}) as Record<string, unknown>;
-    const year = v.status === "running";
     reviewing = true;
     render(lastView);
     void send({ action: "tab_review" }).then((reply) => {
       reviewing = false;
-      if (reply && reply.ok === true) sent = year ? "year" : "all";
+      if (reply && reply.ok === true) sent = true;
       if (reply && reply.view) lastView = reply.view;
-      render(lastView, reply && reply.ok === true ? null : `To review them, tap the Trace button in ${toolbar}.`);
+      const works = (lastView as { works?: unknown } | null)?.works;
+      render(lastView, reply && reply.ok === true ? null
+        : web ? `To add ${works === 1 ? "it" : "them"}, click the Trace button in ${toolbar}.` : `To review them, tap the Trace button in ${toolbar}.`);
     });
   }
   function render(view: unknown, problem: string | null = null): void {
@@ -243,43 +245,51 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       return;
     }
     bar ??= makeBar();
-    let title = "Reading your History";
+    let title = web ? "Reading your AO3 History" : "Reading your History";
     let line = "";
     let closable = true;
     if (v.status === "running") {
       const page = total === null ? read + 1 : Math.min(read + 1, total);
       const ofTotal = `${page}${total === null ? "" : ` of ${total}`}`;
       const waiting = v.waitingFor;
-      const year = typeof v.yearFirst === "string" && /^\d{4}-01-01$/.test(v.yearFirst) ? v.yearFirst.slice(0, 4) : null;
-      if (year !== null) title = sent === "year" ? `Your ${year} stories are in Trace` : `Your ${year} stories are ready`;
+      const remaining = number(v.remainingMs);
+      const minutes = remaining === null || read === 0 ? null : Math.round(remaining / 60_000);
       line = waiting === "slow_down"
         ? "AO3 asked Trace to slow down. Trying again soon."
         : waiting === "ao3_unwell"
           ? "AO3 isn't answering. Trace will try again shortly."
           : waiting === "network"
             ? "No connection. Trace will try again shortly."
-            : year !== null
-              ? `Still reading: page ${ofTotal}.`
+            : web && total !== null
+              ? `Page ${ofTotal}` + (minutes === null ? "" : ` · ${timeLeft(minutes)}`)
               : `Page ${ofTotal} · ${plural(works, "story", "stories")}`;
-      buttonAction = year !== null && sent !== "year" ? "review" : "pause";
-      closable = buttonAction === "review";
+      buttonAction = "pause";
+      closable = false;
     } else if (v.status === "paused") {
       title = "Paused";
-      line = `${plural(works, "story", "stories")} kept. To continue, tap the Trace button in ${toolbar}.`;
+      line = !web ? `${plural(works, "story", "stories")} kept. To continue, tap the Trace button in ${toolbar}.`
+        : v.reason === "page_limit" ? `Trace stopped at its page limit. To add what it found, click the Trace button in ${toolbar}.`
+        : v.reason === "history_empty" ? "Your AO3 History is empty or turned off."
+        : (works ? `Trace has found ${plural(works, "story", "stories")} so far. ` : "") + `To carry on, click the Trace button in ${toolbar}.`;
       buttonAction = null;
-    } else if (sent === "all") {
-      title = "History sent to Trace";
-      line = `${plural(works, "story", "stories")}. You pick what to add in Trace.`;
+    } else if (sent) {
+      title = web ? "Ready in Trace" : "History sent to Trace";
+      line = !web ? `${plural(works, "story", "stories")}. You pick what to add in Trace.`
+        : works === 1 ? "Next, add your story to your Library." : `Next, add your ${plural(works, "story", "stories")} to your Library.`;
+      buttonAction = null;
+    } else if (web && works === 0) {
+      title = "No stories found";
+      line = "Your AO3 History is empty or turned off.";
       buttonAction = null;
     } else {
-      title = "Your History is ready";
-      line = `${plural(works, "story", "stories")} found on AO3`;
+      title = web ? `${plural(works, "story", "stories")} found` : "Your History is ready";
+      line = web ? addThem(works) : `${plural(works, "story", "stories")} found on AO3`;
       buttonAction = "review";
     }
     bar.title.textContent = title;
     bar.line.textContent = problem ?? line;
     bar.button.hidden = buttonAction === null;
-    bar.button.textContent = buttonAction === "review" ? (reviewing ? "Opening…" : "Review") : "Pause";
+    bar.button.textContent = buttonAction === "review" ? (reviewing ? "Opening…" : web ? "Continue in Trace" : "Review") : "Pause";
     if (buttonAction === "review") bar.button.setAttribute("data-emphasis", "primary");
     else bar.button.removeAttribute("data-emphasis");
     bar.button.disabled = reviewing;
@@ -328,10 +338,12 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     let next: Record<string, unknown> | null = null;
     try {
       next = await send({ action: "tab_tick" });
+      if (typeof next?.web === "boolean") web = next.web;
       if (next?.view) render(next.view);
       if (next && typeof next.fetch === "string" && typeof next.token === "string") {
         const answer = await read(next.fetch);
         next = await send({ action: "tab_answer", token: next.token, answer });
+        if (typeof next?.web === "boolean") web = next.web;
         if (next?.view) render(next.view);
       }
     } finally {
@@ -432,10 +444,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | "timeout">
   });
 }
 
-export function worksSince(works: readonly HistoryWork[], since: string | null): readonly HistoryWork[] {
-  return since === null ? works : works.filter((work) => work.lastVisited !== null && work.lastVisited >= since);
-}
-
 function randomToken(): string {
   const bytes = new Uint8Array(12);
   globalThis.crypto.getRandomValues(bytes);
@@ -486,6 +494,8 @@ export type SheetReply =
       readonly ok: true;
       readonly view: HistoryRunView;
       readonly startable?: boolean;
+      readonly web?: boolean;
+      readonly pageMs?: number;
       readonly handoff?: { readonly handoffID: string; readonly expiresAtMs: number; readonly url?: string };
     }
   | {
@@ -543,15 +553,15 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     newId: randomToken,
     account: environment.account,
     saveActivity: environment.saveActivity,
-    ...(environment.reviewOnWeb === undefined ? {} : { yearFirst: environment.reviewOnWeb }),
     ...(environment.turn === undefined ? {} : { turn: environment.turn }),
     async ensureLoop(sourceTabId) {
       const tab = await ao3Tab(sourceTabId);
       if (typeof tab === "string") return "failed";
+      const web = await (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false);
       const result = await inTab<unknown>(
         tab.id,
         ao3HistoryLoopInTab as (...args: never[]) => unknown,
-        [AO3_HISTORY_IMPORT_MESSAGE, MAX_HISTORY_PAGE_CHARS, REQUEST_TIMEOUT_MS],
+        [AO3_HISTORY_IMPORT_MESSAGE, MAX_HISTORY_PAGE_CHARS, REQUEST_TIMEOUT_MS, web],
       );
       return result === "started" || result === "running" ? result : "failed";
     },
@@ -583,24 +593,21 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     return valid[0]!;
   }
 
-  async function review(action: "review" | "review_year"): Promise<SheetReply> {
+  async function review(): Promise<SheetReply> {
     const view = await history.view();
-    const since = action === "review_year" ? view.yearFirst : null;
-    const ready = action === "review_year"
-      ? since !== null
-      : view.status === "finished" || view.status === "paused";
-    if (!ready || view.works === 0) return { ok: false, error: "review_not_ready", view };
+    if ((view.status !== "finished" && view.status !== "paused") || view.works === 0) return { ok: false, error: "review_not_ready", view };
     if (environment.handOffHistory === undefined) return { ok: false, error: "history_handoff_unavailable", view };
     const result = await environment.handOffHistory(
-      async () => historyParts(worksSince(await history.works(), since), new Date().toISOString()),
-      { complete: view.status === "finished", since, through: view.through, deleted: view.deleted, unreadable: view.unreadable,
+      async () => historyParts(await history.works(), new Date().toISOString()),
+      { complete: view.status === "finished", since: null, through: view.through, deleted: view.deleted, unreadable: view.unreadable,
         started: view.startedAt === null ? null : new Date(view.startedAt).toISOString() },
     );
     if (!result.ok) {
       const web = await (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false);
       return { ok: false, error: result.error, view, web };
     }
-    const after = action === "review" && view.status === "finished" ? await history.handedOff() : view;
+    if (view.status === "finished") await history.handedOff();
+    const after = result.state === "opened_on_web" ? await history.sentToWeb() : await history.view();
     return result.state === "opened_on_web"
       ? { ok: true, view: after, handoff: { handoffID: result.handoffID, expiresAtMs: result.expiresAtMs, url: result.url } }
       : { ok: true, view: after, handoff: { handoffID: result.handoffID, expiresAtMs: result.expiresAtMs } };
@@ -609,8 +616,7 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
   // The bar's Review on the AO3 page: the same hand-over as the popup's, then
   // the background opens Trace from that tab, as the popup does.
   async function reviewFromPage(tabId: number): Promise<SheetReply> {
-    const view = await history.view();
-    const reply = await review(view.status === "running" ? "review_year" : "review");
+    const reply = await review();
     if (!reply.ok || reply.handoff === undefined) return reply;
     try {
       if (reply.handoff.url !== undefined) await call<unknown>(tabs, "create", [{ url: reply.handoff.url }]);
@@ -628,8 +634,10 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     switch (message.action) {
       case "status": {
         void history.wake(tabId);
-        const [account, tab] = await Promise.all([environment.account().catch(() => null), ao3Tab(tabId)]);
-        return { ok: true, view: await history.view(), startable: account !== null && typeof tab !== "string" };
+        const [account, tab, web] = await Promise.all([environment.account().catch(() => null), ao3Tab(tabId),
+          (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false)]);
+        return { ok: true, view: await history.view(), startable: account !== null && typeof tab !== "string", web,
+          pageMs: pageEstimateMs() };
       }
       case "start": {
         const user = await signedInUser(tabId);
@@ -648,8 +656,7 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
         return { ok: true, view: await history.delete() };
       }
       case "review":
-      case "review_year":
-        return review(message.action);
+        return review();
       default:
         return { ok: false, error: "unknown_action" };
     }
@@ -661,8 +668,9 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     if (!isRecord(message)) return false;
     const pageTab = ao3TabSender(sender, runtime.id);
     if (message.type === AO3_HISTORY_IMPORT_MESSAGE && pageTab !== null) {
-      const withView = (instruction: unknown) => history.view()
-        .then((view) => ({ ...(instruction as object), view }), () => instruction);
+      const withView = (instruction: unknown) => Promise.all([history.view(),
+        (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false)])
+        .then(([view, web]) => ({ ...(instruction as object), view, web }), () => instruction);
       if (message.action === "tab_tick") {
         void history.tick(pageTab).then(withView).then(sendResponse, () => sendResponse({ wait: 10_000 }));
         return true;

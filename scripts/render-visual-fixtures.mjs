@@ -698,7 +698,7 @@ async function renderPopupScreenshot(browser, definition, assets, manifest) {
     await page.waitForTimeout(150);
   }
   if (definition.clickSelector) {
-    await page.click(definition.clickSelector);
+    for (const selector of [definition.clickSelector].flat()) await page.click(selector);
     if (definition.clickWaitForText) {
       await page.waitForFunction(
         (expectedText) => document.body.innerText.includes(expectedText),
@@ -795,9 +795,8 @@ function historyView(overrides = {}) {
 
 const HISTORY_STATES = [
   ["entry", { ok: true, view: { status: "idle" }, startable: true }],
-  ["start", { ok: true, view: { status: "idle" }, startable: true }, "#popup-history-entry"],
+  ["start", { ok: true, view: { status: "idle" }, startable: true }, ["#popup-earned-add-row", "#popup-history-entry"]],
   ["reading", { ok: true, view: historyView(), startable: true }],
-  ["year-ready", { ok: true, view: historyView({ through: "2025-12-30", yearFirst: "2026-01-01" }), startable: true }],
   ["slow-down", { ok: true, view: historyView({ waitingFor: "slow_down", waitingUntil: Date.now() + 120_000 }), startable: true }],
   ["paused", { ok: true, view: historyView({ status: "paused", reason: "paused_by_you" }), startable: true }],
   ["signed-out", { ok: true, view: historyView({ status: "paused", reason: "signed_out" }), startable: true }],
@@ -807,9 +806,37 @@ const HISTORY_STATES = [
   ["delete", { ok: true, view: historyView(), startable: true }, "#popup-history [data-action='ask_delete']"],
 ];
 
+const deskHistory = (view) => ({ ok: true, view, startable: true, web: true, pageMs: 8_000 });
+const DESK_HISTORY_STATES = [
+  ["start", deskHistory({ status: "idle" }), ["#popup-earned-add-row", "#popup-history-entry"]],
+  ["reading", deskHistory(historyView({ totalPages: 84, remainingMs: 580_000 }))],
+  ["paused", deskHistory(historyView({ status: "paused", reason: "paused_by_you" }))],
+  ["signed-out", deskHistory(historyView({ status: "paused", reason: "signed_out" }))],
+  ["cancel", deskHistory(historyView()), "#popup-history [data-action='ask_delete']"],
+  ["ready", deskHistory(historyView({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, later: 2, deleted: 11, unreadable: 2, remainingMs: null }))],
+  ["ao3-stopped", deskHistory(historyView({ status: "paused", reason: "server_error" }))],
+  ["empty", deskHistory(historyView({ status: "finished", reason: "reached_last_page", pagesRead: 1, totalPages: 1, works: 0, remainingMs: null }))],
+  ["sent", deskHistory(historyView({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null, handedOffAt: 1 }))],
+  ["remove", deskHistory(historyView({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null, handedOffAt: 1 })),
+    "#popup-history [data-action='ask_delete']"],
+];
+
 async function renderHistoryImport(browser, assets, manifest) {
   const historyPanel = await readText(repoRoot, "src", "ao3-history-import-panel.js");
   for (const colorScheme of ["light", "dark"]) {
+    for (const [state, reply, clickSelector] of DESK_HISTORY_STATES) {
+      await renderPopupScreenshot(browser, {
+        name: `History import popup on a computer: ${state} (${colorScheme})`,
+        file: `history-import-desk-${state}-${colorScheme}.png`,
+        authState: connectedAuthState(),
+        sessionSnapshot: { state: "connected", accountId: "visual-account", canExecuteAuthenticated: true, reason: "none" },
+        storageData: { ...postOnboardingPopupStorageData(), traceHistoryImportReply: reply },
+        historyPanel,
+        ...(clickSelector ? { clickSelector } : {}),
+        viewport: { width: 360, height: 760 },
+        colorScheme,
+      }, assets, manifest);
+    }
     for (const [state, reply, clickSelector] of HISTORY_STATES) {
       await renderPopupScreenshot(browser, {
         name: `History import sheet: ${state} (${colorScheme})`,
@@ -829,20 +856,23 @@ async function renderHistoryImport(browser, assets, manifest) {
   const historyPage = await readText(repoRoot, "test", "fixtures", "ao3_history.html");
   const bars = [
     ["reading", historyView()],
-    ["year-ready", historyView({ through: "2025-12-30", yearFirst: "2026-01-01" })],
     ["paused", historyView({ status: "paused", reason: "paused_by_you" })],
     ["ready", historyView({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null })],
+    ["desk-reading", historyView(), true],
+    ["desk-ready", historyView({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null }), true],
   ];
   for (const colorScheme of ["light", "dark"]) {
-    for (const [state, view] of bars) {
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2, userAgent: IPHONE_USER_AGENT });
+    for (const [state, view, web = false] of bars) {
+      const page = await browser.newPage(web
+        ? { viewport: { width: 1024, height: 700 }, deviceScaleFactor: 2 }
+        : { viewport: { width: 390, height: 760 }, deviceScaleFactor: 2, userAgent: IPHONE_USER_AGENT });
       await page.emulateMedia({ colorScheme });
       await page.route("**/*", (route) => route.request().isNavigationRequest()
         ? route.fulfill({ status: 200, contentType: "text/html", body: historyPage })
         : route.fulfill({ status: 204, body: "" }));
       await page.addInitScript(`globalThis.browser = { runtime: { sendMessage: async () => (${JSON.stringify({ wait: 600_000, view })}) } };`);
       await page.goto("https://archiveofourown.org/users/Northanger_Reader/readings", { waitUntil: "domcontentloaded" });
-      await page.evaluate(`(${ao3HistoryLoopInTab.toString()})("TRACE_AO3_HISTORY_IMPORT", 2097152, 20000)`);
+      await page.evaluate(`(${ao3HistoryLoopInTab.toString()})("TRACE_AO3_HISTORY_IMPORT", 2097152, 20000, ${web})`);
       await page.waitForFunction(() => Boolean(document.getElementById("__traceAo3HistoryImportBarV1")), null, { timeout: 10000 });
       await page.waitForTimeout(400);
       const file = `history-import-bar-${state}-${colorScheme}.png`;
