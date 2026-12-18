@@ -2,6 +2,8 @@
   "use strict";
   var MESSAGE = "TRACE_AO3_HISTORY_IMPORT";
   var POLL_MS = 2000;
+  var STORIES_PER_PAGE = 20;
+  var LONG_HISTORY_PAGES = 70;
   var extension = globalThis.browser || globalThis.chrome;
   if (!extension || !extension.runtime || !globalThis.document) return;
 
@@ -12,6 +14,12 @@
   function about(ms) {
     var minutes = Math.round(ms / 60000);
     return minutes < 1 ? "less than a minute" : plural(minutes, "minute", "minutes");
+  }
+
+  function timeLeft(ms) {
+    var minutes = Math.round(ms / 60000);
+    if (minutes < 1) return "Less than a minute left";
+    return "About " + (minutes > 90 ? plural(Math.round(minutes / 60), "hour", "hours") : plural(minutes, "minute", "minutes")) + " left";
   }
 
   var PAUSED = {
@@ -34,8 +42,33 @@
     no_site_access: ["Trace isn’t allowed on AO3. Allow it, then tap Continue.", true],
     page_limit: ["Trace stopped at its page limit. The stories it found are kept.", false],
   };
+  var AO3_UNWELL_WEB = "AO3 isn’t answering properly right now. Try Carry on again later.";
+  var OPEN_AO3_WEB = "Open AO3 and press Carry on.";
+  var PAUSED_WEB = {
+    signed_out: "Sign in to AO3 in this tab, then press Carry on.",
+    challenge: "AO3 wants to check this browser. Open any AO3 page, finish the check, then press Carry on.",
+    rate_limited: "AO3 asked Trace to slow down several times. Wait a while, then press Carry on.",
+    unavailable: AO3_UNWELL_WEB,
+    server_error: AO3_UNWELL_WEB,
+    incomplete_page: AO3_UNWELL_WEB,
+    empty_page: AO3_UNWELL_WEB,
+    retry_later: "AO3 asked Trace to wait a while. Try Carry on again later; Trace waits until AO3 is ready.",
+    network: "Trace lost its connection. Check it, then press Carry on.",
+    history_off: "Your AO3 History is turned off. Turn it on in AO3’s Preferences, then press Carry on.",
+    storage_full: "This browser has no room to keep more. Free some space, then press Carry on.",
+    storage_write_failed: "Trace couldn’t keep what it found. Press Carry on to try again.",
+    tab_gone: OPEN_AO3_WEB,
+    tab_not_ao3: OPEN_AO3_WEB,
+    tab_no_result: OPEN_AO3_WEB,
+    no_site_access: "Trace isn’t allowed on AO3. Allow it, then press Carry on.",
+  };
   var STAY = "Stay on this AO3 tab. If you switch tabs or apps, Trace waits and carries on when you’re back.";
   var CANT_READ = "Trace can’t read AO3’s History right now. Nothing was added to your Library.";
+  var KEEP_TAB = "Keep this tab in front of you. If you switch to another, Trace waits, then carries on when you come back.";
+  var FINISH_LATER = " You can also pause and finish another day.";
+  var KEEP_INSIDE = "Nothing in your Library or on AO3 changes.";
+  var WEB_COPY_KEPT_MS = 7 * 86400000;
+  var WEB_COPY_STAYS = "The copy on Trace’s import page stays for 7 days, or until you add it.";
 
   var START_ERROR = {
     no_site_access: "Allow Trace on AO3 first, then try again.",
@@ -50,7 +83,12 @@
     history_handoff_unavailable: "Trace couldn’t pass your History to the app. Open Trace to check you’re connected, then try again.",
     not_authenticated: "Connect Trace first, then try again.",
   };
-  var HANDOFF_FAILED_ON_WEB = "Trace couldn’t open your History in Trace. Check Trace is connected, then try again.";
+  var START_ERROR_WEB = {
+    storage_full: "This browser has no room to keep your History.",
+    storage_write_failed: "Trace couldn’t keep your History in this browser. Try again.",
+    review_not_ready: "Trace hasn’t found any stories yet.",
+  };
+  var HANDOFF_FAILED_ON_WEB = "Trace couldn’t open your History. Check Trace is connected, then try again.";
 
   var WAITING = {
     slow_down: "AO3 asked Trace to slow down. Trying again in ",
@@ -64,6 +102,11 @@
 
   var lastView = null;
   var startable = false;
+  // On a computer the History goes to Trace's website, where the reader adds it
+  // to their Library; on iPhone and iPad it goes to the app.
+  var web = false;
+  var pageMs = null;
+  var focusFrom = null;
   var mode = "auto";
   var busy = false;
   var busyAction = "";
@@ -103,6 +146,13 @@
     ".popup-history-buttons .popup-cta[data-tone=\"warning\"]{color:var(--warning)}",
     ".popup-history-buttons .popup-cta[data-emphasis=\"primary\"][data-tone=\"warning\"]{background:var(--warning);color:var(--action-ink)}",
     ".popup-history .popup-import-recovery-help{margin:0 0 12px}",
+    ".popup-history-buttons .popup-import-recovery-help{margin:0}",
+    ".popup-history-steps{display:flex;flex-wrap:wrap;gap:2px 16px;margin:0 0 4px;padding:0;list-style:none;" +
+      "font:500 0.765em/1.3 var(--trace-font);color:var(--text-2)}",
+    ".popup-history-steps li{display:flex;gap:5px}",
+    ".popup-history-steps li[aria-current=\"step\"]{color:var(--text);font-weight:600}",
+    "#popup-history-heading:focus{outline:none}",
+    ".popup-history-hidden{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}",
     "@media (prefers-reduced-motion:reduce){.popup-history-fill{transition:none}}",
   ].join("");
   document.head.appendChild(style);
@@ -118,13 +168,24 @@
     render();
   });
   entry.id = "popup-history-entry";
-  var entryHelp = element(
-    "p",
-    "popup-import-recovery-help",
-    "Trace reads every page of your AO3 History, then you pick what to add in Trace.",
-  );
+  var entryHelp = element("p", "popup-import-recovery-help");
+  var addStoriesLead = document.getElementById("popup-add-stories-lead");
+  var addStoriesLeadText = addStoriesLead ? addStoriesLead.textContent : "";
+
+  function step(number, label) {
+    var node = element("li");
+    var mark = element("span", "", number);
+    mark.setAttribute("aria-hidden", "true");
+    var done = element("span", "popup-history-hidden", ", done");
+    node.append(mark, element("span", "", label), done);
+    return { node: node, mark: mark, done: done, number: number };
+  }
 
   var card = element("div", "popup-history-card");
+  var steps = element("ol", "popup-history-steps");
+  var readStep = step("1", "Read your History");
+  var addStep = step("2", "Add to Library");
+  steps.append(readStep.node, addStep.node);
   var heading = element("p", "popup-status");
   heading.id = "popup-history-heading";
   var lineOne = element("p", "popup-lead");
@@ -133,16 +194,19 @@
   var fill = element("div", "popup-history-fill");
   track.appendChild(fill);
   track.setAttribute("aria-hidden", "true");
-  var yearLine = element("p", "popup-lead");
+  var lineThree = element("p", "popup-lead");
+  var quiet = element("p", "popup-import-recovery-help");
   var noteLine = element("p", "popup-import-recovery-help");
   noteLine.setAttribute("role", "status");
   noteLine.setAttribute("aria-live", "polite");
   var actions = element("div", "popup-history-buttons");
   var primary = button("popup-cta", "", function () { act(primary.dataset.action); });
+  var hintOne = element("p", "popup-import-recovery-help");
+  var hintTwo = element("p", "popup-import-recovery-help");
   var secondary = button("popup-cta", "", function () { act(secondary.dataset.action); });
   var tertiary = button("popup-cta", "", function () { act(tertiary.dataset.action); });
-  actions.append(primary, secondary, tertiary);
-  card.append(heading, lineOne, lineTwo, track, yearLine, noteLine, actions);
+  actions.append(primary, hintOne, hintTwo, secondary, tertiary);
+  card.append(steps, heading, lineOne, lineTwo, track, lineThree, quiet, noteLine, actions);
   root.append(entry, entryHelp, card);
 
   function currentTabId() {
@@ -188,14 +252,13 @@
       if (reply && reply.ok === false && reply.error) {
         note = reply.error === "history_handoff_unavailable" && reply.web === true
           ? HANDOFF_FAILED_ON_WEB
-          : START_ERROR[reply.error] || "That didn’t work. Try again.";
-        if (action === "review_year" && reply.error === "review_not_ready") note = "";
+          : (web && START_ERROR_WEB[reply.error]) || START_ERROR[reply.error] || "That didn’t work. Try again.";
       } else mode = "auto";
-      if ((action === "review" || action === "review_year") && reply && reply.ok === true && reply.handoff &&
+      if (action === "review" && reply && reply.ok === true && reply.handoff &&
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reply.handoff.handoffID) &&
           reply.handoff.expiresAtMs > Date.now()) {
         handoff = { handoffID: reply.handoff.handoffID, expiresAtMs: reply.handoff.expiresAtMs,
-          url: reviewUrl(reply.handoff.url, reply.handoff.handoffID), year: action === "review_year" };
+          url: reviewUrl(reply.handoff.url, reply.handoff.handoffID) };
         var expiring = handoff.handoffID;
         setTimeout(function () {
           if (handoff && handoff.handoffID === expiring) handoff = null;
@@ -209,7 +272,7 @@
       render();
     }, function () {
       busy = false;
-      note = "Trace didn’t answer. Close and reopen this sheet.";
+      note = web ? "Trace didn’t answer. Close and reopen this popup." : "Trace didn’t answer. Close and reopen this sheet.";
       render();
     });
   }
@@ -260,32 +323,113 @@
     return "Page " + page + (total === null ? "" : " of " + total) + " · " + plural(view.works || 0, "story", "stories") + " so far";
   }
 
+  function setStep(item, state) {
+    item.mark.textContent = state === "done" ? "✓" : item.number;
+    item.done.hidden = state !== "done";
+    if (state === "current") item.node.setAttribute("aria-current", "step");
+    else item.node.removeAttribute("aria-current");
+  }
+
+  function actionOf(node) {
+    return node === entry ? "entry" : node.dataset.action || "";
+  }
+
+  function shown(node) {
+    return !node.hidden && !node.closest("[hidden]");
+  }
+
+  // A button whose action changes under the reader's focus would do something
+  // else on the next press, so focus moves to the heading instead.
   function render() {
+    if (!web) {
+      focusFrom = null;
+      draw();
+      return;
+    }
+    var active = document.activeElement;
+    if (focusFrom === null && (active === primary || active === secondary || active === tertiary || active === entry)) {
+      focusFrom = { node: active, action: actionOf(active) };
+    }
+    draw();
+    if (busy || focusFrom === null) return;
+    var from = focusFrom;
+    focusFrom = null;
+    active = document.activeElement;
+    if (active && active !== document.body && active !== from.node) return;
+    if (shown(from.node) && !from.node.disabled && actionOf(from.node) === from.action) {
+      if (active !== from.node) from.node.focus();
+    } else if (shown(card)) {
+      heading.focus();
+    } else if (shown(entry)) {
+      entry.focus();
+    }
+  }
+
+  function draw() {
     var view = lastView || { status: "idle" };
     var status = view.status;
+    var works = view.works || 0;
     var showCard = status !== "idle" || mode === "confirm-start";
     place(showCard);
     root.hidden = !showCard && !startable;
     entry.hidden = showCard;
     entryHelp.hidden = showCard;
+    entryHelp.textContent = web
+      ? "Trace reads every page of your AO3 History, then you add the stories to your Library."
+      : "Trace reads every page of your AO3 History, then you pick what to add in Trace.";
     entry.disabled = busy;
+    if (addStoriesLead) addStoriesLead.textContent = web ? "Bring in stories you’ve already read." : addStoriesLeadText;
+    if (web) heading.tabIndex = -1;
+    else heading.removeAttribute("tabindex");
     card.hidden = !showCard;
+    steps.hidden = !web;
     track.hidden = true;
     lineOne.hidden = false;
     lineTwo.hidden = true;
+    lineThree.hidden = true;
+    quiet.hidden = true;
+    hintOne.hidden = true;
+    hintTwo.hidden = true;
     actions.dataset.slots = "fixed";
-    yearLine.hidden = true;
     noteLine.hidden = !note;
     noteLine.textContent = note;
     if (!showCard) return;
+    setStep(readStep, status === "finished" ? "done" : "current");
+    setStep(addStep, status === "finished" ? "current" : "next");
 
+    if (mode === "confirm-delete" && web) {
+      var sent = status === "finished" && typeof view.handedOffAt === "number";
+      var onWeb = sent || (typeof view.sentToWebAt === "number" && Date.now() - view.sentToWebAt < WEB_COPY_KEPT_MS);
+      var found = "The " + plural(works, "story", "stories") + (status === "finished" ? " Trace found" : " Trace has read so far");
+      heading.textContent = sent ? "Remove your History from the extension?" : "Cancel the import?";
+      lineOne.textContent = works === 0 ? KEEP_INSIDE
+        : onWeb ? found + " will be removed from the extension. " + WEB_COPY_STAYS
+        : found + " will be removed from this browser. " + KEEP_INSIDE;
+      setButton(primary, sent ? "Remove from the extension" : "Cancel the import", "delete", "warning");
+      setButton(secondary, "", "");
+      setButton(tertiary, sent ? "Keep" : "Keep the import", "keep");
+      return;
+    }
     if (mode === "confirm-delete") {
       var finished = status === "finished";
       heading.textContent = finished ? "Clear your History from " + DEVICE + "?" : "Delete what Trace found?";
-      lineOne.textContent = plural(view.works || 0, "story", "stories") + " from your History will be removed from " + DEVICE + ". Nothing in your Library changes.";
-      setButton(primary, deleteLabel(finished ? "Clear" : "Delete", view.works || 0), "delete", "warning");
+      lineOne.textContent = plural(works, "story", "stories") + " from your History will be removed from " + DEVICE + ". Nothing in your Library changes.";
+      setButton(primary, deleteLabel(finished ? "Clear" : "Delete", works), "delete", "warning");
       setButton(secondary, "", "");
       setButton(tertiary, "Keep", "keep");
+      return;
+    }
+    if (status === "idle" && web) {
+      heading.textContent = "Bring your AO3 History into Trace";
+      lineOne.textContent = "Trace reads your History list on AO3, page by page. Nothing on AO3 changes. When it’s done, you add the stories to your Library.";
+      setButton(primary, busy ? "Starting…" : "Start", "start");
+      hintOne.textContent = (pageMs === null ? "" : "500 stories take about " + about(500 / STORIES_PER_PAGE * pageMs) + ". ") +
+        "Keep this tab open in front of you while it works.";
+      hintOne.hidden = false;
+      hintTwo.textContent = "Only you can see your AO3 History in Trace. It stays in this browser until you add it to your Library.";
+      hintTwo.hidden = false;
+      setButton(secondary, "", "");
+      setButton(tertiary, "Not now", "not_now");
       return;
     }
     if (status === "idle") {
@@ -298,68 +442,110 @@
       setButton(tertiary, "Not now", "not_now");
       return;
     }
-    if (handoff && handoff.year !== (status === "running")) handoff = null;
+    if (handoff && status === "running") handoff = null;
     // Once finished, a full track says nothing, so it goes.
     track.hidden = (view.pagesRead || 0) === 0 || status === "finished";
     var total = typeof view.totalPages === "number" ? view.totalPages : 0;
     var share = status === "finished" ? 1 : total > 0 ? Math.min(1, (view.pagesRead || 0) / total) : 0;
     fill.style.width = Math.round(share * 1000) / 10 + "%";
+    var waiting = status === "running" && view.waitingFor && WAITING[view.waitingFor];
+    var waitingLine = !waiting ? "" : view.waitingFor === "slow_down"
+      ? waiting + about(Math.max(0, (view.waitingUntil || 0) - Date.now())) + "."
+      : waiting;
+    var hasTimeLeft = typeof view.remainingMs === "number" && (view.pagesRead || 0) > 0;
+    if (status === "running" && web) {
+      heading.textContent = "Reading your AO3 History";
+      lineOne.textContent = total > 0
+        ? "Page " + Math.min((view.pagesRead || 0) + 1, total) + " of " + total
+        : progressLine(view);
+      lineTwo.textContent = waitingLine || (hasTimeLeft ? timeLeft(view.remainingMs) : "");
+      lineTwo.hidden = !lineTwo.textContent;
+      lineThree.textContent = KEEP_TAB + (total > LONG_HISTORY_PAGES ? FINISH_LATER : "");
+      lineThree.hidden = false;
+      setButton(primary, "", "");
+      setButton(secondary, "Pause", "pause");
+      setButton(tertiary, "Cancel the import", "ask_delete", "warning");
+      return;
+    }
     if (status === "running") {
       heading.textContent = "Reading your History";
       lineOne.textContent = progressLine(view);
-      var waiting = view.waitingFor && WAITING[view.waitingFor];
-      if (waiting) {
-        lineTwo.textContent = view.waitingFor === "slow_down"
-          ? waiting + about(Math.max(0, (view.waitingUntil || 0) - Date.now())) + "."
-          : waiting;
-      } else if (typeof view.remainingMs === "number" && (view.pagesRead || 0) > 0) {
-        lineTwo.textContent = "About " + about(view.remainingMs) + " left. " + STAY;
-      } else {
-        lineTwo.textContent = STAY;
-      }
+      lineTwo.textContent = waitingLine || (hasTimeLeft ? "About " + about(view.remainingMs) + " left. " + STAY : STAY);
       lineTwo.hidden = false;
-      var year = /^\d{4}-01-01$/.test(view.yearFirst || "") ? view.yearFirst.slice(0, 4) : null;
-      if (year) {
-        yearLine.textContent = handoff
-          ? "Your " + year + " stories are open in Trace. If Trace didn’t open, tap Open in Trace."
-          : "Your " + year + " stories are ready. You can review them now; Trace reads the rest of your History when you’re back on this tab.";
-        yearLine.hidden = false;
-      }
-      setButton(primary, year ? (handoff ? "Open in Trace" : busy && busyAction === "review_year" ? "Preparing…" : "Review " + year + " in Trace") : "",
-        handoff ? "open" : "review_year");
+      setButton(primary, "", "");
       setButton(secondary, "Pause", "pause");
       setButton(tertiary, "Stop and delete…", "ask_delete", "warning");
       return;
     }
     if (status === "paused") {
       var reason = view.reason === "paused_by_you" ? null : PAUSED[view.reason] || [CANT_READ, true];
+      var resumable = reason === null || reason[1];
       heading.textContent = "Paused";
+      lineTwo.textContent = plural(works, "story", "stories") + " found so far.";
+      lineTwo.hidden = !works;
+      if (web) {
+        var adding = busy && busyAction === "review" ? "Preparing…" : null;
+        lineOne.textContent = reason !== null ? PAUSED_WEB[view.reason] || reason[0]
+          : works ? "Trace has found " + plural(works, "story", "stories") + " so far. Press Carry on to pick up from here."
+          : "Trace hasn’t found any stories yet. Press Carry on to pick up from here.";
+        if (reason === null) lineTwo.hidden = true;
+        if (resumable) {
+          setButton(primary, busy && busyAction === "resume" ? "Carrying on…" : "Carry on", "resume");
+          // When AO3 or the connection stopped the read, what it found can still go to Trace.
+          setButton(secondary, reason !== null && works ? adding || (handoff ? "Continue in Trace" : "Add what Trace has found so far") : "",
+            handoff ? "open" : "review", null, "tertiary");
+        } else {
+          setButton(primary, works ? adding || "Continue in Trace" : "", handoff ? "open" : "review");
+          setButton(secondary, "", "");
+        }
+        setButton(tertiary, "Cancel the import", "ask_delete", "warning");
+        return;
+      }
       lineOne.textContent = reason === null
         ? "Paused on page " + ((view.pagesRead || 0) + 1) + ". Your stories so far are kept."
         : reason[0];
-      lineTwo.textContent = plural(view.works || 0, "story", "stories") + " found so far.";
-      lineTwo.hidden = !view.works;
-      setButton(primary, view.works ? (handoff ? "Open in Trace" : "Review what it found") : "", handoff ? "open" : "review");
-      setButton(secondary, reason === null || reason[1] ? (busy && busyAction === "resume" ? "Continuing…" : "Continue") : "", "resume");
+      setButton(primary, works ? (handoff ? "Open in Trace" : "Review what it found") : "", handoff ? "open" : "review");
+      setButton(secondary, resumable ? (busy && busyAction === "resume" ? "Continuing…" : "Continue") : "", "resume");
       setButton(tertiary, "Stop and delete…", "ask_delete", "warning");
       return;
     }
     if (typeof view.handedOffAt === "number") {
       // Handed to Trace: one line, until it's cleared here or after 7 days.
-      heading.textContent = "History sent to Trace · " + plural(view.works || 0, "story", "stories");
+      heading.textContent = (web ? "Ready in Trace · " : "History sent to Trace · ") + plural(works, "story", "stories");
       lineOne.hidden = true;
       actions.dataset.slots = "inline";
-      setButton(primary, busy && busyAction === "review" ? "Preparing…" : "Review again", handoff ? "open" : "review", null, "tertiary");
+      var preparing = busy && busyAction === "review" ? "Preparing…" : null;
+      setButton(primary, preparing || (web ? "Continue in Trace" : "Review again"), handoff ? "open" : "review", null, "tertiary");
       setButton(secondary, "", "");
-      setButton(tertiary, "Clear", "ask_delete", "warning");
+      setButton(tertiary, web ? "Remove from the extension" : "Clear", "ask_delete", "warning");
       return;
     }
-    heading.textContent = "Your History is ready";
     var skipped = [];
     if (view.later) skipped.push(plural(view.later, "marked for later", "marked for later"));
     if (view.deleted) skipped.push(plural(view.deleted, "deleted story left out", "deleted stories left out"));
     if (view.unreadable) skipped.push(plural(view.unreadable, "row Trace couldn’t read", "rows Trace couldn’t read"));
-    lineOne.textContent = plural(view.works || 0, "story", "stories") + " found." + (skipped.length ? " " + skipped.join(" · ") + "." : "");
+    if (web && works === 0) {
+      heading.textContent = "No stories found";
+      lineOne.textContent = PAUSED.history_empty[0];
+      setButton(primary, "", "");
+      setButton(secondary, "", "");
+      setButton(tertiary, "Cancel the import", "ask_delete", "warning");
+      return;
+    }
+    if (web) {
+      heading.textContent = plural(works, "story", "stories") + " found";
+      lineOne.textContent = "Trace has finished reading. Next, add " + (works === 1 ? "it" : "them") + " to your Library.";
+      lineTwo.textContent = "Getting your History ready for Trace…";
+      lineTwo.hidden = !busy;
+      quiet.textContent = skipped.join(" · ") + ".";
+      quiet.hidden = !skipped.length;
+      setButton(primary, !handoff && busy ? "Preparing…" : "Continue in Trace", handoff ? "open" : "review");
+      setButton(secondary, "", "");
+      setButton(tertiary, "Cancel the import", "ask_delete", "warning");
+      return;
+    }
+    heading.textContent = "Your History is ready";
+    lineOne.textContent = plural(works, "story", "stories") + " found." + (skipped.length ? " " + skipped.join(" · ") + "." : "");
     lineTwo.textContent = handoff
       ? "Ready in Trace. If Trace didn’t open, tap Open in Trace."
       : busy ? "Getting your History ready for Trace…" : "You pick what to add when you review it in Trace.";
@@ -401,6 +587,8 @@
       if (!reply || reply.ok !== true) return;
       lastView = reply.view || null;
       startable = reply.startable === true;
+      web = reply.web === true;
+      pageMs = typeof reply.pageMs === "number" && reply.pageMs > 0 ? reply.pageMs : null;
       if (mode === "confirm-start" && lastView && lastView.status !== "idle") mode = "auto";
       render();
     }, function () {});

@@ -30,6 +30,8 @@ function view(overrides = {}) {
   };
 }
 
+const onComputer = (state, extra = {}) => ({ ok: true, view: state, startable: true, web: true, pageMs: 8_000, ...extra });
+
 function sheet({ readerView = true, replies = {}, userAgent = null } = {}) {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
     <div id="popup-earned-extras" ${readerView ? "" : "hidden"}><button id="popup-earned-settings-row">Settings</button></div>
@@ -61,7 +63,9 @@ function sheet({ readerView = true, replies = {}, userAgent = null } = {}) {
     target.click();
     await flush(window);
   };
-  return { window, sent, $, buttons, text, click, visible };
+  const steps = () => [...window.document.querySelectorAll(".popup-history-steps li")].filter(visible).map((node) =>
+    [...node.children].filter(visible).map((part) => part.textContent).join(" ") + (node.getAttribute("aria-current") ? " (current)" : ""));
+  return { window, sent, $, buttons, text, click, visible, steps };
 }
 
 test("offers the import where it can start and asks once first", async () => {
@@ -197,26 +201,26 @@ test("Review in Trace opens the History in the app", async () => {
   assert.deepEqual(opened, [link, link]);
 });
 
-test("on a computer, Review in Trace opens only the review page", async () => {
+test("on a computer, Continue in Trace opens only Trace's import page", async () => {
   const handoffID = "00000000-0000-4000-8000-0000000000aa";
   const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
   const page = `https://www.tracefiction.test/import/history#handoff=${handoffID}`;
   const run = async (url) => {
-    const s = sheet({ replies: { status: { ok: true, view: finished, startable: true },
+    const s = sheet({ replies: { status: onComputer(finished),
       review: { ok: true, view: finished, handoff: { handoffID, expiresAtMs: Date.now() + 60_000, url } } } });
     s.window.TRACE_EXTENSION_WEB_ORIGIN = "https://www.tracefiction.test";
     const tabs = [], apps = [];
     s.window.browser.tabs.create = async (details) => { tabs.push(details.url); };
     s.window.openTraceApp = (link) => apps.push(link);
     await flush(s.window);
-    await s.click("Review in Trace");
+    await s.click("Continue in Trace");
     return { s, tabs, apps };
   };
   const desk = await run(page);
-  assert.deepEqual(desk.tabs, [page], "Trace's review page opens");
+  assert.deepEqual(desk.tabs, [page], "Trace's import page opens");
   assert.deepEqual(desk.apps, [], "no app link on a computer");
-  await desk.s.click("Open in Trace");
-  assert.deepEqual(desk.tabs, [page, page], "and opens again from Open in Trace");
+  await desk.s.click("Continue in Trace");
+  assert.deepEqual(desk.tabs, [page, page], "and opens again from Continue in Trace");
   const elsewhere = await run(`https://evil.example/import/history#handoff=${handoffID}`);
   assert.deepEqual(elsewhere.tabs, [], "a page off Trace's site is never opened");
 });
@@ -234,65 +238,296 @@ test("a paused run can review what it found so far", async () => {
   await flush(failing.window);
   await failing.click("Review what it found");
   assert.ok(failing.text().includes("Trace couldn’t pass your History to the app. Open Trace to check you’re connected, then try again."));
-  const onComputer = sheet({
+  const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
+  const desk = sheet({
     replies: {
-      status: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }), startable: true },
-      review: { ok: false, error: "history_handoff_unavailable", web: true, view: view({ status: "paused", reason: "paused_by_you" }) },
+      status: onComputer(finished),
+      review: { ok: false, error: "history_handoff_unavailable", web: true, view: finished },
     },
   });
-  await flush(onComputer.window);
-  await onComputer.click("Review what it found");
-  assert.ok(onComputer.text().includes("Trace couldn’t open your History in Trace. Check Trace is connected, then try again."),
+  await flush(desk.window);
+  await desk.click("Continue in Trace");
+  assert.ok(desk.text().includes("Trace couldn’t open your History. Check Trace is connected, then try again."),
     "a computer has no app to pass it to");
 });
 
-test("on a computer, the year is reviewable once past 1 January", async () => {
-  const handoffID = "00000000-0000-4000-8000-0000000000ac";
-  const page = `https://www.tracefiction.test/import/history#handoff=${handoffID}`;
+test("on a computer, the two steps and the words before starting", async () => {
+  const s = sheet({ replies: { status: onComputer({ status: "idle" }), start: { ok: true, view: view({ pagesRead: 0, works: 0, totalPages: null, remainingMs: null }) } } });
+  await flush(s.window);
+  assert.deepEqual(s.buttons(), ["Import your whole History"]);
+  assert.deepEqual(s.text(), ["Trace reads every page of your AO3 History, then you add the stories to your Library."]);
+  s.$("#popup-history-entry").focus();
+  await s.click("Import your whole History");
+  assert.deepEqual(s.steps(), ["1 Read your History (current)", "2 Add to Library"]);
+  assert.deepEqual(s.text(), [
+    "Bring your AO3 History into Trace",
+    "Trace reads your History list on AO3, page by page. Nothing on AO3 changes. When it’s done, you add the stories to your Library.",
+    "500 stories take about 3 minutes. Keep this tab open in front of you while it works.",
+    "Only you can see your AO3 History in Trace. It stays in this browser until you add it to your Library.",
+  ]);
+  assert.deepEqual(s.buttons(), ["Start", "Not now"]);
+  assert.equal(s.window.document.activeElement, s.$("#popup-history-heading"), "the button the reader pressed is gone, so focus goes to the heading");
+  const style = [...s.window.document.querySelectorAll("style")].map((node) => node.textContent).join("");
+  assert.match(style, /#popup-history-heading:focus\{outline:none\}/, "like the popup's other headings that take focus");
+  s.$("#popup-history [data-action='not_now']").focus();
+  await s.click("Not now");
+  assert.equal(s.window.document.activeElement, s.$("#popup-history-entry"));
+  await s.click("Import your whole History");
+  await s.click("Start");
+  assert.deepEqual(s.sent.filter((m) => m.action === "start").map((m) => m.tabId), [TAB]);
+  assert.equal(s.$("#popup-history-heading").textContent, "Reading your AO3 History");
+});
+
+test("on iPhone, focus stays where it was", async () => {
+  const s = sheet({
+    replies: {
+      status: { ok: true, view: view(), startable: true },
+      pause: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }) },
+    },
+  });
+  await flush(s.window);
+  const pause = s.$("#popup-history [data-action='pause']");
+  pause.focus();
+  await s.click("Pause");
+  assert.equal(s.$("#popup-history-heading").hasAttribute("tabindex"), false);
+  assert.notEqual(s.window.document.activeElement, s.$("#popup-history-heading"));
+  assert.equal(s.window.document.activeElement, pause, "still the button that was pressed");
+});
+
+test("Add stories doesn't promise a pick on a computer", async () => {
+  const run = async (web, userAgent, touchPoints = 0) => {
+    const dom = new JSDOM(`<!doctype html><html><head></head><body>
+      <div id="popup-add-stories"><p id="popup-add-stories-lead">Bring in stories you’ve already read. You pick what to add in Trace.</p>
+      <div id="popup-add-stories-list"></div></div><div class="popup-actions"></div>
+    </body></html>`, { runScripts: "outside-only", url: "safari-web-extension://trace-test/popup.html" });
+    windows.push(dom.window);
+    Object.defineProperty(dom.window.navigator, "userAgent", { value: userAgent });
+    Object.defineProperty(dom.window.navigator, "maxTouchPoints", { value: touchPoints });
+    dom.window.browser = {
+      runtime: { async sendMessage() { return { ok: true, view: { status: "idle" }, startable: true, web }; } },
+      tabs: { async query() { return [{ id: TAB }]; } },
+    };
+    dom.window.eval(PANEL);
+    await flush(dom.window);
+    return dom.window.document.getElementById("popup-add-stories-lead").textContent;
+  };
+  const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+  assert.equal(await run(true, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"),
+    "Bring in stories you’ve already read.");
+  assert.equal(await run(false, mac), "Bring in stories you’ve already read. You pick what to add in Trace.", "Safari on a Mac hands it to the app");
+  assert.equal(await run(false, mac, 5), "Bring in stories you’ve already read. You pick what to add in Trace.", "and so does an iPad asking for the desktop site");
+});
+
+test("on a computer, reading has no year to review", async () => {
   const reading = view({ through: "2025-12-30", yearFirst: "2026-01-01" });
-  let status = reading;
-  const s = sheet({ replies: { status: () => ({ ok: true, view: status, startable: true }),
-    review_year: { ok: true, view: reading, handoff: { handoffID, expiresAtMs: Date.now() + 60_000, url: page } },
-    review: () => ({ ok: true, view: status, handoff: { handoffID: "00000000-0000-4000-8000-0000000000ad", expiresAtMs: Date.now() + 60_000,
-      url: "https://www.tracefiction.test/import/history#handoff=00000000-0000-4000-8000-0000000000ad" } }) } });
+  const s = sheet({ replies: { status: onComputer(reading) } });
+  await flush(s.window);
+  assert.deepEqual(s.steps(), ["1 Read your History (current)", "2 Add to Library"]);
+  assert.deepEqual(s.text(), [
+    "Reading your AO3 History",
+    "Page 12 of 31",
+    "About 3 minutes left",
+    "Keep this tab in front of you. If you switch to another, Trace waits, then carries on when you come back.",
+  ]);
+  assert.deepEqual(s.buttons(), ["Pause", "Cancel the import"]);
+  assert.equal(s.$("#popup-history [data-action='ask_delete']").dataset.emphasis, "tertiary");
+
+  const long = sheet({ replies: { status: onComputer(view({ pagesRead: 40, totalPages: 71, remainingMs: 20_000 })) } });
+  await flush(long.window);
+  assert.deepEqual(long.text().slice(1), [
+    "Page 41 of 71",
+    "Less than a minute left",
+    "Keep this tab in front of you. If you switch to another, Trace waits, then carries on when you come back. You can also pause and finish another day.",
+  ]);
+  const unknown = sheet({ replies: { status: onComputer(view({ pagesRead: 0, totalPages: null, works: 0, remainingMs: null })) } });
+  await flush(unknown.window);
+  assert.deepEqual(unknown.text().slice(1, 2), ["Page 1 · 0 stories so far"]);
+});
+
+test("on a computer, a long time left is in hours", async () => {
+  const left = async (remainingMs) => {
+    const s = sheet({ replies: { status: onComputer(view({ pagesRead: 1, totalPages: 5_000, remainingMs })) } });
+    await flush(s.window);
+    return s.text()[2];
+  };
+  assert.equal(await left(90 * 60_000), "About 90 minutes left");
+  assert.equal(await left(95 * 60_000), "About 2 hours left");
+  assert.equal(await left(11 * 3_600_000), "About 11 hours left");
+});
+
+test("on a computer, Pause and Carry on", async () => {
+  let release = null;
+  const s = sheet({
+    replies: {
+      status: onComputer(view()),
+      pause: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }) },
+      resume: () => new Promise((resolve) => { release = () => resolve({ ok: true, view: view() }); }),
+    },
+  });
+  await flush(s.window);
+  s.$("#popup-history [data-action='pause']").focus();
+  await s.click("Pause");
+  assert.equal(s.$("#popup-history-heading").textContent, "Paused");
+  assert.deepEqual(s.text().slice(1), ["Trace has found 214 stories so far. Press Carry on to pick up from here."]);
+  assert.deepEqual(s.buttons(), ["Carry on", "Cancel the import"], "nothing to add partway when the reader paused");
+  assert.equal(s.window.document.activeElement, s.$("#popup-history-heading"), "Pause doesn't become Carry on under the reader's focus");
+  await s.click("Carry on");
+  assert.deepEqual(s.buttons(), ["Carrying on…", "Cancel the import"]);
+  release();
+  await flush(s.window);
+  assert.equal(s.$("#popup-history-heading").textContent, "Reading your AO3 History");
+
+  const early = sheet({ replies: { status: onComputer(view({ status: "paused", reason: "paused_by_you", pagesRead: 0, works: 0 })) } });
+  await flush(early.window);
+  assert.deepEqual(early.text().slice(1), ["Trace hasn’t found any stories yet. Press Carry on to pick up from here."]);
+
+  const signedOut = sheet({ replies: { status: onComputer(view({ status: "paused", reason: "signed_out" })) } });
+  await flush(signedOut.window);
+  assert.deepEqual(signedOut.text().slice(1), ["Sign in to AO3 in this tab, then press Carry on.", "214 stories found so far."]);
+  const words = async (reason) => {
+    const paused = sheet({ replies: { status: onComputer(view({ status: "paused", reason })) } });
+    await flush(paused.window);
+    return paused.text()[1];
+  };
+  assert.equal(await words("server_error"), "AO3 isn’t answering properly right now. Try Carry on again later.");
+  assert.equal(await words("retry_later"), "AO3 asked Trace to wait a while. Try Carry on again later; Trace waits until AO3 is ready.");
+  assert.equal(await words("storage_full"), "This browser has no room to keep more. Free some space, then press Carry on.");
+  const limit = sheet({ replies: { status: onComputer(view({ status: "paused", reason: "page_limit" })) } });
+  await flush(limit.window);
+  assert.deepEqual(limit.buttons(), ["Continue in Trace", "Cancel the import"], "nothing to carry on, but what it found can still go to Trace");
+});
+
+test("on a computer, a read AO3 stopped can still add what it found", async () => {
+  const handoffID = "00000000-0000-4000-8000-0000000000af";
+  const stopped = view({ status: "paused", reason: "server_error" });
+  const s = sheet({ replies: { status: onComputer(stopped),
+    review: { ok: true, view: { ...stopped, sentToWebAt: Date.now() }, handoff: { handoffID, expiresAtMs: Date.now() + 60_000,
+      url: `https://www.tracefiction.test/import/history#handoff=${handoffID}` } } } });
   s.window.TRACE_EXTENSION_WEB_ORIGIN = "https://www.tracefiction.test";
   const tabs = [];
   s.window.browser.tabs.create = async (details) => { tabs.push(details.url); };
   await flush(s.window);
-  assert.equal(s.$("#popup-history-heading").textContent, "Reading your History");
-  assert.equal(s.text()[3], "Your 2026 stories are ready. You can review them now; Trace reads the rest of your History when you’re back on this tab.");
-  assert.deepEqual(s.buttons(), ["Review 2026 in Trace", "Pause", "Stop and delete…"]);
-  const acted = () => s.sent.map((message) => message.action).filter((action) => action !== "status");
-  await s.click("Review 2026 in Trace");
-  assert.deepEqual(acted(), ["review_year"]);
-  assert.deepEqual(tabs, [page]);
-  assert.equal(s.text()[3], "Your 2026 stories are open in Trace. If Trace didn’t open, tap Open in Trace.");
-  assert.deepEqual(s.buttons(), ["Open in Trace", "Pause", "Stop and delete…"]);
-  status = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null, through: "2019-03-17", yearFirst: null });
-  s.window.__traceAo3HistoryImportPanel.refresh();
+  assert.deepEqual(s.buttons(), ["Carry on", "Add what Trace has found so far", "Cancel the import"]);
+  assert.equal(s.$("#popup-history [data-action='review']").dataset.emphasis, "tertiary", "quietly, below Carry on");
+  await s.click("Add what Trace has found so far");
+  assert.equal(tabs.length, 1);
+  assert.deepEqual(s.buttons(), ["Carry on", "Continue in Trace", "Cancel the import"]);
+  await s.click("Cancel the import");
+  assert.deepEqual(s.text().slice(1),
+    ["The 214 stories Trace has read so far will be removed from the extension. The copy on Trace’s import page stays for 7 days, or until you add it."]);
+  assert.deepEqual(s.buttons(), ["Cancel the import", "Keep the import"]);
+
+  const empty = sheet({ replies: { status: onComputer(view({ status: "paused", reason: "server_error", works: 0 })) } });
+  await flush(empty.window);
+  assert.deepEqual(empty.buttons(), ["Carry on", "Cancel the import"]);
+});
+
+test("on a computer, Cancel the import asks first", async () => {
+  const s = sheet({
+    replies: {
+      status: onComputer(view()),
+      delete: { ok: true, view: { status: "idle" }, startable: true },
+    },
+  });
   await flush(s.window);
-  assert.deepEqual(s.buttons(), ["Review in Trace", "Clear from this device"]);
-  await s.click("Review in Trace");
-  assert.deepEqual(acted(), ["review_year", "review"]);
-  assert.deepEqual(s.buttons(), ["Open in Trace", "Clear from this device"]);
+  s.$("#popup-history [data-action='ask_delete']").focus();
+  await s.click("Cancel the import");
+  assert.equal(s.$("#popup-history-heading").textContent, "Cancel the import?");
+  assert.deepEqual(s.text().slice(1), ["The 214 stories Trace has read so far will be removed from this browser. Nothing in your Library or on AO3 changes."]);
+  assert.deepEqual(s.buttons(), ["Cancel the import", "Keep the import"]);
+  assert.equal(s.$("#popup-history [data-action='delete']").dataset.tone, "warning");
+  assert.equal(s.window.document.activeElement, s.$("#popup-history-heading"), "a second press doesn't cancel");
+  assert.equal(s.sent.some((m) => m.action === "delete"), false);
+  await s.click("Keep the import");
+  assert.equal(s.$("#popup-history-heading").textContent, "Reading your AO3 History");
+  await s.click("Cancel the import");
+  await s.click("Cancel the import");
+  assert.equal(s.sent.some((m) => m.action === "delete"), true);
+  assert.deepEqual(s.buttons(), ["Import your whole History"]);
 
-  const paused = sheet({ replies: { status: { ok: true, view: reading, startable: true },
-    review_year: { ok: true, view: reading, handoff: { handoffID, expiresAtMs: Date.now() + 60_000, url: page } },
-    pause: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }) } } });
-  paused.window.TRACE_EXTENSION_WEB_ORIGIN = "https://www.tracefiction.test";
-  paused.window.browser.tabs.create = async () => {};
-  await flush(paused.window);
-  await paused.click("Review 2026 in Trace");
-  await paused.click("Pause");
-  assert.deepEqual(paused.buttons(), ["Review what it found", "Continue", "Stop and delete…"]);
+  const nothing = sheet({ replies: { status: onComputer(view({ status: "paused", reason: "history_off", pagesRead: 0, works: 0 })) } });
+  await flush(nothing.window);
+  await nothing.click("Cancel the import");
+  assert.deepEqual(nothing.text().slice(1), ["Nothing in your Library or on AO3 changes."]);
+});
 
-  const before = sheet({ replies: { status: { ok: true, view: view({ through: "2026-03-02", yearFirst: null }), startable: true } } });
-  await flush(before.window);
-  assert.deepEqual(before.buttons(), ["Pause", "Stop and delete…"], "not before the year is all kept, and never on iPhone");
+test("on a computer, the words when something fails", async () => {
+  const full = sheet({ replies: { status: onComputer({ status: "idle" }), start: { ok: false, error: "storage_full", view: { status: "idle" } } } });
+  await flush(full.window);
+  await full.click("Import your whole History");
+  await full.click("Start");
+  assert.ok(full.text().includes("This browser has no room to keep your History."));
+  const silent = sheet({ replies: { status: onComputer(view()), pause: () => Promise.reject(new Error("gone")) } });
+  await flush(silent.window);
+  await silent.click("Pause");
+  assert.ok(silent.text().includes("Trace didn’t answer. Close and reopen this popup."));
+});
+
+test("on a computer, a finished read goes on to Add to Library", async () => {
+  const handoffID = "00000000-0000-4000-8000-0000000000ae";
+  const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, later: 2, deleted: 11, unreadable: 2, remainingMs: null });
+  let status = finished;
+  const s = sheet({
+    replies: {
+      status: () => onComputer(status),
+      review: () => {
+        status = { ...finished, handedOffAt: Date.now(), sentToWebAt: Date.now() };
+        return { ok: true, view: status, handoff: { handoffID, expiresAtMs: Date.now() + 60_000,
+          url: `https://www.tracefiction.test/import/history#handoff=${handoffID}` } };
+      },
+      delete: () => {
+        status = { status: "idle" };
+        return { ok: true, view: status, startable: true };
+      },
+    },
+  });
+  s.window.TRACE_EXTENSION_WEB_ORIGIN = "https://www.tracefiction.test";
+  s.window.browser.tabs.create = async () => {};
+  await flush(s.window);
+  assert.deepEqual(s.steps(), ["✓ Read your History , done", "2 Add to Library (current)"]);
+  assert.deepEqual(s.text(), [
+    "588 stories found",
+    "Trace has finished reading. Next, add them to your Library.",
+    "2 marked for later · 11 deleted stories left out · 2 rows Trace couldn’t read.",
+  ]);
+  assert.deepEqual(s.buttons(), ["Continue in Trace", "Cancel the import"]);
+  await s.click("Cancel the import");
+  assert.equal(s.text()[1], "The 588 stories Trace found will be removed from this browser. Nothing in your Library or on AO3 changes.");
+  await s.click("Keep the import");
+  await s.click("Continue in Trace");
+  assert.equal(s.$("#popup-history-heading").textContent, "Ready in Trace · 588 stories");
+  assert.deepEqual(s.buttons(), ["Continue in Trace", "Remove from the extension"]);
+  await s.click("Remove from the extension");
+  assert.equal(s.$("#popup-history-heading").textContent, "Remove your History from the extension?");
+  assert.deepEqual(s.text().slice(1),
+    ["The 588 stories Trace found will be removed from the extension. The copy on Trace’s import page stays for 7 days, or until you add it."]);
+  assert.deepEqual(s.buttons(), ["Remove from the extension", "Keep"]);
+  await s.click("Remove from the extension");
+  assert.equal(s.sent.some((m) => m.action === "delete"), true);
+
+  const one = sheet({ replies: { status: onComputer(view({ status: "finished", reason: "reached_last_page", pagesRead: 1, totalPages: 1, works: 1, remainingMs: null })) } });
+  await flush(one.window);
+  assert.deepEqual(one.text(), ["1 story found", "Trace has finished reading. Next, add it to your Library."]);
+
+  const none = sheet({ replies: { status: onComputer(view({ status: "finished", reason: "reached_last_page", pagesRead: 1, totalPages: 1, works: 0, remainingMs: null })) } });
+  await flush(none.window);
+  assert.deepEqual(none.text(), ["No stories found", "Your AO3 History is empty or turned off. You can turn it on in AO3’s Preferences."]);
+  assert.deepEqual(none.buttons(), ["Cancel the import"], "nothing to add");
+});
+
+test("on iPhone, a year ready mid-read changes nothing", async () => {
+  const s = sheet({
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    replies: { status: { ok: true, view: view({ through: "2025-12-30", yearFirst: "2026-01-01" }), startable: true, web: false } },
+  });
+  await flush(s.window);
+  assert.deepEqual(s.steps(), [], "no steps: the app has its own");
+  assert.equal(s.$("#popup-history-heading").textContent, "Reading your History");
+  assert.deepEqual(s.buttons(), ["Pause", "Stop and delete…"]);
 });
 
 test("History buttons are the popup's own ladder, in fixed slots", async () => {
-  const s = sheet({ replies: { status: { ok: true, view: view({ through: "2025-12-30", yearFirst: "2026-01-01" }), startable: true } } });
+  const s = sheet({ replies: { status: { ok: true, view: view({ status: "paused", reason: "paused_by_you" }), startable: true } } });
   await flush(s.window);
   const slots = [...s.window.document.querySelectorAll(".popup-history-buttons button")];
   assert.deepEqual(slots.map((node) => [node.className, node.dataset.emphasis, node.dataset.tone ?? null]), [
@@ -489,25 +724,116 @@ test("reading bar shows progress and its Pause stops the loop", async () => {
   }
 });
 
-test("reading bar says when the year is ready, and Review sends it", async () => {
+test("the reading bar offers no year partway through", async () => {
   const year = view({ through: "2025-12-30", yearFirst: "2026-01-01" });
-  const page = ao3Page([{ wait: 600_000, view: year }, { ok: true, view: year }, { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  for (const web of [false, true]) {
+    const page = ao3Page([{ wait: 600_000, view: year }]);
+    try {
+      ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, web);
+      await settle();
+      const shown = bar(page.window);
+      assert.deepEqual([shown.title, shown.line, shown.button.textContent, shown.close],
+        web ? ["Reading your AO3 History", "Page 12 of 31 · About 3 minutes left", "Pause", null]
+          : ["Reading your History", "Page 12 of 31 · 214 stories", "Pause", null]);
+      shown.button.click();
+      await settle();
+      assert.equal(globalThis.__traceAo3HistoryImportLoopV1, undefined);
+    } finally {
+      page.restore();
+    }
+  }
+});
+
+test("on a computer, the bar uses the popup's words", async () => {
+  const paused = ao3Page([{ stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
   try {
-    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000);
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    const shown = bar(paused.window);
+    assert.deepEqual([shown.title, shown.line, shown.button],
+      ["Paused", "Trace has found 214 stories so far. To carry on, click the Trace button in your browser’s toolbar.", null]);
+  } finally {
+    paused.restore();
+  }
+  const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
+  const page = ao3Page([{ stop: true, view: finished }, { ok: true, view: { ...finished, handedOffAt: 1 } }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
     await settle();
     let shown = bar(page.window);
-    assert.deepEqual([shown.title, shown.line, shown.button.textContent, shown.button.dataset.emphasis],
-      ["Your 2026 stories are ready", "Still reading: page 12 of 31.", "Review", "primary"]);
-    assert.ok(shown.close, "and a small × to hide it");
-    assert.equal(shown.track, true, "still reading, so the track stays");
+    assert.deepEqual([shown.title, shown.line, shown.button.textContent], ["588 stories found", "Next, add them to your Library.", "Continue in Trace"]);
     tap(shown.button);
     await settle();
-    assert.deepEqual(page.sent.map((m) => m.action), ["tab_tick", "tab_review"]);
     shown = bar(page.window);
-    assert.deepEqual([shown.title, shown.button.textContent], ["Your 2026 stories are in Trace", "Pause"]);
+    assert.deepEqual([shown.title, shown.line, shown.button], ["Ready in Trace", "Next, add your 588 stories to your Library.", null]);
+  } finally {
+    page.restore();
+  }
+  const refused = ao3Page([{ stop: true, view: finished }, { ok: false, error: "history_handoff_unavailable", view: finished }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    tap(bar(refused.window).button);
+    await settle();
+    assert.equal(bar(refused.window).line, "To add them, click the Trace button in your browser’s toolbar.");
+  } finally {
+    refused.restore();
+  }
+  const one = ao3Page([{ stop: true, view: { ...finished, works: 1 } },
+    { ok: false, error: "history_handoff_unavailable", view: { ...finished, works: 1 } }, { ok: true, view: { ...finished, works: 1, handedOffAt: 1 } }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.deepEqual([bar(one.window).title, bar(one.window).line], ["1 story found", "Next, add it to your Library."]);
+    tap(bar(one.window).button);
+    await settle();
+    assert.equal(bar(one.window).line, "To add it, click the Trace button in your browser’s toolbar.");
+    tap(bar(one.window).button);
+    await settle();
+    assert.deepEqual([bar(one.window).title, bar(one.window).line], ["Ready in Trace", "Next, add your story to your Library."]);
+  } finally {
+    one.restore();
+  }
+  const none = ao3Page([{ stop: true, view: { ...finished, works: 0 } }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.deepEqual([bar(none.window).title, bar(none.window).line, bar(none.window).button],
+      ["No stories found", "Your AO3 History is empty or turned off.", null]);
+  } finally {
+    none.restore();
+  }
+  const early = ao3Page([{ stop: true, view: view({ status: "paused", reason: "paused_by_you", pagesRead: 0, works: 0 }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.equal(bar(early.window).line, "To carry on, click the Trace button in your browser’s toolbar.");
+  } finally {
+    early.restore();
+  }
+});
+
+test("on a computer, the bar gives a long time left in hours", async () => {
+  const page = ao3Page([{ wait: 600_000, view: view({ pagesRead: 1, totalPages: 5_000, remainingMs: 11 * 3_600_000 }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    const shown = bar(page.window);
+    assert.equal(shown.line, "Page 2 of 5000 · About 11 hours left");
     shown.button.click();
     await settle();
-    assert.equal(globalThis.__traceAo3HistoryImportLoopV1, undefined, "Pause still stops the loop");
+  } finally {
+    page.restore();
+  }
+});
+
+test("the bar learns it's on a computer from Trace, not only when it starts", async () => {
+  const finished = view({ status: "finished", reason: "reached_last_page", pagesRead: 31, works: 588, remainingMs: null });
+  const page = ao3Page([{ stop: true, web: true, view: finished }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, false);
+    await settle();
+    assert.deepEqual([bar(page.window).title, bar(page.window).button.textContent], ["588 stories found", "Continue in Trace"]);
   } finally {
     page.restore();
   }

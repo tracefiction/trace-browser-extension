@@ -15,7 +15,7 @@ import { installTraceFirstInstallActivation } from "./trace-web-navigation.mjs";
 import { rememberConnectIntent } from "./connect-intent.mjs";
 import { installStoryTabReuse } from "./story-tab-reuse.mjs";
 import { sessionKeep, WebHistoryHandoff } from "./web-history-handoff.mjs";
-import { installAo3HistoryImport, worksSince } from "./ao3-history-import-runtime.mjs";
+import { installAo3HistoryImport } from "./ao3-history-import-runtime.mjs";
 import { historyParts, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
 import { storySaveActivity } from "./story-save-activity.mjs";
 import { installTraceKeepACopy, type TraceKeepACopyOptions } from "./keep-a-copy-library.mjs";
@@ -306,8 +306,7 @@ try {
         discard: () => webHistoryHandoff.discard() } } : {}),
       ...(ao3Turns ? { turn: historyTurn(ao3Turns) } : deskTurns ? { turn: deskTurns.of("history") } : {}),
     });
-    webHistoryHandoff?.useSource(async (capturedAt, since) =>
-      historyParts(worksSince(await historyImport.works(), since), capturedAt));
+    webHistoryHandoff?.useSource(async (capturedAt) => historyParts(await historyImport.works(), capturedAt));
   }
   if (
     __TRACE_KEEP_A_COPY__ &&

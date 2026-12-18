@@ -32,9 +32,8 @@ export const MAX_PAGES = 5_000;
 // for this long, then clears what it found from the device.
 export const HANDED_OFF_KEEP_MS = 7 * 24 * 60 * 60_000;
 
-export function yearFirstDay(now: number): string {
-  const today = new Date(now);
-  return `${today.getFullYear() - (today.getMonth() === 0 ? 1 : 0)}-01-01`;
+export function pageEstimateMs(gapMs = PAGE_GAP_MS): number {
+  return gapMs + PAGE_GAP_JITTER_MS / 2 + 1_500;
 }
 
 export type HistoryRunStatus = "running" | "paused" | "finished";
@@ -67,8 +66,6 @@ export interface HistoryRun {
   totalPages: number | null;
   lastPageDigest: string | null;
   through?: string | null;
-  newest?: string | null;
-  undated?: boolean;
   inFlight: { token: string; at: number; page: number } | null;
   counts: {
     pages: number;
@@ -91,6 +88,7 @@ export interface HistoryRun {
   };
   retry: { consecutive: number; code: RetryCode | null };
   handedOffAt?: number | null;
+  sentToWebAt?: number | null;
 }
 
 export interface HistoryRunView {
@@ -108,8 +106,8 @@ export interface HistoryRunView {
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
   readonly through: string | null;
-  readonly yearFirst: string | null;
   readonly handedOffAt: number | null;
+  readonly sentToWebAt: number | null;
 }
 
 export type LoopInstruction =
@@ -127,7 +125,6 @@ export interface HistoryImportPorts {
   readonly account: () => Promise<string | null>;
   readonly saveActivity: () => { readonly inFlight: number; readonly lastEndedAt: number };
   readonly ensureLoop?: (tabId: number) => Promise<"started" | "running" | "failed">;
-  readonly yearFirst?: () => Promise<boolean>;
   readonly alarm?: { start(): Promise<void> | void; stop(): Promise<void> | void };
   readonly turn?: HistoryTurn;
 }
@@ -165,7 +162,7 @@ function isRun(value: unknown): value is HistoryRun {
 function newRun(runId: string, account: string, user: string, tabId: number | null, now: number): HistoryRun {
   return {
     v: 1, runId, account, user, status: "running", reason: null, tabId,
-    nextPage: 1, totalPages: null, lastPageDigest: null, through: null, newest: null, inFlight: null,
+    nextPage: 1, totalPages: null, lastPageDigest: null, through: null, inFlight: null,
     counts: { pages: 0, works: 0, later: 0, deleted: 0, unreadable: 0, repeats: 0 },
     timing: {
       startedAt: now, finishedAt: null, pausedAt: null, pausedMs: 0, dueAt: now, gapMs: PAGE_GAP_MS,
@@ -185,12 +182,12 @@ const WAIT_OF: Readonly<Record<RetryCode, Exclude<HistoryRunWait, null>>> = {
   timeout: "network",
 };
 
-export function describeRun(run: HistoryRun | null, now: number, saving = false, yearFirst = false): HistoryRunView {
+export function describeRun(run: HistoryRun | null, now: number, saving = false): HistoryRunView {
   if (run === null) {
     return {
       status: "idle", reason: null, pagesRead: 0, totalPages: null, works: 0, later: 0, deleted: 0,
       unreadable: 0, waitingFor: null, waitingUntil: null, remainingMs: null, startedAt: null, finishedAt: null,
-      through: null, yearFirst: null, handedOffAt: null,
+      through: null, handedOffAt: null, sentToWebAt: null,
     };
   }
   const running = run.status === "running";
@@ -205,12 +202,9 @@ export function describeRun(run: HistoryRun | null, now: number, saving = false,
     const left = Math.max(0, run.totalPages - run.counts.pages);
     const perPage = run.timing.keptGapCount >= 2
       ? run.timing.keptGapMsTotal / run.timing.keptGapCount
-      : run.timing.gapMs + PAGE_GAP_JITTER_MS / 2 + 1_500;
+      : pageEstimateMs(run.timing.gapMs);
     remainingMs = Math.round(left * perPage);
   }
-  const through = run.through ?? null;
-  const since = yearFirstDay(now);
-  const passed = through !== null && through < since && (run.newest ?? "") >= since && run.undated !== true;
   return {
     status: run.status,
     reason: run.reason,
@@ -225,9 +219,9 @@ export function describeRun(run: HistoryRun | null, now: number, saving = false,
     remainingMs,
     startedAt: run.timing.startedAt,
     finishedAt: run.timing.finishedAt,
-    through,
-    yearFirst: yearFirst && running && passed ? since : null,
+    through: run.through ?? null,
     handedOffAt: run.status === "finished" && typeof run.handedOffAt === "number" ? run.handedOffAt : null,
+    sentToWebAt: typeof run.sentToWebAt === "number" ? run.sentToWebAt : null,
   };
 }
 
@@ -316,8 +310,7 @@ export class Ao3HistoryImport {
   async view(): Promise<HistoryRunView> {
     const run = await this.#serial(() => this.#load());
     const now = this.#ports.clock.now();
-    const yearFirst = run?.status === "running" && await (this.#ports.yearFirst?.() ?? Promise.resolve(false)).catch(() => false);
-    return describeRun(run, now, run?.status === "running" && this.#saving(now), yearFirst);
+    return describeRun(run, now, run?.status === "running" && this.#saving(now));
   }
 
   async works() {
@@ -386,14 +379,26 @@ export class Ao3HistoryImport {
   }
 
   // A finished History reached Trace: remember when, so the popup can say so
-  // and clear it after HANDED_OFF_KEEP_MS. A partial (year or paused) review
-  // leaves the run as it is.
+  // and clear it after HANDED_OFF_KEEP_MS. A paused review leaves the run as it is.
   async handedOff(): Promise<HistoryRunView> {
     await this.#serial(async () => {
       const run = await this.#load();
       if (run === null || run.status !== "finished") return;
       const next = clone(run);
       next.handedOffAt = this.#ports.clock.now();
+      await this.#write(next);
+    });
+    return this.view();
+  }
+
+  // Trace's import page keeps its own copy, so the popup mustn't say removing
+  // the run removes it from the browser.
+  async sentToWeb(): Promise<HistoryRunView> {
+    await this.#serial(async () => {
+      const run = await this.#load();
+      if (run === null) return;
+      const next = clone(run);
+      next.sentToWebAt = this.#ports.clock.now();
       await this.#write(next);
     });
     return this.view();
@@ -551,10 +556,6 @@ export class Ao3HistoryImport {
     next.counts.deleted += read.deleted;
     next.counts.unreadable += read.unreadable;
     if (read.oldestDay !== null && (next.through == null || read.oldestDay < next.through)) next.through = read.oldestDay;
-    for (const work of read.works) {
-      if (work.lastVisited !== null && (next.newest == null || work.lastVisited > next.newest)) next.newest = work.lastVisited;
-      if (work.lastVisited === null && !work.later) next.undated = true;
-    }
     next.totalPages = Math.max(next.totalPages ?? 0, read.totalPages);
     next.retry = { consecutive: 0, code: null };
     if (next.timing.lastKeptAt !== null) {
