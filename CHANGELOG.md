@@ -17,6 +17,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - The finish question also comes for readers who scroll without touching the story text, such as screen reader users, after a longer stay at the end. Screen readers announce it when it appears.
 - On phones the **Marked Finished** toast sits centred with even margins and shows the status's own dot.
 - In a private window (where you've allowed Trace), Trace no longer saves stories or your chapter on its own. **+ Add to Trace** still saves when you tap it, and the story sheet says so.
+- When Trace opens a story on AO3 just so you can look at it, that page works the same way: Trace doesn't save the story, move your chapter, mark it Finished or keep your place from it. **+ Add to Trace** and the story sheet still work. The next chapter you open counts as usual.
 - When your Library is full, the daily reminder card now says **Your Library is full** instead of **This story wasn’t added**, and it doesn't appear on a story that's already in your Library. A story that couldn't be added shows **Library full** in grey with an info mark, not a red **Full**.
 - Trace's cards on AO3 and FanFiction.net carry a small Trace mark, and with your system's increased-contrast setting on, Trace's buttons and outlines on those pages are darker.
 - The **Automatic progress** setting is now called **Save as you read**: "Saves stories you open and updates your chapter". It always did both, so turning it off also stops new stories being saved.

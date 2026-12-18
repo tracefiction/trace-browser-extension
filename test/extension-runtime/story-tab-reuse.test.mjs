@@ -5,13 +5,15 @@ import { installStoryTabReuse, isWholeStoryLink, storyTabKey, STORY_TAB_REUSE_ME
 const chapter = 'https://archiveofourown.org/works/99800123/chapters/998000456';
 const SITES = ['https://*.archiveofourown.org/*', 'https://www.fanfiction.net/*', 'https://m.fanfiction.net/*', 'https://trace.example.test/*'];
 
-function harness({ open = [], origins = SITES, update, remove, removeMissing = false, now } = {}) {
+function harness({ open = [], origins = SITES, update, remove, removeMissing = false, now, looks = [], silent = [], refuse = [] } = {}) {
   const calls = [];
   let listener = null;
   const runtime = { id: 'trace', onMessage: { addListener(fn) { listener = fn; } } };
   const tabs = {
     query: async (query) => { calls.push(['query', query]); return open; },
-    sendMessage: async () => undefined,
+    sendMessage: async (id, message) => (silent.includes(id) ? new Promise(() => {})
+      : refuse.includes(id) ? Promise.reject(new Error('Could not establish connection'))
+      : looks.includes(id) && message.type === 'TRACE_STORY_TAB_LOOK' ? { look: true } : undefined),
     create: async () => undefined,
     update: update ?? (async (id, props) => { calls.push(['update', id, props]); return { id }; }),
     ...(removeMissing ? {} : { remove: remove ?? (async (id) => { calls.push(['remove', id]); }) }),
@@ -95,6 +97,30 @@ test('marked new tab focuses the same chapter and closes', async () => {
     ['update', 5, { active: true }],
     ['remove', 9],
   ]);
+});
+
+test('a tab Trace opened to look at a story is not brought forward', async () => {
+  const work = 'https://archiveofourown.org/works/99800123';
+  const { calls, ask } = harness({ open: [{ id: 9, url: work },
+    { id: 3, url: `${work}?view_adult=true#trace-look`, lastAccessed: 50 }, { id: 4, url: chapter, lastAccessed: 10 }] });
+  assert.equal((await ask(work)).reused, true);
+  assert.deepEqual(calls.slice(1), [['update', 4, { active: true }], ['remove', 9]]);
+
+  const only = harness({ open: [{ id: 9, url: chapter }, { id: 3, url: `${chapter}#trace-look` }] });
+  assert.equal((await only.ask(chapter)).reused, false);
+
+  const moved = harness({ looks: [3], open: [{ id: 9, url: chapter }, { id: 3, url: `${chapter}#main`, lastAccessed: 50 },
+    { id: 4, url: chapter, lastAccessed: 10 }] });
+  assert.equal((await moved.ask(chapter)).reused, true);
+  assert.deepEqual(moved.calls.slice(1), [['update', 4, { active: true }], ['remove', 9]]);
+
+  const asleep = harness({ silent: [3], open: [{ id: 9, url: chapter }, { id: 3, url: chapter, lastAccessed: 50 },
+    { id: 4, url: chapter, lastAccessed: 10 }] });
+  assert.equal((await asleep.ask(chapter)).reused, true);
+  assert.deepEqual(asleep.calls.slice(1), [['update', 3, { active: true }], ['remove', 9]], 'a tab that never answers is reused as before');
+
+  const unreachable = harness({ refuse: [3], open: [{ id: 9, url: chapter }, { id: 3, url: chapter }] });
+  assert.equal((await unreachable.ask(chapter)).reused, true);
 });
 
 test('a different chapter, story or view leaves every tab alone', async () => {

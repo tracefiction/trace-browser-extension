@@ -6,6 +6,8 @@ export const STORY_TAB_REUSE_MESSAGE = "TRACE_STORY_TAB_REUSE" as const;
 const STEP_TIMEOUT_MS = 2_000;
 const ACT_WITHIN_MS = 5_000;
 const RECENT_ASKER_MS = 30_000;
+const LOOK_ASK_MS = 400;
+const LOOK_TAB_MESSAGE = "TRACE_STORY_TAB_LOOK";
 
 type Environment = { runtime: RuntimePort; tabs: TabsPort; permissions: PermissionsPort | undefined; mode: "promise" | "callback"; now?: () => number };
 
@@ -63,6 +65,13 @@ export function installStoryTabReuse(environment: Environment): (message: unknow
   const recent = new Map<number, number>();
   let queue: Promise<unknown> = Promise.resolve();
 
+  const mayReuse = async (tab: BrowserTab): Promise<boolean> => {
+    try { if (new URL(tab.url ?? "").hash === "#trace-look") return false; } catch { /* no URL */ }
+    const asked = call<unknown>(tabs, "sendMessage", [tab.id, { type: LOOK_TAB_MESSAGE }, { frameId: 0 }])
+      .then(answer => !(isRecord(answer) && answer.look === true), () => true);
+    return await bounded(asked, LOOK_ASK_MS) !== false;
+  };
+
   const reuse = async (senderTabId: number, key: string, anyPlace: boolean, deadline: number): Promise<StoryTabReuseResult> => {
     if (!permissions) return NOTHING;
     const grants = await bounded(call<{ origins?: string[] }>(permissions, "getAll", []), STEP_TIMEOUT_MS);
@@ -72,10 +81,12 @@ export function installStoryTabReuse(environment: Environment): (message: unknow
     if (!Array.isArray(open)) return NOTHING;
     const story = storyOf(key);
     const matches = (tabKey: string | null) => tabKey !== null && (anyPlace ? storyOf(tabKey) === story : tabKey === key);
-    const existing = open
+    const candidates = open
       .filter(tab => Number.isInteger(tab.id) && tab.id !== senderTabId && tab.incognito !== true
         && !recent.has(tab.id!) && matches(storyTabKey(tab.url)))
-      .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0];
+      .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+    const reusable = await Promise.all(candidates.map(mayReuse));
+    const existing = candidates.find((_, index) => reusable[index]);
     if (!existing || !tabs.update || now() > deadline) return NOTHING;
     const shown = await bounded(call(tabs, "update", [existing.id, { active: true }]).then(() => true), STEP_TIMEOUT_MS);
     if (shown !== true) return NOTHING;
