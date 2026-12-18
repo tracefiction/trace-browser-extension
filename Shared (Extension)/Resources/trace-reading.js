@@ -672,6 +672,7 @@
 
   var TRACE_OPEN_MARK = '#trace-open';
   var PLACE_MARK = '#trace-place';
+  var LOOK_MARK = '#trace-look';
   var BAR_ATTR = 'data-trace-place-bar';
   var BAR_HIDE_AFTER_SCROLL_PX = 120;
 
@@ -825,6 +826,29 @@
     }
   }
 
+  // #trace-look, or the load AO3's adult-content Continue leads to after it: see collector.js.
+  var openedToLook = (function () {
+    try {
+      if (root.top !== root) return false;
+      if (root.location.hash === LOOK_MARK) return true;
+      var page = JSON.parse(root.sessionStorage.getItem('traceLookPage') || 'null');
+      if (!page || root.location.hash) return false;
+      var work = /\/works\/([1-9]\d{0,19})(?:\/|$)/.exec(root.location.pathname);
+      var age = Date.now() - page.at;
+      return !!work && page.work === work[1] && age >= 0 && age < 10 * 60 * 1000
+        && (new URLSearchParams(root.location.search).get('view_adult') === 'true' || arrivedByRedirect());
+    } catch (_) { return false; }
+  })();
+
+  function arrivedByRedirect() {
+    try {
+      var nav = root.performance.getEntriesByType('navigation')[0];
+      return !!nav && nav.redirectCount > 0;
+    } catch (_) { return false; }
+  }
+
+  function savesNothingHere() { return openedToLook || inPrivateBrowsing(); }
+
   function savePlaceSoon() {
     if (page.saveTimer) clearTimeout(page.saveTimer);
     page.saveTimer = setTimeout(savePlaceNow, SAVE_DELAY_MS);
@@ -833,7 +857,7 @@
   function savePlaceNow() {
     if (page.saveTimer) { clearTimeout(page.saveTimer); page.saveTimer = null; }
     var story = page.story;
-    if (!story || !page.scrolledSinceLoad || (bar && bar.kind) || inPrivateBrowsing()) return;
+    if (!story || !page.scrolledSinceLoad || (bar && bar.kind) || savesNothingHere()) return;
     var where = locate(story);
     if (!where) return;
     var place = cleanPlace(where.place);
@@ -987,7 +1011,7 @@
       state.done = true;
       var words = Math.round(countWords(where.body.el) * Math.max(0, where.place.cf - state.startCf));
       var sample = { w: words, ms: state.ms, t: now() };
-      if (paceSampleCounts(sample) && !inPrivateBrowsing()) {
+      if (paceSampleCounts(sample) && !savesNothingHere()) {
         storageUpdate(KEYS.pace, function (current) { return addPaceSample(current, sample); })
           .then(function (pace) { cachedPace = cleanPace(pace); redecorateSheets(); });
       }

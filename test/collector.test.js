@@ -7931,6 +7931,37 @@ test("outside Private Browsing the same story page saves on its own", async () =
   assert.equal(h.sheet().querySelector("[data-trace-story-sheet-notice='private-browsing']"), null);
 });
 
+test("a story Trace opened to look saves nothing on its own, and a tap still adds it", async () => {
+  const h = createStoryReturnHarness({
+    entries: {},
+    harness: {
+      url: "https://archiveofourown.org/works/99100022/chapters/991000101#trace-look",
+      store: { prefAutoTrackEnabled: true },
+    },
+  });
+  await waitForHandleState(h, "add");
+  await settle(40);
+  assert.equal(h.handle().textContent, "+ Add to Trace");
+  assert.ok(!h.sent.some((message) =>
+    ["TRACE_AUTO_TRACK", "TRACE_METADATA_BROADCAST"].includes(message.type)), "nothing is sent on its own");
+  h.step = "tap";
+  h.handle().click();
+  await settle(20);
+  assert.ok(h.sent.some((message) => message.type === "TRACE_QUICK_ADD"), "a tap still adds it");
+});
+
+test("a saved story Trace opened to look sends no progress", async () => {
+  const h = createStoryReturnHarness({
+    harness: {
+      url: "https://archiveofourown.org/works/99100022/chapters/991000101#trace-look",
+      store: { prefAutoTrackEnabled: true },
+    },
+  });
+  await waitForHandleState(h, "status");
+  await settle(40);
+  assert.ok(!h.sent.some((message) => message.type === "TRACE_AUTO_TRACK"));
+});
+
 test("a private_browsing reply clears the pending save without an error", () => {
   const { bindings } = createAutoTrackCollectorHarness({ ok: true, error: "private_browsing" });
   const item = {
