@@ -228,7 +228,7 @@ function sanitizeStatusState(raw) {
   if (BROWSER_KINDS.has(input.browserKind)) {
     state.browserKind = input.browserKind;
   }
-  const capabilities = {};
+  const capabilities = { lookOnlyOpen: true };
   if (
     input.capabilities &&
     typeof input.capabilities === "object" &&
@@ -239,9 +239,7 @@ function sanitizeStatusState(raw) {
   if (KERNEL_SESSION_ACTIVE && !isAppleMobileBrowser()) {
     capabilities.sessionReconnect = true;
   }
-  if (Object.keys(capabilities).length > 0) {
-    state.capabilities = capabilities;
-  }
+  state.capabilities = capabilities;
   if (
     typeof input.lastArchiveSeenAt === "number" &&
     Number.isFinite(input.lastArchiveSeenAt)
