@@ -256,6 +256,7 @@ const DISABLED_SNAPSHOT: SessionSnapshot = Object.freeze({
 });
 
 const RETRY_DELAYS_MS = Object.freeze([750, 2_500, 8_000] as const);
+const PAGE_RETRY_INTERVAL_MS = 15_000;
 
 const DEFAULT_RETRY_CLOCK: RetryClock = Object.freeze({
   setTimeout(callback: () => void, delayMs: number) {
@@ -340,6 +341,8 @@ export class SessionRuntimeController {
   #initialization: Promise<void> | null = null;
   #storageFailure = false;
   #automaticVerificationRetry = false;
+  #verificationBackedOff = false;
+  #lastPageRetryAt = Number.NEGATIVE_INFINITY;
   #archiveConnectFlight: Promise<RuntimeResponse | null> | null = null;
   #openingConnectTab: Promise<void> | null = null;
   #retryAttempt = 0;
@@ -428,6 +431,7 @@ export class SessionRuntimeController {
       credentials: this.#credentials,
       api: new VerificationApi(environment.fetch, environment.apiBase, (disposition) => {
         this.#automaticVerificationRetry = disposition === "automatic";
+        this.#verificationBackedOff = disposition === "manual";
       }),
       diagnostics: new MemoryDiagnostics(),
     });
@@ -2117,8 +2121,10 @@ export class SessionRuntimeController {
 
   async #runAutomaticRetry(generation: number): Promise<void> {
     if (generation !== this.#retryGeneration || !this.#automaticRetryIsEligible()) return;
+    const previousState = this.snapshot().state;
     await this.#withAccountTransitionLock(() => this.#runAction("retry"));
     this.#publishStatus();
+    await this.#settleSessionTransition(previousState, false);
     if (generation !== this.#retryGeneration) return;
     this.#reconcileAutomaticRetry();
   }
@@ -2152,6 +2158,7 @@ export class SessionRuntimeController {
   #publicSnapshot(): PublicSessionSnapshot {
     return toPublicSessionSnapshot(this.snapshot(), {
       hasVerifiedAccount: this.#service.hasVerifiedAccount(),
+      retryPending: this.#retryTimer !== null,
     });
   }
 
@@ -2412,6 +2419,15 @@ export class SessionRuntimeController {
 
   async #bootstrapNativeAuthorityForArchiveRead(): Promise<void> {
     const state = this.snapshot().state;
+    // On iPhone a page read retries a degraded session, as the popup does, but rate-limited.
+    if (state === "degraded") {
+      if (this.#retryTimer !== null || this.#verificationBackedOff) return;
+      if (Date.now() - this.#lastPageRetryAt < PAGE_RETRY_INTERVAL_MS) return;
+      if (!(await this.#usesNativeAccountAuthority())) return;
+      this.#lastPageRetryAt = Date.now();
+      await this.#connectForCurrentState();
+      return;
+    }
     if (state !== "signed_out" && state !== "reconnect_required") return;
     if (!(await this.#usesNativeAccountAuthority())) return;
     await this.#prepareNativeAuthority();
