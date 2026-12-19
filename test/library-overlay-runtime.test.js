@@ -2174,6 +2174,31 @@ test("library-overlay on iPhone points to the Trace app", async () => {
   assert.equal(connect.textContent, "Open Trace app");
 });
 
+test("library-overlay on iPhone shows no setup notice while a held sign-in is being checked", async () => {
+  for (const state of ["verifying", "degraded"]) {
+    const window = await renderOverlayListing({
+      html:
+        "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/77784'>Held Work</a></h4></li></ol></body></html>",
+      cache: { entries: {}, syncVersion: "v-empty" },
+      authToken: null,
+      authState: { state, reason: state === "degraded" ? "verification_unavailable" : "none" },
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+    });
+    assert.equal(window.document.querySelector("[data-trace-connect-notice-heading]"), null, state);
+  }
+});
+
+test("library-overlay off iPhone still offers to connect a degraded session, which nothing retries there", async () => {
+  const window = await renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/77785'>Desktop Work</a></h4></li></ol></body></html>",
+    cache: { entries: {}, syncVersion: "v-empty" },
+    authToken: null,
+    authState: { state: "degraded", reason: "verification_unavailable" },
+  });
+  assert.ok(window.document.querySelector("[data-trace-connect-notice-heading]"));
+});
+
 test("library-overlay no connection notice on story pages", async () => {
   const window = await renderOverlayListing({
     html: "<!doctype html><html><body><main><h2>Story chapter</h2></main></body></html>",

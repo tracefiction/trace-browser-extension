@@ -2286,9 +2286,11 @@ test("retry sequence is 750ms, 2.5s, 8s and stops on success", async () => {
   await controller.start();
   assert.equal(controller.snapshot().state, "degraded");
   assert.deepEqual(retryClock.pending.map((entry) => entry.delayMs), [750]);
-  await controller.handle({ type: "TRACE_SESSION_GET_SNAPSHOT" }, popupSender);
+  const waiting = await controller.handle({ type: "TRACE_SESSION_GET_SNAPSHOT" }, popupSender);
+  assert.equal(waiting.snapshot.retrying, true);
   await controller.handle({ type: "TRACE_SESSION_GET_SNAPSHOT" }, popupSender);
   assert.deepEqual(retryClock.pending.map((entry) => entry.delayMs), [750]);
+  const revisionsWhileDegraded = revisions(area).length;
 
   assert.equal(retryClock.runNext(), 750);
   await waitUntil(() => verificationCalls === 2 && retryClock.pending.length === 1, "second retry was not scheduled");
@@ -2296,10 +2298,18 @@ test("retry sequence is 750ms, 2.5s, 8s and stops on success", async () => {
   assert.equal(retryClock.runNext(), 2_500);
   await waitUntil(() => verificationCalls === 3 && retryClock.pending.length === 1, "third retry was not scheduled");
   assert.deepEqual(retryClock.pending.map((entry) => entry.delayMs), [8_000]);
+  assert.equal(revisions(area).length, revisionsWhileDegraded, "a retry that stays degraded tells no page");
   assert.equal(retryClock.runNext(), 8_000);
   await waitUntil(() => controller.snapshot().state === "connected", "retry sequence did not reconnect");
+  // Archive pages drew the degraded state; the reconnect tells them to redraw.
+  await waitUntil(
+    () => revisions(area).length === revisionsWhileDegraded + 1,
+    "archive pages were not told the retry reconnected",
+  );
   assert.equal(verificationCalls, 4);
   assert.equal(retryClock.pending.length, 0);
+  const settled = await controller.handle({ type: "TRACE_SESSION_GET_SNAPSHOT" }, popupSender);
+  assert.equal(settled.snapshot.retrying, undefined);
 });
 
 test("storage outage uses the same retry clock", async () => {
@@ -3036,6 +3046,76 @@ test("on iPhone, a degraded session reconnects when the sheet asks", async () =>
     archiveSender,
   );
   assert.equal(page.snapshot.state, "connected");
+});
+
+test("on iPhone, coming back to an archive page tries a degraded session again", async () => {
+  let online = true;
+  let rateLimited = false;
+  let accountReads = 0;
+  const controller = installTestRuntime({
+    mode: "kernel", storageArea: new PromiseStorageArea(), storageMode: "promise",
+    apiBase: "https://api.tracefiction.com", webOrigin: "https://www.tracefiction.com",
+    randomId: () => "page-recovery-credential",
+    runtime: {
+      onMessage: { addListener() {} },
+      async getPlatformInfo() { return { os: "ios" }; },
+      async sendNativeMessage(message) {
+        if (message.type === "TRACE_IOS_AUTH_TOKEN_REQUEST") return nativeCredentialResponse();
+        return { ok: true };
+      },
+    },
+    tabs: { async query() { return []; }, async sendMessage() {} },
+    fetch: async (url) => {
+      if (!online) throw new TypeError("Load failed");
+      if (url.endsWith("/api/extension/account")) {
+        accountReads += 1;
+        if (rateLimited) return new Response("", { status: 429 });
+        return new Response(JSON.stringify({ account_id: "account-a" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    },
+  });
+  const read = () => controller.handle(
+    { type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:7038840"] },
+    archiveSender,
+  );
+  assert.equal((await controller.accountForThisOpen()).state, "verified");
+  online = false;
+  const offline = await controller.handle(
+    { type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:7038840"] },
+    archiveSender,
+  );
+  assert.equal(offline.snapshot.state, "degraded");
+  assert.equal(offline.snapshot.retrying, undefined);
+
+  online = true;
+  const back = await controller.handle(
+    { type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:7038840"] },
+    archiveSender,
+  );
+  assert.equal(back.snapshot.state, "connected");
+
+  // Another drop soon after: pages wait before trying again by themselves.
+  online = false;
+  assert.equal((await read()).snapshot.state, "degraded");
+  online = true;
+  const readsBefore = accountReads;
+  assert.equal((await read()).snapshot.state, "degraded");
+  assert.equal(accountReads, readsBefore);
+
+  // The sheet can still try now, and a rate-limited answer stops page retries.
+  rateLimited = true;
+  await controller.handle({ type: "TRACE_SESSION_GET_SNAPSHOT" }, popupSender);
+  assert.equal(controller.snapshot().state, "degraded");
+  const originalNow = Date.now;
+  Date.now = () => originalNow() + 60_000;
+  try {
+    const afterBackoff = accountReads;
+    await read();
+    assert.equal(accountReads, afterBackoff);
+  } finally {
+    Date.now = originalNow;
+  }
 });
 
 test("off iPhone, reading never retries a degraded session", async () => {
