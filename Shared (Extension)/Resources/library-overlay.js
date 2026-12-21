@@ -3418,7 +3418,7 @@ function traceRefreshPageTokens() {
 
   function asksWhenRead(entry, workKey, status) {
     var current = entryDisplayStatusValue(entry);
-    return listingAskWhenRead.indexOf(workKey) !== -1 &&
+    return Date.now() <= listingAskWhenRead[workKey] &&
       (status === "FINISHED" || status === "DROPPED") &&
       current !== status && current !== "FINISHED";
   }
@@ -3574,7 +3574,7 @@ function traceRefreshPageTokens() {
           entry.chapters = statusPatch.chapters;
         }
         if (readEarlier) delete entry.lastReadAt;
-        listingAskWhenRead = listingAskWhenRead.filter(function (key) { return key !== workKey; });
+        delete listingAskWhenRead[workKey];
         delete entry.__traceStatusPending;
         delete entry.__traceStatusTarget;
         delete entry.__traceStatusError;
@@ -5032,7 +5032,7 @@ function traceRefreshPageTokens() {
   }
 
   function renderProjection(res, cache) {
-    listingAskWhenRead = cache && Array.isArray(cache.askWhenRead) ? cache.askWhenRead.slice() : [];
+    listingAskWhenRead = Object.assign({}, cache && cache.askWhenRead);
     var hasAuth = !!res.authToken;
     currentTraceAuthState = (res && res.traceAuthState) || null;
     if (!authStateAllowsActions(currentTraceAuthState, hasAuth)) {
@@ -5107,8 +5107,8 @@ function traceRefreshPageTokens() {
   }
 
   var PROJECTION_RETRY_DELAYS_MS = [250, 1000, 3000, 8000];
-  // Stories Trace said to ask "When did you read it?" about, from its latest answer for this page.
-  var listingAskWhenRead = [];
+  // Stories Trace said to ask "When did you read it?" about, and until when.
+  var listingAskWhenRead = {};
   var projectionRetryAttempt = 0;
 
   function scheduleProjectionRetry() {

@@ -1145,9 +1145,9 @@ test("a save from an older Trace asks nothing", async () => {
 test("the listing hears which stories to ask about", async () => {
   const server = releasedTraceApi({ askWhenRead: true });
   const controller = await connectedKernel(server);
-  await controller.handle(savedStory, storySender);
+  const saved = await controller.handle(savedStory, storySender);
   const projection = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
-  assert.deepEqual(projection.projection.askWhenRead, ["ffn:99200022"]);
+  assert.deepEqual(projection.projection.askWhenRead, { "ffn:99200022": saved.state.askWhenReadUntil });
 });
 
 test("the answer to ask comes with when it runs out", async () => {

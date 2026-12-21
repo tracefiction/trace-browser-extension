@@ -5899,6 +5899,21 @@ test("finish band marks an ongoing FFN last chapter caught up", () => {
       onMessage: { addListener() {} },
       sendMessage(msg, cb) {
         sent.push(msg);
+        if (msg.type === "TRACE_WORK_STATE_GET") {
+          cb({
+            ok: true,
+            state: {
+              workKey: "ffn:99200022",
+              status: "saved",
+              entryId,
+              entry: { entryId, status: "READING", readerStatus: "READING", chapters: { current: 31, total: 31 } },
+              syncVersion: "2026-07-20T09:00:00.000Z",
+              askWhenRead: true,
+              askWhenReadUntil: Date.now() + 60_000,
+            },
+          });
+          return;
+        }
         if (msg.type === "TRACE_FINISH_QUALIFICATION_SIGNAL" && typeof cb === "function") {
           if (msg.payload.state === "open") {
             cb({
@@ -6021,6 +6036,10 @@ test("finish band marks an ongoing FFN last chapter caught up", () => {
   assert.match(band.textContent || "", /Marked ongoing/i);
   assert.equal(band.querySelector("[data-trace-work-choice]"), null);
   assert.doesNotMatch(band.getAttribute("style") || "", /Geist|Manrope|rgb\(255,\s*253,\s*248\)/);
+
+  dom.window.document.querySelector("[data-trace-status-choice='DROPPED']").click();
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sent.filter((msg) => msg.type === "TRACE_SET_READER_STATUS").length, 1);
 });
 
 test("AO3 finish prompt sits between chapter text and end notes", () => {

@@ -3859,7 +3859,7 @@ async function askingListing(askWhenRead, reply = { ok: true }) {
 }
 
 test("listing asks when it was read when Trace said to", async () => {
-  const { window, messages, entryId } = await askingListing(["ao3:99812347"]);
+  const { window, messages, entryId } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
 
@@ -3881,7 +3881,7 @@ test("listing asks when it was read when Trace said to", async () => {
 });
 
 test("listing Cancel sends nothing", async () => {
-  const { window, messages } = await askingListing(["ao3:99812347"]);
+  const { window, messages } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='DROPPED']").click();
   surface.querySelector("[data-trace-when-read-cancel]").click();
@@ -3902,7 +3902,7 @@ test("listing saves straight away without a fresh answer from Trace", async () =
 });
 
 test("listing says why a year answer was refused", async () => {
-  const { window } = await askingListing(["ao3:99812347"], { ok: false, error: "future_year" });
+  const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error: "future_year" });
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
   surface.querySelector("[data-trace-when-read-choice='before']").click();
@@ -3913,7 +3913,7 @@ test("listing says why a year answer was refused", async () => {
 });
 
 test("listing stops asking after any status change", async () => {
-  const { window, messages } = await askingListing(["ao3:99812347"]);
+  const { window, messages } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
   openTraceLens(window);
   window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='PAUSED']").click();
   window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='FINISHED']").click();
@@ -3923,4 +3923,13 @@ test("listing stops asking after any status change", async () => {
     messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").map((message) => message.payload.status),
     ["PAUSED", "FINISHED"],
   );
+});
+
+test("listing doesn't ask once Trace's answer has run out", async () => {
+  const { window, messages } = await askingListing({ "ao3:99812347": Date.now() - 1 });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+
+  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").length, 1);
 });

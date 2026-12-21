@@ -8773,6 +8773,7 @@ function finishQualifyResultMatchesDecision(decision, result) {
 
 function refreshFinishQualifyProjection(decision, result) {
   if (!finishQualifyResultMatchesDecision(decision, result)) return false;
+  delete storyAskWhenRead[decision.workKey];
   var entry = result.entry;
 
   if (entry === null && result.workKey === null) {

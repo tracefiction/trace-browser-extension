@@ -1016,12 +1016,15 @@ export class SessionRuntimeController {
       await this.#bootstrapNativeAuthorityForArchiveRead();
       const accountData = await this.#overlayLookup.fill(await this.#projection.read(), workKeys);
       const projection = publicProjection(accountData, workKeys);
-      const asking = workKeys.filter((workKey) =>
-        this.#askWhenReadFor(workKey, projection.entries[workKey]?.entryId)?.ask === true);
+      const asking: Record<string, number> = {};
+      for (const workKey of workKeys) {
+        const kept = this.#askWhenReadFor(workKey, projection.entries[workKey]?.entryId);
+        if (kept?.ask === true) asking[workKey] = kept.until;
+      }
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
-        projection: asking.length === 0 ? projection : Object.freeze({ ...projection, askWhenRead: Object.freeze(asking) }),
+        projection: Object.keys(asking).length === 0 ? projection : Object.freeze({ ...projection, askWhenRead: Object.freeze(asking) }),
       });
     }
     if (message.type === SESSION_MESSAGE_TYPES.workState) {
