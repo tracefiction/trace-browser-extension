@@ -4676,11 +4676,12 @@ test("sheet keeps a pending change open and announces it", async () => {
   assert.equal(sheet.hasAttribute("aria-busy"), false);
 });
 
-function askingStorySheet(ask, onStatus) {
+function askingStorySheet(ask, onStatus, until = () => Date.now() + 24 * 60 * 60 * 1000) {
   const sent = [];
   const { dom, entry } = createStorySheetModalHarness({
     onSendMessage(message, callback) {
       if (message.type === "TRACE_WORK_STATE_GET") {
+        const answer = typeof ask === "function" ? ask() : ask;
         callback({
           ok: true,
           state: {
@@ -4695,7 +4696,7 @@ function askingStorySheet(ask, onStatus) {
               lastReadAt: new Date().toISOString(),
             },
             syncVersion: new Date().toISOString(),
-            ...(ask === undefined ? {} : { askWhenRead: ask }),
+            ...(answer === undefined ? {} : { askWhenRead: answer, askWhenReadUntil: until() }),
           },
         });
         return true;
@@ -4800,6 +4801,48 @@ for (const ask of [false, undefined]) {
     assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
   });
 }
+
+async function chooseInSheet(dom, status) {
+  const document = dom.window.document;
+  if (!document.querySelector("[data-trace-story-sheet][data-trace-open='1']")) {
+    document.querySelector("[data-trace-story-handle]").click();
+    await delay(20);
+  }
+  document.querySelector(`[data-trace-story-sheet] [data-trace-status-choice='${status}']`).click();
+  await delay(20);
+}
+
+test("sheet doesn't ask once Trace's answer has run out", async () => {
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }), () => Date.now() - 1);
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sent.length, 1);
+});
+
+test("sheet stops asking when Trace no longer has the answer", async () => {
+  let ask = true;
+  const { dom, sent } = askingStorySheet(() => ask, (_message, callback) => callback({ ok: true }));
+  await delay(20);
+  ask = undefined;
+  dom.window.dispatchEvent(new dom.window.Event("online"));
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sent.length, 1);
+});
+
+test("sheet stops asking after any status change", async () => {
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }));
+  await delay(20);
+  await chooseInSheet(dom, "PAUSED");
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.deepEqual(sent.map((message) => message.payload.status), ["PAUSED", "FINISHED"]);
+});
 
 test("sheet shows why a year answer was refused", async () => {
   const { dom } = askingStorySheet(true, (_message, callback) =>

@@ -4567,24 +4567,17 @@ function popupWhenReadChoices(now = new Date()) {
   ];
 }
 
-async function popupAsksWhenRead(state, status) {
-  const entry = state.activeWork?.entry || {};
-  if ((status !== "FINISHED" && status !== "DROPPED") || !entry.entryId) return false;
-  try {
-    const tab = await queryActiveTab();
-    if (!tab || !Number.isInteger(tab.id)) return false;
-    const response = await sendTabMessage(tab.id, {
-      type: "TRACE_POPUP_ASK_WHEN_READ", status, entry: popupStatusEntry(entry),
-    });
-    return response?.ok === true && response.askWhenRead === true;
-  } catch {
-    return false;
-  }
+function popupAsksWhenRead(state, status) {
+  const work = state.activeWork;
+  const current = recordStatusKey(work?.entry);
+  return (status === "FINISHED" || status === "DROPPED") &&
+    work?.askWhenRead === true && Number.isFinite(work.askWhenReadUntil) && Date.now() <= work.askWhenReadUntil &&
+    current !== status && current !== "FINISHED";
 }
 
 async function pickPopupReaderStatus(state, status) {
   if (popupStatusPending) return;
-  if (await popupAsksWhenRead(state, status)) {
+  if (popupAsksWhenRead(state, status)) {
     showPopupWhenReadQuestion(state, status);
     return;
   }
@@ -4620,6 +4613,7 @@ function showPopupWhenReadQuestion(state, status) {
     first.tabIndex = 0;
     first.focus({ preventScroll: true });
   }
+  announcePopupStatusChange("When did you read it?");
 }
 
 function popupStatusChangeLabel(status, readEarlier) {
@@ -4656,7 +4650,8 @@ async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
     const chapters = entry.chapters ? { ...entry.chapters } : null;
     if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
         chapters && (!Number.isInteger(chapters.current) || chapters.current <= 0)) chapters.current = 1;
-    state.activeWork = { ...state.activeWork, entry: { ...entry,
+    const { askWhenRead: _asked, askWhenReadUntil: _until, ...work } = state.activeWork;
+    state.activeWork = { ...work, entry: { ...entry,
       canonicalReaderStatus: nextStatus, readerStatus: nextStatus, status: nextStatus,
       ...(chapters ? { chapters } : {}) } };
     closePopupStatusMenu();

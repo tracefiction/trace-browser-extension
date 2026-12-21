@@ -5,7 +5,7 @@ interface Kept {
   readonly accountId: string;
   readonly entryId: string;
   readonly ask: boolean;
-  readonly at: number;
+  readonly until: number;
 }
 
 export class AskWhenRead {
@@ -16,17 +16,22 @@ export class AskWhenRead {
       this.#kept.delete(workKey);
       return;
     }
-    this.#kept.set(workKey, { accountId, entryId, ask, at: now });
+    this.#kept.set(workKey, { accountId, entryId, ask, until: now + KEEP_MS });
   }
 
-  read(accountId: string, workKey: string, entryId: string | undefined, now = Date.now()): boolean | undefined {
+  read(
+    accountId: string,
+    workKey: string,
+    entryId: string | undefined,
+    now = Date.now(),
+  ): Readonly<{ ask: boolean; until: number }> | undefined {
     const kept = this.#kept.get(workKey);
-    if (kept === undefined) return undefined;
-    if (kept.accountId !== accountId || kept.entryId !== entryId || now - kept.at > KEEP_MS || now < kept.at) {
+    if (kept === undefined || entryId === undefined) return undefined;
+    if (kept.accountId !== accountId || kept.entryId !== entryId || now > kept.until || now < kept.until - KEEP_MS) {
       this.#kept.delete(workKey);
       return undefined;
     }
-    return kept.ask;
+    return Object.freeze({ ask: kept.ask, until: kept.until });
   }
 
   forget(workKey: string): void {

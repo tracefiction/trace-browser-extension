@@ -6,7 +6,7 @@ import { isPopupSender } from "./first-story-initiation.mjs";
 export const POPUP_PAGE_PORT = "trace-popup-page-v1";
 export const POPUP_PAGE_RELAY = "TRACE_POPUP_PAGE_RELAY";
 const FAILURE = Object.freeze({ ok: false, error: "page_unavailable" });
-const COMMANDS = new Set(["TRACE_STORY_IDENTITY_GET", "TRACE_SAVED_NOTE_DISMISS", "TRACE_POPUP_QUICK_ADD", "TRACE_POPUP_SET_READER_STATUS", "TRACE_POPUP_ASK_WHEN_READ", "TRACE_SCHEDULE_AUTO_TRACK"]);
+const COMMANDS = new Set(["TRACE_STORY_IDENTITY_GET", "TRACE_SAVED_NOTE_DISMISS", "TRACE_POPUP_QUICK_ADD", "TRACE_POPUP_SET_READER_STATUS", "TRACE_SCHEDULE_AUTO_TRACK"]);
 const COLLECT_COMMAND = Object.freeze({ type: "TRACE_COLLECT" });
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 function pageUrl(value: unknown): string | null {
@@ -51,7 +51,7 @@ export class PopupPageRelay {
     const scope = this.#options.scope();
     if ((command.type === "TRACE_POPUP_QUICK_ADD" || command.type === "TRACE_POPUP_SET_READER_STATUS") && scope === null) return FAILURE;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => finish(FAILURE), this.#options.timeoutMs ?? (command.type === "TRACE_STORY_IDENTITY_GET" || command.type === "TRACE_POPUP_ASK_WHEN_READ" ? 1_000 : command === COLLECT_COMMAND ? 5_000 : 22_000));
+      const timer = setTimeout(() => finish(FAILURE), this.#options.timeoutMs ?? (command.type === "TRACE_STORY_IDENTITY_GET" ? 1_000 : command === COLLECT_COMMAND ? 5_000 : 22_000));
       const finish = (value: unknown): void => { clearTimeout(timer); page.pending.delete(id); resolve(value); };
       page.pending.set(id, { command, scope, finish, executed: false });
       try { page.port.postMessage({ kind: "request", id, command }); } catch { finish(FAILURE); }
@@ -107,8 +107,6 @@ export class PopupPageRelay {
         ["AO3", "FanFiction.net"].includes(String(response.site))
         ? { ok: true, title: response.title.slice(0, 300), author: typeof response.author === "string" ? response.author.slice(0, 200) : null, site: response.site }
         : { ok: false, unavailable: response.unavailable === true });
-    } else if (pending.command.type === "TRACE_POPUP_ASK_WHEN_READ") {
-      pending.finish({ ok: record(response) && response.ok === true, askWhenRead: record(response) && response.askWhenRead === true });
     } else if (pending.command === COLLECT_COMMAND) {
       pending.finish(record(response) ? response : FAILURE);
     } else pending.finish(this.#publicResult(response));

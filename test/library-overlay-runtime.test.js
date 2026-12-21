@@ -3911,3 +3911,16 @@ test("listing says why a year answer was refused", async () => {
   const text = window.document.querySelector("[data-trace-action-surface]").textContent || "";
   assert.match(text, /That year hasn’t started yet/);
 });
+
+test("listing stops asking after any status change", async () => {
+  const { window, messages } = await askingListing(["ao3:99812347"]);
+  openTraceLens(window);
+  window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='PAUSED']").click();
+  window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='FINISHED']").click();
+
+  assert.equal(window.document.querySelector("[data-trace-when-read]"), null);
+  assert.deepEqual(
+    messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").map((message) => message.payload.status),
+    ["PAUSED", "FINISHED"],
+  );
+});

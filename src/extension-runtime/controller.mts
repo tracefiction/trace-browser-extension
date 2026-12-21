@@ -1017,7 +1017,7 @@ export class SessionRuntimeController {
       const accountData = await this.#overlayLookup.fill(await this.#projection.read(), workKeys);
       const projection = publicProjection(accountData, workKeys);
       const asking = workKeys.filter((workKey) =>
-        this.#askWhenReadFor(workKey, projection.entries[workKey]?.entryId) === true);
+        this.#askWhenReadFor(workKey, projection.entries[workKey]?.entryId)?.ask === true);
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
@@ -1263,6 +1263,9 @@ export class SessionRuntimeController {
       await this.#pendingFinish.drop(scope.accountId, finishCommand.workKey).catch(() => false);
     }
     const result = await this.#finishQualification.execute(finishCommand);
+    if (result.kind === "acknowledged" && finishCommand.state === "resolved") {
+      this.#askWhenRead.forget(finishCommand.workKey);
+    }
     const response = this.#finishQualificationResponse(result, action);
     if (await this.#queueFailedFinish(scope, finishCommand, result)) {
       return Object.freeze({ ...response, queued: true as const });
@@ -1549,6 +1552,7 @@ export class SessionRuntimeController {
         if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
         const result = await this.#finishQualification.execute(command);
         if (result.kind === "acknowledged") {
+          this.#askWhenRead.forget(command.workKey);
           await this.#pendingFinish.remove(scope.accountId, command.workKey, queuedAt);
           cleared.set(command.workKey, result);
           continue;
@@ -2257,17 +2261,13 @@ export class SessionRuntimeController {
 
   async #executeLibraryMutation(command: LibraryMutationCommand): Promise<LibraryMutationResult> {
     const result = await this.#libraryMutations.execute(command);
-    if (
-      result.kind === "confirmed" &&
-      command.kind === "entry_patch" &&
-      (command.patch.status === "FINISHED" || command.patch.status === "DROPPED")
-    ) {
+    if (result.kind === "confirmed" && command.kind === "entry_patch" && command.patch.status !== undefined) {
       this.#askWhenRead.forget(command.workKey);
     }
     return result;
   }
 
-  #askWhenReadFor(workKey: string, entryId: string | undefined): boolean | undefined {
+  #askWhenReadFor(workKey: string, entryId: string | undefined): Readonly<{ ask: boolean; until: number }> | undefined {
     const scope = this.#service.publicationScope();
     return scope === null ? undefined : this.#askWhenRead.read(scope.accountId, workKey, entryId);
   }
@@ -2276,8 +2276,10 @@ export class SessionRuntimeController {
   #withAskWhenRead(state: PublicWorkState | null): PublicWorkState | null;
   #withAskWhenRead(state: PublicWorkState | null): PublicWorkState | null {
     if (state === null) return null;
-    const ask = this.#askWhenReadFor(state.workKey, state.entryId);
-    return ask === undefined ? state : Object.freeze({ ...state, askWhenRead: ask });
+    const kept = this.#askWhenReadFor(state.workKey, state.entryId);
+    return kept === undefined
+      ? state
+      : Object.freeze({ ...state, askWhenRead: kept.ask, askWhenReadUntil: kept.until });
   }
 
   #libraryCommandResponse(

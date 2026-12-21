@@ -3582,20 +3582,17 @@ test("status menu and Settings work without direct tab access", async () => {
   assert.equal(h.document.body.dataset.traceReaderView, "true");
 });
 
-function askingPopup(askWhenRead, statusReply = { ok: true }) {
+function askingPopup(askWhenRead, statusReply = { ok: true }, askWhenReadUntil = Date.now() + 24 * 60 * 60 * 1000) {
   return createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
     earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
     storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 5000 } },
     sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true },
-    tabResponse: (message) => {
-      if (message.type === "TRACE_POPUP_ASK_WHEN_READ") return { ok: true, askWhenRead };
-      if (message.type === "TRACE_POPUP_SET_READER_STATUS") return statusReply;
-      return undefined;
-    },
+    tabResponse: (message) => message.type === "TRACE_POPUP_SET_READER_STATUS" ? statusReply : undefined,
     popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
       activeTab: { kind: "supported_story", site: "ao3", canImport: true },
-      activeWork: { status: "saved", entry: { entryId: "00000000-0000-4000-8000-000000000123",
-        status: "READING", canonicalReaderStatus: "READING", chapters: { current: 12, total: 12 } } },
+      activeWork: { status: "saved", askWhenRead, askWhenReadUntil,
+        entry: { entryId: "00000000-0000-4000-8000-000000000123",
+          status: "READING", canonicalReaderStatus: "READING", chapters: { current: 12, total: 12 } } },
       autoTrackEnabled: true } });
 }
 
@@ -3619,6 +3616,8 @@ test("popup menu asks when it was read before Finished", async () => {
   assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
     ["Just now", january ? "Last year" : "Earlier this year", "Longer ago", "Cancel"]);
   assert.equal(h.tabMessages.some(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS"), false);
+  h.runTimeouts();
+  assert.equal(h.document.getElementById("popup-earned-result").textContent, "When did you read it?");
 
   menu.querySelector('[data-when-read="year"]').click();
   for (let attempt = 0; attempt < 4; attempt += 1) await flush();
@@ -3640,12 +3639,20 @@ test("popup menu Cancel goes back to the statuses", async () => {
   assert.equal(h.tabMessages.some(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS"), false);
 });
 
-test("popup menu saves straight away when the page doesn't ask", async () => {
+test("popup menu saves straight away when Trace didn't say to ask", async () => {
   const h = askingPopup(false);
   await pickPopupStatus(h, "Finished");
 
   const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
   assert.equal(sent.status, "FINISHED");
+  assert.equal(Object.hasOwn(sent, "readEarlier"), false);
+});
+
+test("popup menu doesn't ask once Trace's answer has run out", async () => {
+  const h = askingPopup(true, { ok: true }, Date.now() - 1);
+  await pickPopupStatus(h, "Finished");
+
+  const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
   assert.equal(Object.hasOwn(sent, "readEarlier"), false);
 });
 

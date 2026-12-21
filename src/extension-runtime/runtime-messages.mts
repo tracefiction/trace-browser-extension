@@ -76,6 +76,7 @@ export interface PublicWorkState {
   readonly entry: LibraryOverlayEntry;
   readonly syncVersion: string;
   readonly askWhenRead?: boolean;
+  readonly askWhenReadUntil?: number;
 }
 
 interface PublicProjection {

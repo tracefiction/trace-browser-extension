@@ -3574,9 +3574,7 @@ function traceRefreshPageTokens() {
           entry.chapters = statusPatch.chapters;
         }
         if (readEarlier) delete entry.lastReadAt;
-        if (status === "FINISHED" || status === "DROPPED") {
-          listingAskWhenRead = listingAskWhenRead.filter(function (key) { return key !== workKey; });
-        }
+        listingAskWhenRead = listingAskWhenRead.filter(function (key) { return key !== workKey; });
         delete entry.__traceStatusPending;
         delete entry.__traceStatusTarget;
         delete entry.__traceStatusError;

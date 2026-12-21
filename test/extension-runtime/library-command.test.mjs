@@ -835,6 +835,22 @@ function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {
         },
       });
     }
+    if (path === "/api/extension/finish-qualification" && method === "POST") {
+      const body = JSON.parse(options.body);
+      const row = rows.get(body.workKey);
+      if (body.state === "resolved") row.status = "FINISHED";
+      return json({
+        success: true,
+        data: {
+          state: body.state,
+          eventId: null,
+          operationId: body.operationId ?? null,
+          workKey: body.workKey,
+          entry: overlayEntry(row),
+          syncVersion: tick(),
+        },
+      });
+    }
     const patchPath = /^\/api\/extension\/library\/([0-9a-f-]{36})$/.exec(path);
     if (patchPath && method === "PATCH") {
       const { readingActivity, ...body } = JSON.parse(options.body);
@@ -1132,4 +1148,51 @@ test("the listing hears which stories to ask about", async () => {
   await controller.handle(savedStory, storySender);
   const projection = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
   assert.deepEqual(projection.projection.askWhenRead, ["ffn:99200022"]);
+});
+
+test("the answer to ask comes with when it runs out", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server);
+  const before = Date.now();
+  const saved = await controller.handle(savedStory, storySender);
+  const day = 24 * 60 * 60 * 1_000;
+  assert.ok(saved.state.askWhenReadUntil >= before + day && saved.state.askWhenReadUntil <= Date.now() + day);
+  const state = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(state.state.askWhenReadUntil, saved.state.askWhenReadUntil);
+});
+
+test("any status change forgets whether to ask", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.state.askWhenRead, true);
+  const changed = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "PAUSED" },
+  }, storySender);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  const after = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(after.state, "askWhenRead"), false);
+});
+
+test("a finish at the end of the story forgets whether to ask", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server, { randomId: () => finishOperationId });
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.state.askWhenRead, true);
+  const finished = await controller.handle({
+    type: "TRACE_FINISH_QUALIFICATION_SIGNAL",
+    payload: {
+      workKey: "ffn:99200022",
+      entryId: saved.entryId,
+      source: "ffn",
+      chapter: 12,
+      total: 12,
+      state: "resolved",
+      workStatus: "complete",
+    },
+  }, storySender);
+  assert.equal(finished.ok, true, JSON.stringify(finished));
+  const after = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(after.state, "askWhenRead"), false);
 });

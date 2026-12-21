@@ -9,7 +9,6 @@ const PRIVATE_TAG_DISPLAY_LIMIT = 3;
 const TRACE_FIRST_STORY_FOCUS_ADD_MESSAGE = "TRACE_FIRST_STORY_FOCUS_ADD";
 const TRACE_POPUP_QUICK_ADD_MESSAGE = "TRACE_POPUP_QUICK_ADD";
 const TRACE_POPUP_SET_READER_STATUS_MESSAGE = "TRACE_POPUP_SET_READER_STATUS";
-const TRACE_POPUP_ASK_WHEN_READ_MESSAGE = "TRACE_POPUP_ASK_WHEN_READ";
 const TRACE_IOS_PENDING_FIRST_STORY_GET_MESSAGE = "TRACE_IOS_PENDING_FIRST_STORY_GET";
 const TRACE_IOS_PENDING_FIRST_STORY_CLEAR_MESSAGE = "TRACE_IOS_PENDING_FIRST_STORY_CLEAR";
 const TRACE_CONNECT_AND_SAVE_MESSAGE = "TRACE_CONNECT_AND_SAVE";
@@ -895,9 +894,8 @@ var ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
 var WORK_STATE_GET_MESSAGE = "TRACE_WORK_STATE_GET";
 var ACCOUNT_PROJECTION_GET_MESSAGE = "TRACE_ACCOUNT_PROJECTION_GET";
 var optimisticStoryPageEntries = Object.create(null);
-// workKey → { entryId, ask, at } from the latest save of the story.
+// workKey → { entryId, ask, until }, as the background last said.
 var storyAskWhenRead = Object.create(null);
-var ASK_WHEN_READ_KEEP_MS = 24 * 60 * 60 * 1000;
 var popupQuickAddPending = false;
 var storyQuickAddUiReady = false;
 var storyAuthRecoveryNeeded = false;
@@ -2123,10 +2121,17 @@ function writeConfirmedOverlayEntryForStory(workKey, entry, cb, expectedAccountI
 }
 
 function noteStoryAskWhenRead(workKey, state) {
-  if (!state || typeof state.askWhenRead !== "boolean") return;
-  var entryId = state.entryId || (state.entry && state.entry.entryId);
-  if (!entryId) return;
-  storyAskWhenRead[workKey] = { entryId: entryId, ask: state.askWhenRead, at: Date.now() };
+  var entryId = state && (state.entryId || (state.entry && state.entry.entryId));
+  if (
+    !entryId ||
+    typeof state.askWhenRead !== "boolean" ||
+    typeof state.askWhenReadUntil !== "number" ||
+    !Number.isFinite(state.askWhenReadUntil)
+  ) {
+    delete storyAskWhenRead[workKey];
+    return;
+  }
+  storyAskWhenRead[workKey] = { entryId: entryId, ask: state.askWhenRead, until: state.askWhenReadUntil };
 }
 
 function storyAsksWhenRead(workKey, entry, status) {
@@ -2134,7 +2139,7 @@ function storyAsksWhenRead(workKey, entry, status) {
   var current = entryStatus(entry);
   return !!kept && kept.ask === true &&
     kept.entryId === (entry && entry.entryId) &&
-    Date.now() - kept.at <= ASK_WHEN_READ_KEEP_MS &&
+    Date.now() <= kept.until &&
     (status === "FINISHED" || status === "DROPPED") &&
     current !== status && current !== "FINISHED";
 }
@@ -4333,14 +4338,6 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
     });
     return true;
   }
-  if (msg?.type === TRACE_POPUP_ASK_WHEN_READ_MESSAGE) {
-    if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) {
-      sendResponse({ ok: false });
-      return false;
-    }
-    sendResponse({ ok: true, askWhenRead: storyAsksWhenRead(getWorkKeyFromUrl(), msg.entry, msg.status) });
-    return false;
-  }
   if (msg?.type === TRACE_POPUP_SET_READER_STATUS_MESSAGE) {
     var statusWorkKey = getWorkKeyFromUrl();
     var status = msg.status;
@@ -4361,7 +4358,7 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
       ),
     }, function (response) {
       if (response && response.ok) {
-        if (status === "FINISHED" || status === "DROPPED") delete storyAskWhenRead[statusWorkKey];
+        delete storyAskWhenRead[statusWorkKey];
         if (readEarlier && optimisticStoryPageEntries[statusWorkKey]) {
           delete optimisticStoryPageEntries[statusWorkKey].lastReadAt;
         }
@@ -4424,7 +4421,7 @@ function connectPopupPagePort() {
       }
       if (envelope.kind !== "request" || ![
         TRACE_STORY_IDENTITY_MESSAGE, "TRACE_SAVED_NOTE_DISMISS",
-        TRACE_POPUP_QUICK_ADD_MESSAGE, TRACE_POPUP_SET_READER_STATUS_MESSAGE, TRACE_POPUP_ASK_WHEN_READ_MESSAGE, "TRACE_SCHEDULE_AUTO_TRACK",
+        TRACE_POPUP_QUICK_ADD_MESSAGE, TRACE_POPUP_SET_READER_STATUS_MESSAGE, "TRACE_SCHEDULE_AUTO_TRACK",
         "TRACE_COLLECT",
       ].includes(envelope.command && envelope.command.type)) return;
       var reply = function (response) {
@@ -6941,6 +6938,7 @@ function applyOptimisticLibraryEntryPatch(workKey, entry, patch, nextChapters) {
     next.rating = patch.rating;
   }
   if (patch.status) {
+    delete storyAskWhenRead[workKey];
     next.status = legacyReaderStatus(patch.status);
     next.readerStatus = legacyReaderStatus(patch.status);
     next.canonicalReaderStatus = canonicalReaderStatus(patch.status);
@@ -6965,7 +6963,7 @@ function updateOptimisticReaderStatus(workKey, status, chapters, readEarlier) {
   if (chapters) next.chapters = chapters;
   // Trace moves the last-read date back when the reader says it was earlier.
   if (readEarlier) delete next.lastReadAt;
-  if (status === "FINISHED" || status === "DROPPED") delete storyAskWhenRead[workKey];
+  delete storyAskWhenRead[workKey];
   delete next.__traceStatusPending;
   delete next.__traceStatusTarget;
   delete next.__traceStatusError;
