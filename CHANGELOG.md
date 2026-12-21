@@ -4,7 +4,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
-- When you mark a story you've just added **Finished** or **Dropped**, Trace asks **When did you read it?**: **Just now**, **Earlier this year** or **Longer ago** (in January, **Last year** or **Longer ago**). If you read it before, today doesn't count as reading. It asks on the story sheet, and in the sheet on story lists right after you add a story there.
+- Marking a story you've just added **Finished** or **Dropped** asks **When did you read it?** in the story sheet and the list sheet. If you read it before, Trace doesn't count today's visit as reading.
 
 ## 1.0.14
 
