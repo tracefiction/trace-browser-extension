@@ -2207,10 +2207,18 @@ function traceRefreshPageTokens() {
     return status ? statusChoiceLabel(status) : null;
   }
 
+  function alreadySetStatus(error) {
+    return error === "already_finished" ? "FINISHED" : error === "already_dropped" ? "DROPPED" : null;
+  }
+
+  function statusFailed(entry) {
+    return !!(entry && entry.__traceStatusError && !alreadySetStatus(entry.__traceStatusError));
+  }
+
   function lensHeadline(entry) {
     if (!entry) return "Trace";
     if (entry.__traceStatusPending) return "Saving…";
-    if (entry.__traceStatusError) return "Update failed";
+    if (statusFailed(entry)) return "Update failed";
     if (entry.hidden) return "Hidden";
     var display = statusDisplay(entry);
     if (display) return display;
@@ -2226,7 +2234,7 @@ function traceRefreshPageTokens() {
         ? "Saving " + statusChoiceLabel(entry.__traceStatusTarget)
         : "Saving reading status";
     }
-    if (entry.__traceStatusError) return "Tap to retry";
+    if (statusFailed(entry)) return "Tap to retry";
     if (entry.hidden) return "Hidden from browsing";
     var newChapters = newChaptersDisplay(entry, false);
     if (newChapters) {
@@ -2324,7 +2332,7 @@ function traceRefreshPageTokens() {
   // What VoiceOver reads for a row's badge: "Caught up, chapter 12 of 15,
   // 3 new chapters, marked on hiatus".
   function lensSpokenLabel(entry) {
-    if (!entry || entry.__traceStatusPending || entry.__traceStatusError || entry.hidden) {
+    if (!entry || entry.__traceStatusPending || statusFailed(entry) || entry.hidden) {
       return lensHeadline(entry);
     }
     var status = entryDisplayStatusValue(entry);
@@ -2398,7 +2406,7 @@ function traceRefreshPageTokens() {
   function lensTheme(entry) {
     if (!entry) return INLINE_CONTEXT_THEME;
     if (entry.__traceStatusPending) return SAVING_INLINE_THEME;
-    if (entry.__traceStatusError) {
+    if (statusFailed(entry)) {
       return {
         bg: "rgba(254, 242, 242, 0.72)",
         fg: ERROR_THEME.fg,
@@ -2412,7 +2420,7 @@ function traceRefreshPageTokens() {
   }
 
   function lensDotColor(entry, theme) {
-    if (entry && (entry.__traceStatusError || entry.__traceStatusPending || entry.hidden)) return null;
+    if (entry && (statusFailed(entry) || entry.__traceStatusPending || entry.hidden)) return null;
     var status = entryDisplayStatusValue(entry);
     if (status && STATUS_ACCENT[status]) return STATUS_ACCENT[status];
     return theme && theme.accent ? theme.accent : OVERLAY_TONES.ink3;
@@ -2421,7 +2429,7 @@ function traceRefreshPageTokens() {
   function lensLabelText(entry) {
     if (!entry) return "Trace";
     if (entry.__traceStatusPending) return "Saving…";
-    if (entry.__traceStatusError) return "Update failed";
+    if (statusFailed(entry)) return "Update failed";
     if (entry.hidden) return "Hidden";
     var status = statusOnlyDisplay(entry);
     if (status) return status;
@@ -3580,9 +3588,10 @@ function traceRefreshPageTokens() {
       },
       function (response) {
         if (ext.runtime.lastError || !response || !response.ok) {
-          entry.status = previousStatus;
-          entry.readerStatus = previousReaderStatus;
-          entry.canonicalReaderStatus = previousCanonicalReaderStatus;
+          var alreadySet = alreadySetStatus(response && response.error);
+          entry.status = alreadySet ? legacyReaderStatus(alreadySet) : previousStatus;
+          entry.readerStatus = alreadySet ? legacyReaderStatus(alreadySet) : previousReaderStatus;
+          entry.canonicalReaderStatus = alreadySet || previousCanonicalReaderStatus;
           if (previousChapters) {
             entry.chapters = previousChapters;
           } else {
@@ -3951,7 +3960,7 @@ function traceRefreshPageTokens() {
     btn.setAttribute(ATTR, "1");
     btn.setAttribute(LENS_ATTR, workKey);
     if (entry && entry.__traceStatusPending) btn.setAttribute("data-trace-status-saving", "1");
-    if (entry && entry.__traceStatusError) btn.setAttribute("data-trace-status-error", "1");
+    if (statusFailed(entry)) btn.setAttribute("data-trace-status-error", "1");
     if (entry && entry.hidden) btn.setAttribute("data-trace-browse-hidden", "1");
     if (entry && entry.workStatus) btn.setAttribute("data-trace-work-status", entry.workStatus);
     if (newChaptersDisplay(entry, false)) btn.setAttribute("data-trace-new-chapters", "1");
@@ -3993,7 +4002,7 @@ function traceRefreshPageTokens() {
     }
     var label = document.createElement("span");
     label.textContent = lensLabelText(entry);
-    var labelColor = entry && entry.__traceStatusError
+    var labelColor = statusFailed(entry)
       ? "var(--trace-page-warning)"
       : entry && (entry.__traceStatusPending || entry.hidden) ? "var(--trace-page-secondary)" : "var(--trace-page-ink)";
     label.style.cssText = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:" + labelColor;
@@ -4006,7 +4015,7 @@ function traceRefreshPageTokens() {
       btn.appendChild(progressEl);
     }
     var newCount = newChapterCountValue(entry);
-    if (newCount > 0 && !(entry.__traceStatusPending || entry.__traceStatusError || entry.hidden)) {
+    if (newCount > 0 && !(entry.__traceStatusPending || statusFailed(entry) || entry.hidden)) {
       var newEl = document.createElement("span");
       newEl.textContent = "+" + newCount + " new";
       newEl.setAttribute("data-trace-inline-new-chapters", String(newCount));

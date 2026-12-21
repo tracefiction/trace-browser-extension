@@ -4623,6 +4623,16 @@ function popupStatusChangeLabel(status, readEarlier) {
   return readEarlier.year ? `${label}, in ${readEarlier.year}` : `${label}, before ${readEarlier.beforeYear}`;
 }
 
+function latestPopupWork(entryId) {
+  return new Promise((resolve) => {
+    setTimeout(() => resolve(null), 1500);
+    sendKernelRuntimeMessage({ type: "TRACE_POPUP_GET_STATE" }, (reply) => {
+      const work = reply?.ok === true ? reply.activeWork : null;
+      resolve(work?.status === "saved" && work.entry?.entryId === entryId ? work : null);
+    });
+  });
+}
+
 async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
   if (popupStatusPending) return;
   const entry = state.activeWork?.entry || {};
@@ -4659,6 +4669,14 @@ async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
     await renderReaderView(state);
     announcePopupStatusChange(`Status changed to ${popupStatusChangeLabel(nextStatus, readEarlier)}.`);
   } catch (failure) {
+    const alreadySet = failure?.message === "already_finished" ? "FINISHED"
+      : failure?.message === "already_dropped" ? "DROPPED" : null;
+    if (alreadySet) {
+      const latest = await latestPopupWork(entry.entryId);
+      state.activeWork = latest || { ...state.activeWork, entry: { ...entry,
+        canonicalReaderStatus: alreadySet, readerStatus: alreadySet, status: alreadySet } };
+      await renderReaderView(state);
+    }
     closePopupStatusMenu(true);
     const copy = popupStatusErrorCopy(failure?.message);
     setPopupStatusError(copy);

@@ -3583,17 +3583,19 @@ test("status menu and Settings work without direct tab access", async () => {
 });
 
 function askingPopup(askWhenRead, statusReply = { ok: true }, askWhenReadUntil = Date.now() + 24 * 60 * 60 * 1000) {
-  return createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
+  const popupState = { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
+    activeTab: { kind: "supported_story", site: "ao3", canImport: true },
+    activeWork: { status: "saved", askWhenRead, askWhenReadUntil,
+      entry: { entryId: "00000000-0000-4000-8000-000000000123",
+        status: "READING", canonicalReaderStatus: "READING", chapters: { current: 12, total: 12 } } },
+    autoTrackEnabled: true };
+  const h = createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
     earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
     storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 5000 } },
     sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true },
     tabResponse: (message) => message.type === "TRACE_POPUP_SET_READER_STATUS" ? statusReply : undefined,
-    popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
-      activeTab: { kind: "supported_story", site: "ao3", canImport: true },
-      activeWork: { status: "saved", askWhenRead, askWhenReadUntil,
-        entry: { entryId: "00000000-0000-4000-8000-000000000123",
-          status: "READING", canonicalReaderStatus: "READING", chapters: { current: 12, total: 12 } } },
-      autoTrackEnabled: true } });
+    popupState });
+  return Object.assign(h, { popupState });
 }
 
 async function pickPopupStatus(h, label) {
@@ -3663,10 +3665,17 @@ for (const [status, error, copy] of [
   test(`popup menu says why a year answer was refused for ${status}`, async () => {
     const h = askingPopup(true, { ok: false, error });
     const menu = await pickPopupStatus(h, status);
+    const work = h.popupState.activeWork;
+    h.popupState.activeWork = { ...work, askWhenRead: undefined,
+      entry: { ...work.entry, status: status.toUpperCase(), canonicalReaderStatus: status.toUpperCase(), chapters: { current: 9, total: 12 } } };
     menu.querySelector('[data-when-read="before"]').click();
     for (let attempt = 0; attempt < 8; attempt += 1) await flush();
 
     assert.equal(h.document.getElementById("popup-earned-status-error-text").textContent, copy);
+    assert.equal(h.document.getElementById("popup-earned-status-control").getAttribute("aria-label"), `Reading status: ${status}`);
+    assert.match(h.document.getElementById("popup-earned-progress").textContent, /9 of 12/);
+    h.runTimeouts();
+    assert.equal(h.document.getElementById("popup-earned-result").textContent, copy);
     assert.equal(h.tabMessages.filter(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").length, 1);
   });
 }

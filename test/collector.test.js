@@ -4862,6 +4862,34 @@ test("sheet shows why a year answer was refused", async () => {
   );
 });
 
+for (const [status, error, label] of [
+  ["FINISHED", "already_finished", "Finished"],
+  ["DROPPED", "already_dropped", "Dropped"],
+]) {
+  test(`page button shows ${label} when the story already was`, async () => {
+    const { dom } = askingStorySheet(true, (_message, callback) => callback({ ok: false, error }));
+    await delay(20);
+    await chooseInSheet(dom, status);
+    const document = dom.window.document;
+    document.querySelector("[data-trace-when-read-choice='year']").click();
+    await delay(30);
+
+    const handle = document.querySelector("[data-trace-story-handle]");
+    assert.match(handle.textContent, new RegExp(label));
+    assert.doesNotMatch(handle.textContent, /Update failed/);
+    assert.equal(document.querySelector(`[data-trace-status-choice='${status}']`).getAttribute("aria-checked"), "true");
+    assert.match(document.querySelector("[data-trace-status-choice-error]").textContent, new RegExp(`already ${label}`));
+  });
+}
+
+test("page button still says Update failed for a real failure", async () => {
+  const { dom } = askingStorySheet(false, (_message, callback) => callback({ ok: false, error: "unavailable" }));
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.match(dom.window.document.querySelector("[data-trace-story-handle]").textContent, /Update failed/);
+});
+
 test("sheet says a story is already Dropped", async () => {
   const { dom } = askingStorySheet(true, (_message, callback) => callback({ ok: false, error: "already_dropped" }));
   await delay(20);
@@ -9545,6 +9573,29 @@ test("popup quick-add and status use the page commands", async () => {
   assert.equal(updates.length, 1);
   assert.equal(updates[0].payload.workKey, "ffn:99200022");
   assert.equal(updates[0].payload.status, "READING");
+  h.dom.window.close();
+});
+
+test("page button follows when the popup finds a story already Dropped", async () => {
+  const id = "00000000-0000-4000-8000-000000000123";
+  const workStateResponse = { ok: true, state: null };
+  const work = (status) => ({ workKey: "ffn:99200022", status: "saved", entryId: id,
+    entry: { entryId: id, status, readerStatus: status, canonicalReaderStatus: status, chapters: { current: 1, total: 12 } },
+    syncVersion: new Date().toISOString() });
+  workStateResponse.state = work("READING");
+  const h = createStoryAutoTrackPendingHarness({ sessionMode: "kernel",
+    store: { prefAutoTrackEnabled: false },
+    pendingFirstStoryResponse: { ok: true, url: "" },
+    workStateResponse,
+    setReaderStatusResponse: { ok: false, error: "already_dropped" } });
+  await delay(180);
+  const handle = () => h.dom.window.document.querySelector("[data-trace-story-handle]").textContent;
+  assert.match(handle(), /Reading/);
+  workStateResponse.state = work("DROPPED");
+  await h.sendRuntimeMessage({ type: "TRACE_POPUP_SET_READER_STATUS", status: "DROPPED",
+    readEarlier: { beforeYear: 2026 }, entry: { entryId: id, canonicalReaderStatus: "READING" } }, { id: "trace-extension" });
+  await delay(30);
+  assert.match(handle(), /Dropped/);
   h.dom.window.close();
 });
 

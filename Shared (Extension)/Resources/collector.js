@@ -1176,6 +1176,7 @@ function storyOverlayTransientPatch(entry) {
     "__traceStatusPending",
     "__traceStatusTarget",
     "__traceStatusError",
+    "__traceStatusAlreadySet",
     "__traceAutoTrackPending",
     "__traceAutoTrackError",
     "__traceAutoTrackWaiting",
@@ -1199,6 +1200,7 @@ function clearStoryOverlayTransientState(entry) {
   delete next.__traceStatusPending;
   delete next.__traceStatusTarget;
   delete next.__traceStatusError;
+  delete next.__traceStatusAlreadySet;
   return next;
 }
 
@@ -4363,6 +4365,8 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
           delete optimisticStoryPageEntries[statusWorkKey].lastReadAt;
         }
         renderQuickAddButton(statusWorkKey);
+      } else if (readerStatusAlreadySet(response && response.error)) {
+        queryBackgroundWorkStateForStory(statusWorkKey);
       }
       sendResponse(response || { ok: false, error: "runtime_error" });
     });
@@ -5386,6 +5390,10 @@ function awaitingAppLink(view) {
     !(view.authState && (view.authState.state === "reconnect_required" || view.authState.state === "error"));
 }
 
+function storyStatusFailed(entry) {
+  return !!(entry && entry.__traceStatusError && !entry.__traceStatusAlreadySet);
+}
+
 function storyHeadline(view) {
   if (awaitingAppLink(view)) return "Finish setup in the Trace app";
   if (!view.hasAuth) {
@@ -5394,7 +5402,7 @@ function storyHeadline(view) {
     return "Connect Trace";
   }
   if (view.entry && view.entry.__traceStatusPending) return "Saving…";
-  if (view.entry && view.entry.__traceStatusError) return "Update failed";
+  if (storyStatusFailed(view.entry)) return "Update failed";
   if (view.entry && view.entry.hidden) return "Hidden";
   var status = entryStatus(view.entry);
   if (status) return quickAddStatusLabel(status);
@@ -5461,7 +5469,7 @@ function handleDisplay(view) {
   if (view.entry && view.entry.__traceAutoTrackError && !storyChapterSaveFailed(view.entry)) return "Not saved";
   if (view.entry && view.entry.__traceAutoTrackWaiting) return autoTrackWaitingLabel();
   if (view.entry && view.entry.__traceStatusPending) return "Saving…";
-  if (view.entry && view.entry.__traceStatusError) return "Update failed";
+  if (storyStatusFailed(view.entry)) return "Update failed";
   if (view.entry && view.entry.hidden) return "Hidden";
   var status = entryStatus(view.entry);
   if (status) return storyInlineStatusDisplay(view.entry);
@@ -5529,7 +5537,7 @@ function storyHandlePresentation(view) {
   if (entry && entry.__traceStatusPending) {
     return { kind: "saving", label: "Saving…", theme: TRACE_INLINE_THEMES.saving, dot: false, spinner: true, status: null, progress: null };
   }
-  if (entry && entry.__traceStatusError) {
+  if (storyStatusFailed(entry)) {
     return { kind: "update-error", label: "Update failed", theme: TRACE_INLINE_THEMES.error, dot: false, spinner: false, status: null, progress: null };
   }
   if (entry && entry.hidden) {
@@ -6733,6 +6741,10 @@ function readerStatusChoiceErrorCopy(error) {
   return "Couldn’t update. Try again.";
 }
 
+function readerStatusAlreadySet(error) {
+  return error === "already_finished" ? "FINISHED" : error === "already_dropped" ? "DROPPED" : null;
+}
+
 function readerStatusProgressPatch(entry, nextStatus) {
   var currentStatus = entryStatus(entry);
   var chapters = entry && entry.chapters;
@@ -6993,11 +7005,17 @@ function updateOptimisticReaderStatusPending(workKey, entry, status) {
   optimisticStoryPageEntries[workKey] = next;
 }
 
-function updateOptimisticReaderStatusError(workKey, entry, error) {
+function updateOptimisticReaderStatusError(workKey, entry, error, alreadySet) {
   var next = snapshotStoryEntry(entry);
   delete next.__traceStatusPending;
   delete next.__traceStatusTarget;
   next.__traceStatusError = error || "update_failed";
+  next.__traceStatusAlreadySet = !!alreadySet;
+  if (alreadySet) {
+    next.status = legacyReaderStatus(alreadySet);
+    next.readerStatus = legacyReaderStatus(alreadySet);
+    next.canonicalReaderStatus = canonicalReaderStatus(alreadySet);
+  }
   optimisticStoryPageEntries[workKey] = next;
 }
 
@@ -7042,7 +7060,7 @@ function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlie
           false,
           ["already_finished", "already_dropped", "future_year"].indexOf(error) !== -1 ? copy : "Couldn’t save reading status. Try again.",
         );
-        updateOptimisticReaderStatusError(workKey, previousEntry, copy);
+        updateOptimisticReaderStatusError(workKey, previousEntry, copy, readerStatusAlreadySet(error));
         renderQuickAddButton(workKey);
         return;
       }
@@ -7157,7 +7175,7 @@ function storyWhenReadChoiceCss() {
     "font:500 calc(15px*var(--trace-page-scale,1))/1.15 " + TRACE_UI.font,
     "color:var(--trace-page-ink)",
     "cursor:pointer",
-    "text-align:left",
+    "text-align:center",
   ].join(";");
 }
 

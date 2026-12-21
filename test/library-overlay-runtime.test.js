@@ -3945,6 +3945,35 @@ test("listing says a story is already Dropped", async () => {
     /This story is already Dropped\. Your answer wasn’t saved\./);
 });
 
+for (const [status, error, label] of [
+  ["FINISHED", "already_finished", "Finished"],
+  ["DROPPED", "already_dropped", "Dropped"],
+]) {
+  test(`listing shows ${label} when the story already was`, async () => {
+    const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error });
+    const { surface } = openTraceLens(window);
+    surface.querySelector(`[data-trace-status-choice='${status}']`).click();
+    surface.querySelector("[data-trace-when-read-choice='before']").click();
+    await sleep(20);
+
+    const badge = window.document.querySelector("[data-trace-library-lens]");
+    assert.match(badge.textContent, new RegExp(label));
+    assert.equal(badge.hasAttribute("data-trace-status-error"), false);
+    const redrawn = window.document.querySelector("[data-trace-action-surface]");
+    assert.equal(redrawn.querySelector(`[data-trace-status-choice='${status}']`).getAttribute("aria-checked"), "true");
+    assert.match(redrawn.textContent, new RegExp(`already ${label}`));
+  });
+}
+
+test("listing badge still says Update failed for a real failure", async () => {
+  const { window } = await askingListing(null, { ok: false, error: "unavailable" });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+  await sleep(20);
+
+  assert.match(window.document.querySelector("[data-trace-library-lens]").textContent, /Update failed/);
+});
+
 test("listing keeps the question open when the page gets focus", async () => {
   const { window, messages, projection } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
   const { surface } = openTraceLens(window);
