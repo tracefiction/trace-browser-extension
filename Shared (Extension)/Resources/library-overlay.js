@@ -2685,6 +2685,8 @@ function traceRefreshPageTokens() {
   // status saves, so the wish carries over to the next redraw).
   function focusListingSurface(surface) {
     if (!surface || !surface.isConnected) return;
+    var question = surface.querySelector("[data-trace-when-read]");
+    if (question && question.contains(document.activeElement)) return;
     var chosen = surface.__traceStatusHadFocus === true
       ? surface.querySelector("[data-trace-status-selected='1']")
       : null;
@@ -3451,9 +3453,32 @@ function traceRefreshPageTokens() {
       }
       sendStatusChoice(choice, entry, workKey, status, rerender, refreshSurface, null);
     });
+    choice.__traceRestoreWhenRead = function (open) {
+      if (
+        open.entryId !== entry.entryId || open.until !== listingAskWhenRead[workKey] ||
+        entry.__traceStatusPending || !asksWhenRead(entry, workKey, status)
+      ) return;
+      showWhenReadQuestion(choice, entry, workKey, status, rerender, refreshSurface, open.focus);
+    };
   }
 
-  function showWhenReadQuestion(choice, entry, workKey, status, rerender, refreshSurface) {
+  function openWhenReadQuestion() {
+    var panel = document.querySelector("[" + ACTION_SURFACE_ATTR + "] [data-trace-when-read]");
+    if (!panel) return null;
+    var active = document.activeElement;
+    return Object.assign({}, panel.__traceQuestion, {
+      focus: panel.contains(active) ? active.getAttribute("data-trace-when-read-choice") || "cancel" : null,
+    });
+  }
+
+  function restoreWhenReadQuestion(open) {
+    var choice = open && document.querySelector(
+      "[" + ACTION_SURFACE_ATTR + "] [data-trace-status-choice='" + open.status + "']",
+    );
+    if (choice) choice.__traceRestoreWhenRead(open);
+  }
+
+  function showWhenReadQuestion(choice, entry, workKey, status, rerender, refreshSurface, focus) {
     var wrap = choice.closest("[data-trace-status-choices]");
     var row = choice.closest("[role='radiogroup']");
     if (!wrap || !row) {
@@ -3463,6 +3488,7 @@ function traceRefreshPageTokens() {
     var label = wrap.querySelector(".x-sheet-label");
     var panel = document.createElement("div");
     panel.setAttribute("data-trace-when-read", status);
+    panel.__traceQuestion = { entryId: entry.entryId, status: status, until: listingAskWhenRead[workKey] };
     panel.setAttribute("role", "group");
     panel.setAttribute("aria-labelledby", "trace-listing-when-read-label");
     panel.style.cssText = "display:grid;gap:9px";
@@ -3515,8 +3541,11 @@ function traceRefreshPageTokens() {
     if (label) label.style.display = "none";
     row.style.display = "none";
     row.parentNode.insertBefore(panel, row.nextSibling);
-    var first = choices.querySelector("button");
-    if (first) first.focus();
+    if (focus === null) return;
+    var target = focus === "cancel"
+      ? cancel
+      : choices.querySelector(focus ? "[data-trace-when-read-choice='" + focus + "']" : "button");
+    if (target) target.focus();
   }
 
   function sendStatusChoice(choice, entry, workKey, status, rerender, refreshSurface, readEarlier) {
@@ -3591,6 +3620,7 @@ function traceRefreshPageTokens() {
 
   function statusErrorCopy(error, fallback) {
     if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
+    if (error === "already_dropped") return "This story is already Dropped. Open Trace to change its last-read date.";
     if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
     return fallback;
   }
@@ -5056,6 +5086,7 @@ function traceRefreshPageTokens() {
       authStateAllowsActions(res && res.traceAuthState, hasAuth) &&
       !isSingleWorkPage();
     var openSurfaceKey = currentOpenActionSurfaceKey();
+    var openQuestion = openWhenReadQuestion();
     clearBadges({ preserveModal: !!openSurfaceKey });
     if (
       Object.keys(entries).length === 0 &&
@@ -5069,6 +5100,7 @@ function traceRefreshPageTokens() {
     if (openSurfaceKey && !reopenActionSurface(openSurfaceKey, true)) {
       closeListingActionSurface();
     }
+    restoreWhenReadQuestion(openQuestion);
   }
 
   function rememberConfirmedQuickAdd(workKey, entry) {

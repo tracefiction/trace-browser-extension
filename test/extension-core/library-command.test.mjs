@@ -143,7 +143,7 @@ function harness(options = {}) {
     api: {
       async mutate(credential, command) {
         assert.equal(credential, "private-token");
-        assert.deepStrictEqual(command, patchCommand);
+        assert.deepStrictEqual(command, options.command ?? patchCommand);
         calls.mutate += 1;
         if (options.onMutate) options.onMutate(state);
         const value = state.mutations.shift() ?? { kind: "uncertain" };
@@ -198,6 +198,35 @@ test("uncertain patch reconciles without repeating", async () => {
   const result = await new LibraryMutationService(h.ports).execute(patchCommand);
   assert.equal(result.kind, "confirmed");
   assert.equal(result.source, "reconciliation");
+  assert.equal(h.calls.mutate, 1);
+});
+
+const yearAnswer = Object.freeze({
+  ...patchCommand,
+  patch: Object.freeze({ status: "FINISHED", readEarlier: Object.freeze({ year: 2025 }) }),
+});
+
+test("a year answer isn't confirmed when the story was already Finished", async () => {
+  const h = harness({ command: yearAnswer, projections: [{ kind: "value", value: accountData(finishedEntry) }] });
+  assert.deepEqual(await new LibraryMutationService(h.ports).execute(yearAnswer), {
+    kind: "failed", reason: "already_finished",
+  });
+  assert.equal(h.calls.mutate, 0);
+});
+
+test("sending a year answer again after a lost reply is confirmed", async () => {
+  const h = harness({
+    command: yearAnswer,
+    mutations: [{ kind: "uncertain" }],
+    projections: [
+      { kind: "value", value: accountData(readingEntry) },
+      { kind: "unavailable" },
+      { kind: "value", value: accountData(finishedEntry) },
+    ],
+  });
+  const service = new LibraryMutationService(h.ports);
+  assert.deepEqual(await service.execute(yearAnswer), { kind: "failed", reason: "unavailable" });
+  assert.equal((await service.execute(yearAnswer)).kind, "confirmed");
   assert.equal(h.calls.mutate, 1);
 });
 

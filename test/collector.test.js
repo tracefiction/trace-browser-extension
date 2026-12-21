@@ -4862,6 +4862,52 @@ test("sheet shows why a year answer was refused", async () => {
   );
 });
 
+test("sheet says a story is already Dropped", async () => {
+  const { dom } = askingStorySheet(true, (_message, callback) => callback({ ok: false, error: "already_dropped" }));
+  await delay(20);
+  await chooseInSheet(dom, "DROPPED");
+  const document = dom.window.document;
+  document.querySelector("[data-trace-when-read-choice='year']").click();
+  await delay(30);
+
+  const copy = /This story is already Dropped\. Open Trace to change its last-read date\./;
+  assert.match(document.querySelector("[data-trace-story-live-region]").textContent || "", copy);
+  assert.match(document.querySelector("[data-trace-status-choice-error]").textContent || "", copy);
+});
+
+test("sheet keeps the question open when the page gets focus", async () => {
+  const until = Date.now() + 60_000;
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }), () => until);
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+  const document = dom.window.document;
+  const before = document.querySelector("[data-trace-when-read]");
+  document.querySelector("[data-trace-when-read-choice='before']").focus();
+  dom.window.dispatchEvent(new dom.window.Event("focus"));
+  await delay(30);
+
+  const panels = document.querySelectorAll("[data-trace-when-read='FINISHED']");
+  assert.equal(panels.length, 1);
+  assert.notEqual(panels[0], before);
+  assert.equal(document.activeElement, panels[0].querySelector("[data-trace-when-read-choice='before']"));
+  document.activeElement.click();
+  await delay(20);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].payload.readEarlier.beforeYear);
+});
+
+test("sheet drops the open question when Trace no longer has the answer", async () => {
+  let ask = true;
+  const { dom } = askingStorySheet(() => ask);
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+  assert.ok(dom.window.document.querySelector("[data-trace-when-read]"));
+  ask = undefined;
+  dom.window.dispatchEvent(new dom.window.Event("online"));
+  await delay(20);
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+});
+
 test("sheet blocks overlapping changes during a save", async () => {
   let ratingCallback = null;
   let statusRequests = 0;

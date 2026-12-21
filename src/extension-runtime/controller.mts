@@ -311,7 +311,7 @@ export class SessionRuntimeController {
   readonly #metadataContributions: MetadataContributionService;
   readonly #ffnSummaries: FfnSummaryFill | null;
   readonly #accountCleanups: (() => Promise<void>)[] = [];
-  readonly #askWhenRead = new AskWhenRead();
+  readonly #askWhenRead: AskWhenRead;
   readonly #savedFilters: SavedFilterSyncService;
   readonly #savedFilterApi: SavedFilterSyncApi;
   readonly #savedFilterRepository: BrowserSavedFilterRepository;
@@ -396,6 +396,7 @@ export class SessionRuntimeController {
       environment.storageMode,
     );
     this.#pendingFinish = new PendingFinishQueue(this.#database);
+    this.#askWhenRead = new AskWhenRead(this.#database);
     this.#pendingFinishAlarm = new PendingProgressAlarm(
       environment.alarms,
       environment.runtime,
@@ -405,7 +406,7 @@ export class SessionRuntimeController {
     // Signing out or a change of account throws away saves that were waiting to be sent.
     this.#accountCleanups.push(() => this.#dropPendingProgress());
     this.#accountCleanups.push(() => this.#dropPendingFinish());
-    this.#accountCleanups.push(async () => this.#askWhenRead.clear());
+    this.#accountCleanups.push(() => this.#askWhenRead.clear());
     this.#legacy = new LegacyAccountState(storage);
     this.#alarms = new KernelAlarmState(
       environment.alarms,
@@ -1016,10 +1017,11 @@ export class SessionRuntimeController {
       await this.#bootstrapNativeAuthorityForArchiveRead();
       const accountData = await this.#overlayLookup.fill(await this.#projection.read(), workKeys);
       const projection = publicProjection(accountData, workKeys);
+      const askUntil = await this.#readAskWhenRead();
       const asking: Record<string, number> = {};
       for (const workKey of workKeys) {
-        const kept = this.#askWhenReadFor(workKey, projection.entries[workKey]?.entryId);
-        if (kept?.ask === true) asking[workKey] = kept.until;
+        const until = askUntil(workKey, projection.entries[workKey]?.entryId);
+        if (until !== undefined) asking[workKey] = until;
       }
       return Object.freeze({
         ok: true,
@@ -1048,7 +1050,7 @@ export class SessionRuntimeController {
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
-        state: this.#withAskWhenRead(publicWorkState(accountData, workKey)),
+        state: await this.#withAskWhenRead(publicWorkState(accountData, workKey)),
         ...(waiting ? { waitingToSave: true as const } : {}),
       });
     }
@@ -1267,7 +1269,7 @@ export class SessionRuntimeController {
     }
     const result = await this.#finishQualification.execute(finishCommand);
     if (result.kind === "acknowledged" && finishCommand.state === "resolved") {
-      this.#askWhenRead.forget(finishCommand.workKey);
+      await this.#askWhenRead.forget(finishCommand.workKey);
     }
     const response = this.#finishQualificationResponse(result, action);
     if (await this.#queueFailedFinish(scope, finishCommand, result)) {
@@ -1555,7 +1557,7 @@ export class SessionRuntimeController {
         if (!sameAccountScope(this.#service.publicationScope(), scope)) return;
         const result = await this.#finishQualification.execute(command);
         if (result.kind === "acknowledged") {
-          this.#askWhenRead.forget(command.workKey);
+          await this.#askWhenRead.forget(command.workKey);
           await this.#pendingFinish.remove(scope.accountId, command.workKey, queuedAt);
           cleared.set(command.workKey, result);
           continue;
@@ -2208,7 +2210,7 @@ export class SessionRuntimeController {
       if (result.kind === "published") accountData = result.value;
     }
     if (command.kind === "confirmed" && command.source === "mutation" && scope !== null) {
-      this.#askWhenRead.note(
+      await this.#askWhenRead.note(
         scope.accountId,
         command.confirmation.workKey,
         command.confirmation.entryId,
@@ -2234,7 +2236,7 @@ export class SessionRuntimeController {
       ...(command.kind === "confirmed"
         ? {
             entryId: command.confirmation.entryId,
-            state: this.#withAskWhenRead(Object.freeze({
+            state: await this.#withAskWhenRead(Object.freeze({
               workKey: command.confirmation.workKey,
               status: "saved" as const,
               entryId: command.confirmation.entryId,
@@ -2265,24 +2267,22 @@ export class SessionRuntimeController {
   async #executeLibraryMutation(command: LibraryMutationCommand): Promise<LibraryMutationResult> {
     const result = await this.#libraryMutations.execute(command);
     if (result.kind === "confirmed" && command.kind === "entry_patch" && command.patch.status !== undefined) {
-      this.#askWhenRead.forget(command.workKey);
+      await this.#askWhenRead.forget(command.workKey);
     }
     return result;
   }
 
-  #askWhenReadFor(workKey: string, entryId: string | undefined): Readonly<{ ask: boolean; until: number }> | undefined {
+  async #readAskWhenRead(): Promise<Awaited<ReturnType<AskWhenRead["read"]>>> {
     const scope = this.#service.publicationScope();
-    return scope === null ? undefined : this.#askWhenRead.read(scope.accountId, workKey, entryId);
+    return scope === null ? () => undefined : this.#askWhenRead.read(scope.accountId);
   }
 
-  #withAskWhenRead(state: PublicWorkState): PublicWorkState;
-  #withAskWhenRead(state: PublicWorkState | null): PublicWorkState | null;
-  #withAskWhenRead(state: PublicWorkState | null): PublicWorkState | null {
+  #withAskWhenRead(state: PublicWorkState): Promise<PublicWorkState>;
+  #withAskWhenRead(state: PublicWorkState | null): Promise<PublicWorkState | null>;
+  async #withAskWhenRead(state: PublicWorkState | null): Promise<PublicWorkState | null> {
     if (state === null) return null;
-    const kept = this.#askWhenReadFor(state.workKey, state.entryId);
-    return kept === undefined
-      ? state
-      : Object.freeze({ ...state, askWhenRead: kept.ask, askWhenReadUntil: kept.until });
+    const until = (await this.#readAskWhenRead())(state.workKey, state.entryId);
+    return until === undefined ? state : Object.freeze({ ...state, askWhenRead: true, askWhenReadUntil: until });
   }
 
   #libraryCommandResponse(
@@ -2643,7 +2643,7 @@ export class SessionRuntimeController {
     const connected = this.snapshot().state === "connected";
     const activeWork = activeWorkKey === null || !connected
       ? null
-      : this.#withAskWhenRead(publicWorkState(await this.#overlayLookup.fill(accountData, [activeWorkKey]), activeWorkKey));
+      : await this.#withAskWhenRead(publicWorkState(await this.#overlayLookup.fill(accountData, [activeWorkKey]), activeWorkKey));
     let activeStoryUnavailable = false;
     const activeTabId = activeBrowserTab?.id;
     if (

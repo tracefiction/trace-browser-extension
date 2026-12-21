@@ -3656,15 +3656,20 @@ test("popup menu doesn't ask once Trace's answer has run out", async () => {
   assert.equal(Object.hasOwn(sent, "readEarlier"), false);
 });
 
-test("popup menu says why a year answer was refused", async () => {
-  const h = askingPopup(true, { ok: false, error: "already_finished" });
-  const menu = await pickPopupStatus(h, "Finished");
-  menu.querySelector('[data-when-read="before"]').click();
-  for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+for (const [status, error, copy] of [
+  ["Finished", "already_finished", "This story is already Finished. Open Trace to change its finish date."],
+  ["Dropped", "already_dropped", "This story is already Dropped. Open Trace to change its last-read date."],
+]) {
+  test(`popup menu says why a year answer was refused for ${status}`, async () => {
+    const h = askingPopup(true, { ok: false, error });
+    const menu = await pickPopupStatus(h, status);
+    menu.querySelector('[data-when-read="before"]').click();
+    for (let attempt = 0; attempt < 8; attempt += 1) await flush();
 
-  assert.equal(h.document.getElementById("popup-earned-status-error-text").textContent,
-    "This story is already Finished. Open Trace to change its finish date.");
-});
+    assert.equal(h.document.getElementById("popup-earned-status-error-text").textContent, copy);
+    assert.equal(h.tabMessages.filter(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").length, 1);
+  });
+}
 
 test("iOS popup type scales and uses mono only for step values", () => {
   const css = fs.readFileSync(POPUP_CSS_PATH, "utf8");

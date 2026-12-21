@@ -3855,7 +3855,7 @@ async function askingListing(askWhenRead, reply = { ok: true }) {
       cb(msg.type === "TRACE_SET_READER_STATUS" ? reply : { ok: true });
     },
   });
-  return { window, messages, entryId };
+  return { window, messages, entryId, projection };
 }
 
 test("listing asks when it was read when Trace said to", async () => {
@@ -3932,4 +3932,38 @@ test("listing doesn't ask once Trace's answer has run out", async () => {
 
   assert.equal(surface.querySelector("[data-trace-when-read]"), null);
   assert.equal(messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").length, 1);
+});
+
+test("listing says a story is already Dropped", async () => {
+  const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error: "already_dropped" });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='DROPPED']").click();
+  surface.querySelector("[data-trace-when-read-choice='before']").click();
+  await sleep(20);
+
+  assert.match(window.document.querySelector("[data-trace-action-surface]").textContent || "",
+    /This story is already Dropped\. Open Trace to change its last-read date\./);
+});
+
+test("listing keeps the question open when the page gets focus", async () => {
+  const { window, messages, projection } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+  await sleep(20);
+  surface.querySelector("[data-trace-when-read-choice='before']").focus();
+  window.dispatchEvent(new window.Event("focus"));
+  await sleep(150);
+
+  const redrawn = window.document.querySelector("[data-trace-action-surface]");
+  assert.notEqual(redrawn, surface);
+  const choice = redrawn.querySelector("[data-trace-when-read='FINISHED'] [data-trace-when-read-choice='before']");
+  assert.ok(choice);
+  assert.equal(window.document.activeElement, choice);
+
+  delete projection.askWhenRead;
+  window.dispatchEvent(new window.Event("focus"));
+  await sleep(150);
+  assert.ok(window.document.querySelector("[data-trace-action-surface]"));
+  assert.equal(window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
 });

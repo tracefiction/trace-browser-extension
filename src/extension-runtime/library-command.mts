@@ -15,6 +15,7 @@ import type {
 import { AccountDataRepository } from "./account-data-repository.mjs";
 import {
   AccountProjectionService,
+  alreadySet,
   copyLibraryOverlayEntry,
 } from "../extension-core/index.mjs";
 
@@ -79,7 +80,7 @@ export class LibraryCommandApi implements LibraryCommandApiPort {
       const error = await this.#json(response);
       const code = isRecord(error) ? error.code : undefined;
       if (code === "READ_EARLIER_NEEDS_STATUS_CHANGE") {
-        return { kind: "success", value: { kind: "rejected", reason: "already_finished" } };
+        return { kind: "success", value: { kind: "rejected", reason: alreadySet(command) } };
       }
       if (code === "FUTURE_READ_EARLIER_YEAR") {
         return { kind: "success", value: { kind: "rejected", reason: "future_year" } };

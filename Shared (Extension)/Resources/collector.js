@@ -6728,6 +6728,7 @@ function readerStatusChoiceErrorCopy(error) {
     return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
   }
   if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
+  if (error === "already_dropped") return "This story is already Dropped. Open Trace to change its last-read date.";
   if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
   return "Couldn’t update. Try again.";
 }
@@ -7039,7 +7040,7 @@ function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlie
         setStorySheetControlPending(
           btn,
           false,
-          error === "already_finished" || error === "future_year" ? copy : "Couldn’t save reading status. Try again.",
+          ["already_finished", "already_dropped", "future_year"].indexOf(error) !== -1 ? copy : "Couldn’t save reading status. Try again.",
         );
         updateOptimisticReaderStatusError(workKey, previousEntry, copy);
         renderQuickAddButton(workKey);
@@ -7052,7 +7053,28 @@ function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlie
   );
 }
 
-function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl) {
+function openWhenReadQuestion(sheet) {
+  var panel = sheet.querySelector("[data-trace-when-read]");
+  if (!panel) return null;
+  var active = document.activeElement;
+  return Object.assign({}, panel.__traceQuestion, {
+    focus: panel.contains(active) ? active.getAttribute("data-trace-when-read-choice") || "cancel" : null,
+  });
+}
+
+function restoreWhenReadQuestion(sheet, open, workKey, entry) {
+  var kept = open && storyAskWhenRead[workKey];
+  if (
+    !kept || open.workKey !== workKey || open.until !== kept.until ||
+    !entry || open.entryId !== entry.entryId || entry.__traceStatusPending ||
+    !storyAsksWhenRead(workKey, entry, open.status)
+  ) return;
+  var btn = sheet.querySelector("[" + TRACE_STATUS_CHOICE_ATTR + "='" + open.status + "']");
+  if (!btn) return;
+  showStoryWhenReadQuestion(btn, workKey, entry, open.status, sheet.querySelector("[" + TRACE_STATUS_CHOICE_ERROR_ATTR + "]"), open.focus);
+}
+
+function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl, focus) {
   var wrap = btn.closest("[data-trace-status-choices]");
   var row = btn.closest("[role='radiogroup']");
   if (!wrap || !row) {
@@ -7062,6 +7084,7 @@ function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl) {
   var label = wrap.querySelector(".x-sheet-label");
   var panel = document.createElement("div");
   panel.setAttribute("data-trace-when-read", status);
+  panel.__traceQuestion = { workKey: workKey, entryId: entry.entryId, status: status, until: storyAskWhenRead[workKey].until };
   panel.setAttribute("role", "group");
   panel.setAttribute("aria-labelledby", "trace-story-when-read-label");
   panel.style.cssText = "display:flex;flex-direction:column;gap:8px";
@@ -7114,8 +7137,11 @@ function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl) {
   if (label) label.style.display = "none";
   row.style.display = "none";
   row.parentNode.insertBefore(panel, row.nextSibling);
-  var first = choices.querySelector("button");
-  if (first) first.focus();
+  if (focus === null) return;
+  var target = focus === "cancel"
+    ? cancel
+    : choices.querySelector(focus ? "[data-trace-when-read-choice='" + focus + "']" : "button");
+  if (target) target.focus();
 }
 
 function storyWhenReadChoiceCss() {
@@ -9626,7 +9652,9 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
       toggleStorySheet(sheet);
     };
 
+    var openQuestion = sheet.getAttribute("data-trace-open") === "1" ? openWhenReadQuestion(sheet) : null;
     renderStorySheet(sheet, view, workKey);
+    restoreWhenReadQuestion(sheet, openQuestion, workKey, view.entry);
     setupFinishQualify(view, workKey);
     setupChapterOneRead(view, workKey);
     traceReadingStoryView(view, workKey);

@@ -114,7 +114,7 @@ export class PopupPageRelay {
   #publicResult(response: unknown): unknown {
     if (!record(response)) return FAILURE;
     if (response.ok === true) return { ok: true };
-    const allowed = ["not_authenticated", "auth_expired", "free_limit_reached", "rate_limited", "unavailable", "save_pending", "website_access_incomplete", "already_finished", "future_year"];
+    const allowed = ["not_authenticated", "auth_expired", "free_limit_reached", "rate_limited", "unavailable", "save_pending", "website_access_incomplete", "already_finished", "already_dropped", "future_year"];
     return { ok: false, error: allowed.includes(String(response.error)) ? response.error : "page_unavailable" };
   }
   async #activeTab(): Promise<BrowserTab | null> {

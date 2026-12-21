@@ -9,6 +9,7 @@ export const PRIVATE_RECORD_KEYS = Object.freeze({
   accountData: "account-data",
   pendingProgress: "pending-progress",
   pendingFinish: "pending-finish",
+  askWhenRead: "ask-when-read",
 } as const);
 
 export type PrivateRecordKey =
