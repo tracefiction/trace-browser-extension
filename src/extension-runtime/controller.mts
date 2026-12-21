@@ -2215,6 +2215,7 @@ export class SessionRuntimeController {
         command.confirmation.workKey,
         command.confirmation.entryId,
         command.confirmation.askWhenRead,
+        () => sameAccountScope(this.#service.publicationScope(), scope),
       );
     }
     if (command.kind === "confirmed" && scope !== null) {

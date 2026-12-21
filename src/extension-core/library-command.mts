@@ -146,8 +146,7 @@ export type LibraryMutationOutcome =
         | "free_limit_reached"
         | "rate_limited"
         | "invalid_request"
-        | "already_finished"
-        | "already_dropped"
+        | "already_set"
         | "future_year";
     }>
   | Readonly<{ kind: "uncertain" }>;
@@ -312,8 +311,12 @@ export function libraryMutationSatisfied(
   return entry !== null && entryPatchSatisfied(entry, command.patch);
 }
 
-export function alreadySet(command: LibraryMutationCommand): "already_finished" | "already_dropped" {
-  return command.kind === "entry_patch" && command.patch.status === "DROPPED" ? "already_dropped" : "already_finished";
+function alreadySet(data: AccountDataV1, command: LibraryMutationCommand): LibraryMutationResult {
+  const entry = command.kind === "entry_patch" ? entryForCommand(data, command) : null;
+  const status = entry === null ? null : canonicalReaderStatus(entry);
+  if (status === "FINISHED") return failed("already_finished");
+  if (status === "DROPPED") return failed("already_dropped");
+  return failed("confirmation_missing");
 }
 
 function confirmedMutation(
@@ -337,8 +340,8 @@ function confirmedMutation(
 export class LibraryMutationService {
   readonly #ports: LibraryCommandPorts;
   #tail: Promise<void> = Promise.resolve();
-  // An answer Trace may have saved without this extension hearing back.
-  #unconfirmedAnswer: string | null = null;
+  // The last answer sent, until Trace confirms it. Sending the same command again can't save it twice.
+  #unconfirmedAnswer: Readonly<{ answer: string; command: LibraryMutationCommand }> | null = null;
 
   constructor(ports: LibraryCommandPorts) {
     this.#ports = ports;
@@ -364,37 +367,40 @@ export class LibraryMutationService {
     const answer = command.kind === "entry_patch" && command.patch.readEarlier !== undefined
       ? JSON.stringify([scope.accountId, command.entryId, command.patch])
       : null;
+    let resent = false;
     if (libraryMutationSatisfied(projection.value, command)) {
-      if (answer !== null && answer !== this.#unconfirmedAnswer) return failed(alreadySet(command));
-      return confirmedMutation(projection.value, command, "preflight");
+      if (answer === null) return confirmedMutation(projection.value, command, "preflight");
+      if (this.#unconfirmedAnswer?.answer !== answer) return alreadySet(projection.value, command);
+      command = this.#unconfirmedAnswer.command;
+      resent = true;
     }
 
-    this.#unconfirmedAnswer = answer;
+    this.#unconfirmedAnswer = answer === null ? null : { answer, command };
     let mutation = await this.#ports.session.executeAuthenticated((credential) =>
       this.#ports.api.mutate(credential, command)
     );
     if (mutation.kind === "auth_rejected" && mutation.recovery === "connected") {
       projection = await this.#ports.projection.refreshAndRead();
       if (projection.kind !== "value") return projectionFailure(projection);
-      if (libraryMutationSatisfied(projection.value, command)) {
+      if (answer === null && libraryMutationSatisfied(projection.value, command)) {
         return confirmedMutation(projection.value, command, "preflight");
       }
       mutation = await this.#ports.session.executeAuthenticated((credential) =>
         this.#ports.api.mutate(credential, command)
       );
     }
-    if (mutation.kind === "auth_rejected") this.#unconfirmedAnswer = null;
     if (mutation.kind !== "published") return executionFailure(mutation);
-    if (mutation.value.kind === "rejected") {
-      this.#unconfirmedAnswer = null;
+    if (mutation.value.kind === "rejected" && mutation.value.reason !== "already_set") {
       return failed(mutation.value.reason);
     }
+    if (resent && mutation.value.kind === "uncertain") return failed("unavailable");
 
     projection = await this.#ports.projection.refreshAndRead();
     if (projection.kind !== "value") return projectionFailure(projection);
     if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) {
       return failed("stale");
     }
+    if (mutation.value.kind === "rejected") return alreadySet(projection.value, command);
     if (!libraryMutationSatisfied(projection.value, command)) {
       return failed("confirmation_missing");
     }

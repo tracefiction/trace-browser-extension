@@ -2,6 +2,7 @@ import { PRIVATE_RECORD_KEYS, type PrivateRecordDatabase } from "./private-datab
 
 const KEEP_MS = 24 * 60 * 60 * 1_000;
 const MAX_STORIES = 50;
+const WAIT_MS = 1_000;
 
 interface Kept {
   readonly accountId: string;
@@ -26,24 +27,33 @@ function current(value: unknown, now: number): value is Kept {
     typeof until === "number" && now <= until && until <= now + KEEP_MS;
 }
 
-/** Stories Trace said to ask "When did you read it?" about. If storage fails, it doesn't ask. */
+/** Stories Trace said to ask "When did you read it?" about. If storage fails or is slow, it doesn't ask. */
 export class AskWhenRead {
   readonly #database: PrivateRecordDatabase;
   readonly #clock: { now(): number };
+  readonly #waitMs: number;
+  #slow = false;
   #tail: Promise<unknown> = Promise.resolve();
   // Removals that storage refused, so they still count.
   #removed = new Set<string>();
   #cleared = false;
 
-  constructor(database: PrivateRecordDatabase, clock: { now(): number } = Date) {
+  constructor(database: PrivateRecordDatabase, clock: { now(): number } = Date, waitMs = WAIT_MS) {
     this.#database = database;
     this.#clock = clock;
+    this.#waitMs = waitMs;
   }
 
-  note(accountId: string, workKey: string, entryId: string, ask: boolean | undefined): Promise<void> {
+  note(
+    accountId: string,
+    workKey: string,
+    entryId: string,
+    ask: boolean | undefined,
+    signedIn: () => boolean = () => true,
+  ): Promise<void> {
     if (ask !== true) return this.forget(workKey);
     return this.#update((stories, now) => ({
-      stories: [
+      stories: !signedIn() ? stories : [
         ...stories.filter((story) => story.workKey !== workKey),
         { accountId, workKey, entryId, until: now + KEEP_MS },
       ].slice(-MAX_STORIES),
@@ -98,6 +108,24 @@ export class AskWhenRead {
       }
     });
     this.#tail = operation;
-    return operation;
+    return this.#inTime(operation, otherwise);
+  }
+
+  // The work carries on in order; only the wait is cut short.
+  #inTime<T>(operation: Promise<T>, otherwise: T): Promise<T> {
+    void operation.then(() => {
+      if (this.#tail === operation) this.#slow = false;
+    });
+    if (this.#slow) return Promise.resolve(otherwise);
+    return new Promise((resolve) => {
+      const timer = globalThis.setTimeout(() => {
+        this.#slow = true;
+        resolve(otherwise);
+      }, this.#waitMs);
+      void operation.then((answer) => {
+        globalThis.clearTimeout(timer);
+        resolve(answer);
+      });
+    });
   }
 }

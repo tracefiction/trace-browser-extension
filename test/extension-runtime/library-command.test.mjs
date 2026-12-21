@@ -779,6 +779,7 @@ test("status and progress match the server's PATCH format", async () => {
 function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {}) {
   const rows = new Map(Object.entries(entries));
   const patches = [];
+  const receipts = new Map();
   let clock = Date.parse("2026-09-26T00:00:00.000Z");
   const tick = () => new Date((clock += 1_000)).toISOString();
   const legacy = (status) =>
@@ -809,6 +810,7 @@ function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {
       return json({ account_id: server.accountId, pro: false, library_count: rows.size });
     }
     if (path === "/api/extension/library-overlay") {
+      if (!server.overlayReachable) return json({ success: false }, 503);
       const data = { entries: {}, syncVersion: new Date(clock).toISOString() };
       for (const [workKey, row] of rows) data.entries[workKey] = overlayEntry(row);
       return json({ success: true, data });
@@ -861,23 +863,36 @@ function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {
         assert.equal(readingActivity, undefined);
       }
       patches.push({ entryId: patchPath[1], body });
+      server.operationIds.push(readingActivity?.operationId);
+      const lose = server.losePatch;
+      server.losePatch = null;
+      if (lose !== null) server.overlayReachable = false;
+      if (lose === "before") throw new TypeError("Load failed");
+      if (receipts.get(readingActivity?.operationId) === options.body) {
+        return json({ data: { entry_id: patchPath[1] } });
+      }
       const allowed = ["status", "progress", "rating", "story_snapshot", ...(readEarlier ? ["readEarlier"] : [])];
       if (Object.keys(body).some((key) => !allowed.includes(key))) {
         return json({ error: "Invalid request" }, 400);
       }
       const row = [...rows.values()].find((candidate) => candidate.entryId === patchPath[1]);
       if (row === undefined) return json({ error: "Library entry not found" }, 404);
+      if (body.readEarlier && [body.status, "FINISHED"].includes(row.status)) {
+        return json({ error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }, 409);
+      }
+      if (readingActivity) receipts.set(readingActivity.operationId, options.body);
       if (body.status !== undefined) row.status = body.status;
       if (body.progress !== undefined) {
         row.current = body.progress.value;
         row.total = body.progress.total ?? row.total;
       }
       tick();
+      if (lose === "after") throw new TypeError("Load failed");
       return json({ data: { entry_id: row.entryId } });
     }
     return assert.fail(`unexpected ${method} ${path}`);
   };
-  const server = { fetch, rows, patches, accountId: "account-a", finishReachable: true };
+  const server = { fetch, rows, patches, accountId: "account-a", finishReachable: true, losePatch: null, overlayReachable: true, operationIds: [] };
   return server;
 }
 
@@ -1071,7 +1086,6 @@ test("library command API sends the answer and reads its errors", async () => {
   const replies = [
     [200, { data: { entry_id: entryId } }],
     [409, { error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }],
-    [409, { error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }],
     [400, { error: "Bad request", code: "FUTURE_READ_EARLIER_YEAR" }],
     [400, { error: "Invalid request" }],
     [409, { error: "Conflict" }],
@@ -1093,10 +1107,7 @@ test("library command API sends the answer and reads its errors", async () => {
   assert.equal(bodies[0].status, "FINISHED");
   assertReadingActivity(bodies[0].readingActivity);
   assert.deepEqual(await api.mutate("token", command), {
-    kind: "success", value: { kind: "rejected", reason: "already_finished" },
-  });
-  assert.deepEqual(await api.mutate("token", { ...command, patch: { ...command.patch, status: "DROPPED" } }), {
-    kind: "success", value: { kind: "rejected", reason: "already_dropped" },
+    kind: "success", value: { kind: "rejected", reason: "already_set" },
   });
   assert.deepEqual(await api.mutate("token", command), {
     kind: "success", value: { kind: "rejected", reason: "future_year" },
@@ -1353,4 +1364,74 @@ test("a save and a status change work when asking can't be stored", async () => 
     payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "DROPPED" },
   }, storySender);
   assert.equal(changed.ok, true, JSON.stringify(changed));
+});
+
+const finishedEarlier = (entryId, status = "FINISHED") => ({
+  type: "TRACE_SET_READER_STATUS",
+  payload: { workKey: "ffn:99200022", entryId, status, readEarlier: { year: 2025 } },
+});
+
+test("a year answer that never reached Trace isn't reported as saved when tried again", async () => {
+  const { controller, server, saved } = await savedThenRestarted();
+  server.losePatch = "before";
+  assert.equal((await controller.handle(finishedEarlier(saved.entryId), storySender)).ok, false);
+  server.overlayReachable = true;
+  server.rows.get("ffn:99200022").status = "FINISHED";
+  const again = await controller.handle(finishedEarlier(saved.entryId), storySender);
+  assert.equal(again.ok, false);
+  assert.equal(again.error, "already_finished");
+  assert.equal(server.patches.length, 2);
+});
+
+test("a year answer Trace saved without a reply is confirmed when tried again", async () => {
+  const { controller, server, saved } = await savedThenRestarted();
+  server.losePatch = "after";
+  assert.equal((await controller.handle(finishedEarlier(saved.entryId), storySender)).ok, false);
+  server.overlayReachable = true;
+  const again = await controller.handle(finishedEarlier(saved.entryId), storySender);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(server.patches.length, 2);
+  assert.ok(server.operationIds[0]);
+  assert.equal(server.operationIds[0], server.operationIds[1]);
+});
+
+test("picking Dropped for a story Finished elsewhere says it's Finished", async () => {
+  const { controller, server, saved } = await savedThenRestarted();
+  server.rows.get("ffn:99200022").status = "FINISHED";
+  const changed = await controller.handle(finishedEarlier(saved.entryId, "DROPPED"), storySender);
+  assert.equal(changed.error, "already_finished");
+});
+
+test("a save that lands after signing out leaves no note", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const databaseFactory = new IDBFactory();
+  const database = new BrowserPrivateRecordDatabase(databaseFactory);
+  await signIn(database, "account-a");
+  const held = Promise.withResolvers();
+  const reached = Promise.withResolvers();
+  const puts = [];
+  const controller = await startedKernel(server, databaseFactory, {
+    runtime: { id: "trace", onMessage: { addListener() {} }, async getPlatformInfo() { return { os: "mac" }; } },
+    privateDatabase: {
+      async get(key) {
+        const value = await database.get(key);
+        if (key === PRIVATE_RECORD_KEYS.askWhenRead) {
+          reached.resolve();
+          await held.promise;
+        }
+        return value;
+      },
+      put(key, value) { puts.push(key); return database.put(key, value); },
+      delete: (key) => database.delete(key),
+      deleteDatabase: () => database.deleteDatabase(),
+    },
+  });
+  const saving = controller.handle(savedStory, storySender);
+  await reached.promise;
+  const leaving = controller.handle({ type: "TRACE_SESSION_ACTION", action: "disconnect" }, popupSender);
+  while (controller.snapshot().state !== "signed_out") await new Promise((resolve) => setTimeout(resolve, 1));
+  held.resolve();
+  await Promise.all([saving, leaving]);
+  assert.equal(puts.includes(PRIVATE_RECORD_KEYS.askWhenRead), false);
+  assert.equal(await database.get(PRIVATE_RECORD_KEYS.askWhenRead), null);
 });

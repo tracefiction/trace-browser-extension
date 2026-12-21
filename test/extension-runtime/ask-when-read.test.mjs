@@ -93,3 +93,33 @@ test("a storage failure means it doesn't ask", async () => {
     assert.equal(await until(kept), undefined);
   }
 });
+
+test("a note for an account that has left isn't written", async () => {
+  const h = harness();
+  await h.kept.note("account-a", story, entryId, true, () => false);
+  assert.equal(await h.record(), null);
+});
+
+test("slow storage doesn't hold up replies, and a late write doesn't undo a clear", async () => {
+  const h = harness();
+  const stuck = Promise.withResolvers();
+  const kept = new AskWhenRead({
+    get: (key) => h.database.get(key),
+    put: async (key, value) => { await stuck.promise; await h.database.put(key, value); },
+    delete: (key) => h.database.delete(key),
+  }, h.clock, 20);
+  const replies = async () => {
+    await kept.note("account-a", story, entryId, true);
+    assert.equal(await until(kept), undefined);
+    await kept.clear();
+    return "replied";
+  };
+  const late = new Promise((resolve) => { setTimeout(resolve, 5_000, "too slow").unref(); });
+  assert.equal(await Promise.race([replies(), late]), "replied");
+
+  stuck.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await h.record(), null);
+  await kept.note("account-a", story, entryId, true);
+  assert.equal(await until(kept), 1_000 + day);
+});

@@ -90,6 +90,7 @@ function harness(options = {}) {
     publicationReservations: 0,
     operationIds: 0,
     finishOperations: [],
+    commands: [],
   };
   const ports = {
     session: {
@@ -145,6 +146,7 @@ function harness(options = {}) {
         assert.equal(credential, "private-token");
         assert.deepStrictEqual(command, options.command ?? patchCommand);
         calls.mutate += 1;
+        calls.commands.push(command);
         if (options.onMutate) options.onMutate(state);
         const value = state.mutations.shift() ?? { kind: "uncertain" };
         return value.kind === "auth_rejected"
@@ -206,28 +208,70 @@ const yearAnswer = Object.freeze({
   patch: Object.freeze({ status: "FINISHED", readEarlier: Object.freeze({ year: 2025 }) }),
 });
 
+const droppedEntry = Object.freeze({
+  ...readingEntry, status: "DROPPED", readerStatus: "DROPPED", canonicalReaderStatus: "DROPPED",
+});
+const reads = (...entries) => entries.map((entry) =>
+  entry === null ? { kind: "unavailable" } : { kind: "value", value: accountData(entry) });
+
 test("a year answer isn't confirmed when the story was already Finished", async () => {
-  const h = harness({ command: yearAnswer, projections: [{ kind: "value", value: accountData(finishedEntry) }] });
+  const h = harness({ command: yearAnswer, projections: reads(finishedEntry) });
   assert.deepEqual(await new LibraryMutationService(h.ports).execute(yearAnswer), {
     kind: "failed", reason: "already_finished",
   });
   assert.equal(h.calls.mutate, 0);
 });
 
-test("sending a year answer again after a lost reply is confirmed", async () => {
+test("a year answer sent again repeats the first command and goes by Trace's reply", async () => {
+  for (const [reply, expected] of [
+    [{ kind: "accepted" }, "confirmed"],
+    [{ kind: "rejected", reason: "already_set" }, "already_finished"],
+    [{ kind: "uncertain" }, "unavailable"],
+  ]) {
+    const h = harness({
+      command: yearAnswer,
+      mutations: [{ kind: "uncertain" }, reply],
+      projections: reads(readingEntry, null, finishedEntry, finishedEntry),
+    });
+    const service = new LibraryMutationService(h.ports);
+    assert.deepEqual(await service.execute(yearAnswer), { kind: "failed", reason: "unavailable" });
+    const again = await service.execute(yearAnswer);
+    assert.equal(again.reason ?? again.kind, expected);
+    assert.equal(h.calls.mutate, 2);
+    assert.equal(h.calls.commands[1], h.calls.commands[0]);
+  }
+});
+
+test("a year answer refused with 401 is sent again before it counts as saved", async () => {
   const h = harness({
     command: yearAnswer,
-    mutations: [{ kind: "uncertain" }],
-    projections: [
-      { kind: "value", value: accountData(readingEntry) },
-      { kind: "unavailable" },
-      { kind: "value", value: accountData(finishedEntry) },
-    ],
+    recovery: "connected",
+    mutations: [{ kind: "auth_rejected" }, { kind: "rejected", reason: "already_set" }],
+    projections: reads(readingEntry, finishedEntry, finishedEntry),
   });
-  const service = new LibraryMutationService(h.ports);
-  assert.deepEqual(await service.execute(yearAnswer), { kind: "failed", reason: "unavailable" });
-  assert.equal((await service.execute(yearAnswer)).kind, "confirmed");
-  assert.equal(h.calls.mutate, 1);
+  assert.deepEqual(await new LibraryMutationService(h.ports).execute(yearAnswer), {
+    kind: "failed", reason: "already_finished",
+  });
+  assert.equal(h.calls.mutate, 2);
+});
+
+test("a refused year answer goes by the status the story has", async () => {
+  for (const [entry, reason] of [
+    [finishedEntry, "already_finished"],
+    [droppedEntry, "already_dropped"],
+    [readingEntry, "confirmation_missing"],
+    [null, "unavailable"],
+  ]) {
+    for (const status of ["FINISHED", "DROPPED"]) {
+      const command = { ...yearAnswer, patch: { ...yearAnswer.patch, status } };
+      const h = harness({
+        command,
+        mutations: [{ kind: "rejected", reason: "already_set" }],
+        projections: reads(readingEntry, entry),
+      });
+      assert.deepEqual(await new LibraryMutationService(h.ports).execute(command), { kind: "failed", reason });
+    }
+  }
 });
 
 test("entry id must match the server's entry for the work", async () => {
