@@ -3582,6 +3582,83 @@ test("status menu and Settings work without direct tab access", async () => {
   assert.equal(h.document.body.dataset.traceReaderView, "true");
 });
 
+function askingPopup(askWhenRead, statusReply = { ok: true }) {
+  return createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
+    earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
+    storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 5000 } },
+    sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true },
+    tabResponse: (message) => {
+      if (message.type === "TRACE_POPUP_ASK_WHEN_READ") return { ok: true, askWhenRead };
+      if (message.type === "TRACE_POPUP_SET_READER_STATUS") return statusReply;
+      return undefined;
+    },
+    popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
+      activeTab: { kind: "supported_story", site: "ao3", canImport: true },
+      activeWork: { status: "saved", entry: { entryId: "00000000-0000-4000-8000-000000000123",
+        status: "READING", canonicalReaderStatus: "READING", chapters: { current: 12, total: 12 } } },
+      autoTrackEnabled: true } });
+}
+
+async function pickPopupStatus(h, label) {
+  for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+  h.document.getElementById("popup-earned-status-control").click();
+  const menu = h.document.getElementById("popup-earned-status-menu");
+  [...menu.querySelectorAll("button")].find((item) => item.textContent.replace("✓", "") === label).click();
+  for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+  return menu;
+}
+
+test("popup menu asks when it was read before Finished", async () => {
+  const h = askingPopup(true);
+  const menu = await pickPopupStatus(h, "Finished");
+  const now = new Date();
+  const january = now.getMonth() === 0;
+  const year = january ? now.getFullYear() - 1 : now.getFullYear();
+
+  assert.equal(menu.getAttribute("aria-label"), "When did you read it?");
+  assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+    ["Just now", january ? "Last year" : "Earlier this year", "Longer ago", "Cancel"]);
+  assert.equal(h.tabMessages.some(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS"), false);
+
+  menu.querySelector('[data-when-read="year"]').click();
+  for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+  const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
+  assert.equal(sent.status, "FINISHED");
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.readEarlier)), { year });
+  for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+  h.runTimeouts();
+  assert.equal(h.document.getElementById("popup-earned-result").textContent, `Status changed to Finished, in ${year}.`);
+});
+
+test("popup menu Cancel goes back to the statuses", async () => {
+  const h = askingPopup(true);
+  const menu = await pickPopupStatus(h, "Dropped");
+  menu.querySelector('[data-when-read="cancel"]').click();
+
+  assert.equal(menu.getAttribute("aria-label"), "Reading status");
+  assert.equal(menu.querySelectorAll('[role="menuitemradio"]').length, 6);
+  assert.equal(h.tabMessages.some(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS"), false);
+});
+
+test("popup menu saves straight away when the page doesn't ask", async () => {
+  const h = askingPopup(false);
+  await pickPopupStatus(h, "Finished");
+
+  const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
+  assert.equal(sent.status, "FINISHED");
+  assert.equal(Object.hasOwn(sent, "readEarlier"), false);
+});
+
+test("popup menu says why a year answer was refused", async () => {
+  const h = askingPopup(true, { ok: false, error: "already_finished" });
+  const menu = await pickPopupStatus(h, "Finished");
+  menu.querySelector('[data-when-read="before"]').click();
+  for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+
+  assert.equal(h.document.getElementById("popup-earned-status-error-text").textContent,
+    "This story is already Finished. Open Trace to change its finish date.");
+});
+
 test("iOS popup type scales and uses mono only for step values", () => {
   const css = fs.readFileSync(POPUP_CSS_PATH, "utf8");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]

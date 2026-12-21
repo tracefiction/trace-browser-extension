@@ -776,7 +776,7 @@ test("status and progress match the server's PATCH format", async () => {
  }
 });
 
-function releasedTraceApi({ entries = {} } = {}) {
+function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {}) {
   const rows = new Map(Object.entries(entries));
   const patches = [];
   let clock = Date.parse("2026-09-26T00:00:00.000Z");
@@ -831,6 +831,7 @@ function releasedTraceApi({ entries = {} } = {}) {
           work_key: workKey,
           entry: overlayEntry(row),
           syncVersion: tick(),
+          ...(askWhenRead === undefined ? {} : { ask_when_read: askWhenRead }),
         },
       });
     }
@@ -843,7 +844,7 @@ function releasedTraceApi({ entries = {} } = {}) {
         assert.equal(readingActivity, undefined);
       }
       patches.push({ entryId: patchPath[1], body });
-      const allowed = ["status", "progress", "rating", "story_snapshot"];
+      const allowed = ["status", "progress", "rating", "story_snapshot", ...(readEarlier ? ["readEarlier"] : [])];
       if (Object.keys(body).some((key) => !allowed.includes(key))) {
         return json({ error: "Invalid request" }, 400);
       }
@@ -1016,4 +1017,119 @@ test("popup port relay saves status when tab APIs fail", async () => {
   assert.deepEqual(response, { ok: true });
   assert.deepEqual(server.patches, [{ entryId, body: { status: "READING", progress: { unit: "CHAPTER", value: 1, total: 12 } } }]);
   assert.equal(server.rows.get("ffn:99200022").status, "READING");
+});
+
+test("library sender keeps a When did you read it answer", () => {
+  const year = new Date().getFullYear();
+  const send = (status, answer, type = "TRACE_SET_READER_STATUS") => libraryMutationCommandFromMessage({
+    type,
+    payload: type === "TRACE_SET_READER_STATUS"
+      ? { workKey: "ffn:99200022", entryId, status, readEarlier: answer }
+      : { workKey: "ffn:99200022", entryId, patch: { status, readEarlier: answer } },
+  }, storySender);
+  assert.deepEqual(send("FINISHED", { year }).patch, { status: "FINISHED", readEarlier: { year } });
+  assert.deepEqual(send("DROPPED", { beforeYear: year }).patch, { status: "DROPPED", readEarlier: { beforeYear: year } });
+  assert.deepEqual(send("FINISHED", { year: year - 1 }, "TRACE_PATCH_LIBRARY_ENTRY").patch,
+    { status: "FINISHED", readEarlier: { year: year - 1 } });
+  assert.equal(send("READING", { year }), null);
+  assert.equal(send("FINISHED", { year: year + 1 }), null);
+  assert.equal(send("FINISHED", { year, beforeYear: year }), null);
+  assert.equal(send("FINISHED", { year: "2026" }), null);
+  assert.equal(send("FINISHED", { day: 3 }), null);
+  assert.equal(send(undefined, { year }, "TRACE_PATCH_LIBRARY_ENTRY"), null);
+});
+
+test("library command API sends the answer and reads its errors", async () => {
+  const bodies = [];
+  const replies = [
+    [200, { data: { entry_id: entryId } }],
+    [409, { error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }],
+    [400, { error: "Bad request", code: "FUTURE_READ_EARLIER_YEAR" }],
+    [400, { error: "Invalid request" }],
+    [409, { error: "Conflict" }],
+  ];
+  const api = new LibraryCommandApi(async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    const [status, body] = replies.shift();
+    return new Response(JSON.stringify(body), { status });
+  }, "https://api.tracefiction.com");
+  const command = {
+    kind: "entry_patch",
+    hostKind: "ffn",
+    workKey: "ffn:99200022",
+    entryId,
+    patch: { status: "FINISHED", readEarlier: { beforeYear: 2026 } },
+  };
+  assert.deepEqual(await api.mutate("token", command), { kind: "success", value: { kind: "accepted" } });
+  assert.deepEqual(bodies[0].readEarlier, { beforeYear: 2026 });
+  assert.equal(bodies[0].status, "FINISHED");
+  assertReadingActivity(bodies[0].readingActivity);
+  assert.deepEqual(await api.mutate("token", command), {
+    kind: "success", value: { kind: "rejected", reason: "already_finished" },
+  });
+  assert.deepEqual(await api.mutate("token", command), {
+    kind: "success", value: { kind: "rejected", reason: "future_year" },
+  });
+  assert.deepEqual(await api.mutate("token", command), {
+    kind: "success", value: { kind: "rejected", reason: "invalid_request" },
+  });
+  assert.deepEqual(await api.mutate("token", command), { kind: "success", value: { kind: "uncertain" } });
+});
+
+const savedStory = {
+  type: "TRACE_QUICK_ADD",
+  payload: {
+    s: "ffn",
+    at: "2026-09-26T00:00:00.000Z",
+    item: {
+      src: "ffn",
+      ctx: "story",
+      u: "https://www.fanfiction.net/s/99200022/4/The-Adventure-of-the-Repeated-Tuesday",
+      t: "The Adventure of the Repeated Tuesday",
+      chn: 4,
+      cht: 12,
+    },
+  },
+};
+
+test("a save that says to ask carries the answer through to the status change", async () => {
+  const server = releasedTraceApi({ askWhenRead: true, readEarlier: true });
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(saved.state.askWhenRead, true);
+
+  const state = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(state.state.askWhenRead, true);
+
+  const changed = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "FINISHED", readEarlier: { year: 2025 } },
+  }, storySender);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.deepEqual(server.patches, [
+    { entryId: saved.entryId, body: { status: "FINISHED", readEarlier: { year: 2025 } } },
+  ]);
+  const after = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(after.state, "askWhenRead"), false);
+});
+
+test("a save from an older Trace asks nothing", async () => {
+  const server = releasedTraceApi();
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(Object.hasOwn(saved.state, "askWhenRead"), false);
+  const state = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(state.state, "askWhenRead"), false);
+  const projection = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
+  assert.equal(Object.hasOwn(projection.projection, "askWhenRead"), false);
+});
+
+test("the listing hears which stories to ask about", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server);
+  await controller.handle(savedStory, storySender);
+  const projection = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
+  assert.deepEqual(projection.projection.askWhenRead, ["ffn:99200022"]);
 });

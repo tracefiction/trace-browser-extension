@@ -26,8 +26,13 @@ export interface ChapterProgressPatch {
   readonly total: number | null;
 }
 
+export type ReadEarlier =
+  | Readonly<{ year: number }>
+  | Readonly<{ beforeYear: number }>;
+
 export interface LibraryEntryPatch {
   readonly status?: CanonicalReaderStatus;
+  readonly readEarlier?: ReadEarlier;
   readonly progress?: ChapterProgressPatch;
   readonly rating?: number;
   readonly story_snapshot?: Readonly<{
@@ -92,6 +97,8 @@ export type LibraryCommandFailure =
   | "invalid_response"
   | "confirmation_missing"
   | "finish_qualification_disabled"
+  | "already_finished"
+  | "future_year"
   | "unavailable"
   | "stale";
 
@@ -137,7 +144,9 @@ export type LibraryMutationOutcome =
       reason:
         | "free_limit_reached"
         | "rate_limited"
-        | "invalid_request";
+        | "invalid_request"
+        | "already_finished"
+        | "future_year";
     }>
   | Readonly<{ kind: "uncertain" }>;
 

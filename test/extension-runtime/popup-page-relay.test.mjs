@@ -129,3 +129,12 @@ test("Import data goes through the background, one account only", async () => {
   assert.deepEqual(await h.relay.collect(6), { ok: false, error: "page_unavailable" });
   assert.deepEqual(await harness().relay.collect(5), { ok: false, error: "page_unavailable" });
 });
+test("the page says whether to ask when it was read, and nothing else", async () => {
+  const h = harness(), page = h.connect();
+  const result = h.relay.request(5, { type: "TRACE_POPUP_ASK_WHEN_READ", status: "FINISHED", entry: { entryId: "entry" } }); await tick();
+  page.receive({ kind: "response", id: page.sent[0].id, response: { ok: true, askWhenRead: true, accountId: "private" } });
+  assert.deepEqual(await result, { ok: true, askWhenRead: true });
+  const refused = h.relay.request(5, { type: "TRACE_POPUP_ASK_WHEN_READ", status: "FINISHED" }); await tick();
+  page.receive({ kind: "response", id: page.sent[1].id, response: { ok: false } });
+  assert.deepEqual(await refused, { ok: false, askWhenRead: false });
+});

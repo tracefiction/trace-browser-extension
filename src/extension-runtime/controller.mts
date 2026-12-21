@@ -165,6 +165,7 @@ import {
   type PopupStateResponse,
   type ProjectionResponse,
   type PublicSessionSnapshot,
+  type PublicWorkState,
   type RuntimeResponse,
   type SavedFilterRuntimeResponse,
   type SessionAction,
@@ -186,6 +187,7 @@ import {
 } from "./ffn-summary-fill.mjs";
 import { PopupPageRelay, POPUP_PAGE_RELAY } from "./popup-page-relay.mjs";
 import { storySaveEnded, storySaveStarted } from "./story-save-activity.mjs";
+import { AskWhenRead } from "./ask-when-read.mjs";
 
 export {
   SESSION_MESSAGE_TYPES,
@@ -309,6 +311,7 @@ export class SessionRuntimeController {
   readonly #metadataContributions: MetadataContributionService;
   readonly #ffnSummaries: FfnSummaryFill | null;
   readonly #accountCleanups: (() => Promise<void>)[] = [];
+  readonly #askWhenRead = new AskWhenRead();
   readonly #savedFilters: SavedFilterSyncService;
   readonly #savedFilterApi: SavedFilterSyncApi;
   readonly #savedFilterRepository: BrowserSavedFilterRepository;
@@ -402,6 +405,7 @@ export class SessionRuntimeController {
     // Signing out or a change of account throws away saves that were waiting to be sent.
     this.#accountCleanups.push(() => this.#dropPendingProgress());
     this.#accountCleanups.push(() => this.#dropPendingFinish());
+    this.#accountCleanups.push(async () => this.#askWhenRead.clear());
     this.#legacy = new LegacyAccountState(storage);
     this.#alarms = new KernelAlarmState(
       environment.alarms,
@@ -1011,10 +1015,13 @@ export class SessionRuntimeController {
       if (workKeys === null) return null;
       await this.#bootstrapNativeAuthorityForArchiveRead();
       const accountData = await this.#overlayLookup.fill(await this.#projection.read(), workKeys);
+      const projection = publicProjection(accountData, workKeys);
+      const asking = workKeys.filter((workKey) =>
+        this.#askWhenReadFor(workKey, projection.entries[workKey]?.entryId) === true);
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
-        projection: publicProjection(accountData, workKeys),
+        projection: asking.length === 0 ? projection : Object.freeze({ ...projection, askWhenRead: Object.freeze(asking) }),
       });
     }
     if (message.type === SESSION_MESSAGE_TYPES.workState) {
@@ -1038,7 +1045,7 @@ export class SessionRuntimeController {
       return Object.freeze({
         ok: true,
         snapshot: this.#publicSnapshot(),
-        state: publicWorkState(accountData, workKey),
+        state: this.#withAskWhenRead(publicWorkState(accountData, workKey)),
         ...(waiting ? { waitingToSave: true as const } : {}),
       });
     }
@@ -1199,7 +1206,7 @@ export class SessionRuntimeController {
         const command = libraryMutationCommandFromMessage(message, sender);
         if (command === null) return null;
         await this.#dropWaitingSaveForManualChange(command);
-        return this.#libraryCommandResponse(await this.#libraryMutations.execute(command));
+        return this.#libraryCommandResponse(await this.#executeLibraryMutation(command));
       }
       if (message.type === SESSION_MESSAGE_TYPES.quickAdd) {
         const command = storyTrackCommandFromMessage(message, sender);
@@ -1246,7 +1253,7 @@ export class SessionRuntimeController {
     }
     if (finishCommand === null) {
       return this.#libraryCommandResponse(
-        await this.#libraryMutations.execute(libraryCommand!),
+        await this.#executeLibraryMutation(libraryCommand!),
         action,
       );
     }
@@ -2193,6 +2200,14 @@ export class SessionRuntimeController {
       const result = await this.#accountData.clearCapacityRecovery(scope);
       if (result.kind === "published") accountData = result.value;
     }
+    if (command.kind === "confirmed" && command.source === "mutation" && scope !== null) {
+      this.#askWhenRead.note(
+        scope.accountId,
+        command.confirmation.workKey,
+        command.confirmation.entryId,
+        command.confirmation.askWhenRead,
+      );
+    }
     if (command.kind === "confirmed" && scope !== null) {
       // A save that reaches this chapter or later makes a waiting one for the story unnecessary.
       await this.#pendingProgress.settled(scope.accountId, command.confirmation).catch(() => undefined);
@@ -2212,13 +2227,13 @@ export class SessionRuntimeController {
       ...(command.kind === "confirmed"
         ? {
             entryId: command.confirmation.entryId,
-            state: Object.freeze({
+            state: this.#withAskWhenRead(Object.freeze({
               workKey: command.confirmation.workKey,
               status: "saved" as const,
               entryId: command.confirmation.entryId,
               entry: command.confirmation.entry,
               syncVersion: command.confirmation.syncVersion,
-            }),
+            })),
           }
         : { error: command.reason }),
     });
@@ -2238,6 +2253,31 @@ export class SessionRuntimeController {
       await this.#storage.set({ [ACCOUNT_PROJECTION_REVISION_KEY]: revision });
     } catch {
     }
+  }
+
+  async #executeLibraryMutation(command: LibraryMutationCommand): Promise<LibraryMutationResult> {
+    const result = await this.#libraryMutations.execute(command);
+    if (
+      result.kind === "confirmed" &&
+      command.kind === "entry_patch" &&
+      (command.patch.status === "FINISHED" || command.patch.status === "DROPPED")
+    ) {
+      this.#askWhenRead.forget(command.workKey);
+    }
+    return result;
+  }
+
+  #askWhenReadFor(workKey: string, entryId: string | undefined): boolean | undefined {
+    const scope = this.#service.publicationScope();
+    return scope === null ? undefined : this.#askWhenRead.read(scope.accountId, workKey, entryId);
+  }
+
+  #withAskWhenRead(state: PublicWorkState): PublicWorkState;
+  #withAskWhenRead(state: PublicWorkState | null): PublicWorkState | null;
+  #withAskWhenRead(state: PublicWorkState | null): PublicWorkState | null {
+    if (state === null) return null;
+    const ask = this.#askWhenReadFor(state.workKey, state.entryId);
+    return ask === undefined ? state : Object.freeze({ ...state, askWhenRead: ask });
   }
 
   #libraryCommandResponse(
@@ -2598,7 +2638,7 @@ export class SessionRuntimeController {
     const connected = this.snapshot().state === "connected";
     const activeWork = activeWorkKey === null || !connected
       ? null
-      : publicWorkState(await this.#overlayLookup.fill(accountData, [activeWorkKey]), activeWorkKey);
+      : this.#withAskWhenRead(publicWorkState(await this.#overlayLookup.fill(accountData, [activeWorkKey]), activeWorkKey));
     let activeStoryUnavailable = false;
     const activeTabId = activeBrowserTab?.id;
     if (

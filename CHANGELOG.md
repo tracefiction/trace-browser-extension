@@ -2,6 +2,10 @@
 
 This file lists the changes that matter to people using the Chrome, Edge and Firefox extension. The Safari extension ships inside the Trace iPhone app, and its notes go with each app release.
 
+## Unreleased
+
+- When you mark a story you've just added **Finished** or **Dropped**, Trace asks **When did you read it?**: **Just now**, **Earlier this year** or **Longer ago** (in January, **Last year** or **Longer ago**). If you read it before, today doesn't count as reading. It asks on the story sheet, and in the sheet on story lists right after you add a story there.
+
 ## 1.0.14
 
 - On AO3 and FanFiction.net lists and on the story page, a story you'd caught up with or finished says how many chapters came out since: **Caught up 12/15 +3 new**. Screen readers hear it too, along with a Hiatus or Abandoned mark. The note beside Hiatus now says **+2 new** in place of **+2 ch**. A story you're partway through shows its place (**Reading 3/52**) without a count, and one you've only saved doesn't show **+N new** or **Mark read to**.

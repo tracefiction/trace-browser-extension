@@ -3822,3 +3822,92 @@ test("library-overlay Library full is not kept through a redraw, so Add can try 
   await sleep(80);
   assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 2, "the tap after the redraw tries again");
 });
+
+async function askingListing(askWhenRead, reply = { ok: true }) {
+  const entryId = "00000000-0000-4000-8000-000000012347";
+  const messages = [];
+  const projection = {
+    entries: {
+      "ao3:99812347": {
+        status: "READING",
+        readerStatus: "READING",
+        canonicalReaderStatus: "READING",
+        entryId,
+        chapters: { current: 3, total: 3 },
+      },
+    },
+    workPreferences: {},
+    syncVersion: "2026-12-21T09:00:00.000Z",
+    capacity: null,
+    ...(askWhenRead ? { askWhenRead } : {}),
+  };
+  const window = await renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99812347'>Pride and Prejudice</a></h4></li></ol></body></html>",
+    sessionMode: "kernel",
+    sendMessage(msg, cb) {
+      messages.push(msg);
+      if (typeof cb !== "function") return;
+      if (msg.type === "TRACE_ACCOUNT_PROJECTION_GET") {
+        cb({ ok: true, snapshot: { state: "connected", reason: "none", canExecuteAuthenticated: true }, projection });
+        return;
+      }
+      cb(msg.type === "TRACE_SET_READER_STATUS" ? reply : { ok: true });
+    },
+  });
+  return { window, messages, entryId };
+}
+
+test("listing asks when it was read when Trace said to", async () => {
+  const { window, messages, entryId } = await askingListing(["ao3:99812347"]);
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+
+  const panel = surface.querySelector("[data-trace-when-read='FINISHED']");
+  assert.ok(panel);
+  assert.equal(window.document.getElementById(panel.getAttribute("aria-labelledby")).textContent, "When did you read it?");
+  assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
+
+  panel.querySelector("[data-trace-when-read-choice='year']").click();
+  const sent = messages.filter((message) => message.type === "TRACE_SET_READER_STATUS");
+  const now = new Date();
+  const year = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).payload)), {
+    workKey: "ao3:99812347",
+    entryId,
+    status: "FINISHED",
+    readEarlier: { year },
+  });
+});
+
+test("listing Cancel sends nothing", async () => {
+  const { window, messages } = await askingListing(["ao3:99812347"]);
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='DROPPED']").click();
+  surface.querySelector("[data-trace-when-read-cancel]").click();
+
+  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
+});
+
+test("listing saves straight away without a fresh answer from Trace", async () => {
+  const { window, messages } = await askingListing(null);
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+
+  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  const sent = messages.filter((message) => message.type === "TRACE_SET_READER_STATUS");
+  assert.equal(sent.length, 1);
+  assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
+});
+
+test("listing says why a year answer was refused", async () => {
+  const { window } = await askingListing(["ao3:99812347"], { ok: false, error: "future_year" });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+  surface.querySelector("[data-trace-when-read-choice='before']").click();
+  await sleep(20);
+
+  const text = window.document.querySelector("[data-trace-action-surface]").textContent || "";
+  assert.match(text, /That year hasn’t started yet/);
+});

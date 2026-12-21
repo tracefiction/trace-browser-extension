@@ -9,6 +9,7 @@ const PRIVATE_TAG_DISPLAY_LIMIT = 3;
 const TRACE_FIRST_STORY_FOCUS_ADD_MESSAGE = "TRACE_FIRST_STORY_FOCUS_ADD";
 const TRACE_POPUP_QUICK_ADD_MESSAGE = "TRACE_POPUP_QUICK_ADD";
 const TRACE_POPUP_SET_READER_STATUS_MESSAGE = "TRACE_POPUP_SET_READER_STATUS";
+const TRACE_POPUP_ASK_WHEN_READ_MESSAGE = "TRACE_POPUP_ASK_WHEN_READ";
 const TRACE_IOS_PENDING_FIRST_STORY_GET_MESSAGE = "TRACE_IOS_PENDING_FIRST_STORY_GET";
 const TRACE_IOS_PENDING_FIRST_STORY_CLEAR_MESSAGE = "TRACE_IOS_PENDING_FIRST_STORY_CLEAR";
 const TRACE_CONNECT_AND_SAVE_MESSAGE = "TRACE_CONNECT_AND_SAVE";
@@ -894,6 +895,9 @@ var ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
 var WORK_STATE_GET_MESSAGE = "TRACE_WORK_STATE_GET";
 var ACCOUNT_PROJECTION_GET_MESSAGE = "TRACE_ACCOUNT_PROJECTION_GET";
 var optimisticStoryPageEntries = Object.create(null);
+// workKey → { entryId, ask, at } from the latest save of the story.
+var storyAskWhenRead = Object.create(null);
+var ASK_WHEN_READ_KEEP_MS = 24 * 60 * 60 * 1000;
 var popupQuickAddPending = false;
 var storyQuickAddUiReady = false;
 var storyAuthRecoveryNeeded = false;
@@ -966,6 +970,9 @@ function resetStoryAccountState() {
   });
   Object.keys(optimisticStoryPageEntries).forEach(function (key) {
     delete optimisticStoryPageEntries[key];
+  });
+  Object.keys(storyAskWhenRead).forEach(function (key) {
+    delete storyAskWhenRead[key];
   });
   try {
     if (window.sessionStorage) {
@@ -2023,6 +2030,7 @@ function applyBackgroundWorkStateForStory(workKey, state, options) {
   }
 
   if (state.status === "saved") {
+    noteStoryAskWhenRead(workKey, state);
     var previousEntry = optimisticStoryPageEntries[workKey] || {};
     var entry =
       state.entry && typeof state.entry === "object"
@@ -2112,6 +2120,40 @@ function writeConfirmedOverlayEntryForStory(workKey, entry, cb, expectedAccountI
     );
     },
   );
+}
+
+function noteStoryAskWhenRead(workKey, state) {
+  if (!state || typeof state.askWhenRead !== "boolean") return;
+  var entryId = state.entryId || (state.entry && state.entry.entryId);
+  if (!entryId) return;
+  storyAskWhenRead[workKey] = { entryId: entryId, ask: state.askWhenRead, at: Date.now() };
+}
+
+function storyAsksWhenRead(workKey, entry, status) {
+  var kept = storyAskWhenRead[workKey];
+  var current = entryStatus(entry);
+  return !!kept && kept.ask === true &&
+    kept.entryId === (entry && entry.entryId) &&
+    Date.now() - kept.at <= ASK_WHEN_READ_KEEP_MS &&
+    (status === "FINISHED" || status === "DROPPED") &&
+    current !== status && current !== "FINISHED";
+}
+
+function whenReadChoices(now) {
+  var date = now || new Date();
+  var year = date.getFullYear();
+  var asked = date.getMonth() === 0 ? year - 1 : year;
+  return [
+    { label: "Just now", readEarlier: null },
+    { label: date.getMonth() === 0 ? "Last year" : "Earlier this year", readEarlier: { year: asked } },
+    { label: "Longer ago", readEarlier: { beforeYear: asked } },
+  ];
+}
+
+function whenReadStatusLabel(status, readEarlier) {
+  var label = readerStatusChoiceLabel(status);
+  if (status !== "FINISHED" || !readEarlier) return label;
+  return readEarlier.year ? label + ", in " + readEarlier.year : label + ", before " + readEarlier.beforeYear;
 }
 
 function queryBackgroundWorkStateForStory(workKey) {
@@ -4283,15 +4325,27 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
     popupQuickAddPending = true;
     (relayCommand || sendCollectorMessage)(withFfnAuthorHint({ type: "TRACE_QUICK_ADD", payload: popupPayload }), function (response) {
       popupQuickAddPending = false;
-      if (response && response.ok) renderQuickAddButton(popupWorkKey);
+      if (response && response.ok) {
+        renderQuickAddButton(popupWorkKey);
+        queryBackgroundWorkStateForStory(popupWorkKey);
+      }
       sendResponse(response || { ok: false, error: "runtime_error" });
     });
     return true;
+  }
+  if (msg?.type === TRACE_POPUP_ASK_WHEN_READ_MESSAGE) {
+    if (!sender || !sender.id || sender.id !== ext.runtime.id || sender.tab) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    sendResponse({ ok: true, askWhenRead: storyAsksWhenRead(getWorkKeyFromUrl(), msg.entry, msg.status) });
+    return false;
   }
   if (msg?.type === TRACE_POPUP_SET_READER_STATUS_MESSAGE) {
     var statusWorkKey = getWorkKeyFromUrl();
     var status = msg.status;
     var entry = msg.entry;
+    var readEarlier = msg.readEarlier && typeof msg.readEarlier === "object" ? msg.readEarlier : null;
     if (!statusWorkKey || !TRACE_READER_STATUS_CHOICES.includes(status) ||
         !entry || typeof entry.entryId !== "string") {
       sendResponse({ ok: false, error: "invalid_status_request" });
@@ -4302,10 +4356,17 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
       type: "TRACE_SET_READER_STATUS",
       payload: Object.assign(
         { workKey: statusWorkKey, entryId: entry.entryId, status: status },
+        readEarlier ? { readEarlier: readEarlier } : {},
         patch && patch.progress ? { progress: patch.progress } : {},
       ),
     }, function (response) {
-      if (response && response.ok) renderQuickAddButton(statusWorkKey);
+      if (response && response.ok) {
+        if (status === "FINISHED" || status === "DROPPED") delete storyAskWhenRead[statusWorkKey];
+        if (readEarlier && optimisticStoryPageEntries[statusWorkKey]) {
+          delete optimisticStoryPageEntries[statusWorkKey].lastReadAt;
+        }
+        renderQuickAddButton(statusWorkKey);
+      }
       sendResponse(response || { ok: false, error: "runtime_error" });
     });
     return true;
@@ -4363,7 +4424,7 @@ function connectPopupPagePort() {
       }
       if (envelope.kind !== "request" || ![
         TRACE_STORY_IDENTITY_MESSAGE, "TRACE_SAVED_NOTE_DISMISS",
-        TRACE_POPUP_QUICK_ADD_MESSAGE, TRACE_POPUP_SET_READER_STATUS_MESSAGE, "TRACE_SCHEDULE_AUTO_TRACK",
+        TRACE_POPUP_QUICK_ADD_MESSAGE, TRACE_POPUP_SET_READER_STATUS_MESSAGE, TRACE_POPUP_ASK_WHEN_READ_MESSAGE, "TRACE_SCHEDULE_AUTO_TRACK",
         "TRACE_COLLECT",
       ].includes(envelope.command && envelope.command.type)) return;
       var reply = function (response) {
@@ -6669,6 +6730,8 @@ function readerStatusChoiceErrorCopy(error) {
   if (error === "finish_qualification_disabled") {
     return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
   }
+  if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
+  if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
   return "Couldn’t update. Try again.";
 }
 
@@ -6891,7 +6954,7 @@ function applyOptimisticLibraryEntryPatch(workKey, entry, patch, nextChapters) {
   optimisticStoryPageEntries[workKey] = next;
 }
 
-function updateOptimisticReaderStatus(workKey, status, chapters) {
+function updateOptimisticReaderStatus(workKey, status, chapters, readEarlier) {
   var prev = optimisticStoryPageEntries[workKey] || {};
   var next = Object.assign({}, prev, {
     status: legacyReaderStatus(status),
@@ -6900,6 +6963,9 @@ function updateOptimisticReaderStatus(workKey, status, chapters) {
     statusChoicesAvailable: true,
   });
   if (chapters) next.chapters = chapters;
+  // Trace moves the last-read date back when the reader says it was earlier.
+  if (readEarlier) delete next.lastReadAt;
+  if (status === "FINISHED" || status === "DROPPED") delete storyAskWhenRead[workKey];
   delete next.__traceStatusPending;
   delete next.__traceStatusTarget;
   delete next.__traceStatusError;
@@ -6940,44 +7006,135 @@ function bindReaderStatusChoice(btn, workKey, entry, status, errorEl) {
   btn.addEventListener("click", function (e) {
     e.preventDefault();
     e.stopPropagation();
-    var entryId = entry && entry.entryId;
-    if (!entryId || entry.__traceStatusPending || storySheetMutationBlocked(btn)) return;
-    var statusPatch = readerStatusProgressPatch(entry, status);
-    var previousEntry = snapshotStoryEntry(entry);
-    if (errorEl) errorEl.textContent = "";
-    setStorySheetControlPending(
-      btn,
-      true,
-      "Saving reading status as " + readerStatusChoiceLabel(status) + ".",
-    );
-    updateOptimisticReaderStatusPending(workKey, entry, status);
-    renderQuickAddButton(workKey);
+    if (!entry || !entry.entryId || entry.__traceStatusPending || storySheetMutationBlocked(btn)) return;
+    if (storyAsksWhenRead(workKey, entry, status)) {
+      showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl);
+      return;
+    }
+    sendReaderStatusChoice(btn, workKey, entry, status, errorEl, null);
+  });
+}
 
-    sendCollectorMessage(
-      {
-        type: "TRACE_SET_READER_STATUS",
-        payload: Object.assign(
-          { workKey: workKey, entryId: entryId, status: status },
-          statusPatch && statusPatch.progress ? { progress: statusPatch.progress } : {},
-        ),
-      },
-      function (response) {
-        if (!response || !response.ok) {
-          setStorySheetControlPending(btn, false, "Couldn’t save reading status. Try again.");
-          updateOptimisticReaderStatusError(workKey, previousEntry, readerStatusChoiceErrorCopy(response && response.error));
-          renderQuickAddButton(workKey);
-          return;
-        }
+function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlier) {
+  var entryId = entry.entryId;
+  var statusPatch = readerStatusProgressPatch(entry, status);
+  var previousEntry = snapshotStoryEntry(entry);
+  var label = whenReadStatusLabel(status, readEarlier);
+  if (errorEl) errorEl.textContent = "";
+  setStorySheetControlPending(btn, true, "Saving reading status as " + label + ".");
+  updateOptimisticReaderStatusPending(workKey, entry, status);
+  renderQuickAddButton(workKey);
+
+  sendCollectorMessage(
+    {
+      type: "TRACE_SET_READER_STATUS",
+      payload: Object.assign(
+        { workKey: workKey, entryId: entryId, status: status },
+        readEarlier ? { readEarlier: readEarlier } : {},
+        statusPatch && statusPatch.progress ? { progress: statusPatch.progress } : {},
+      ),
+    },
+    function (response) {
+      if (!response || !response.ok) {
+        var error = response && response.error;
+        var copy = readerStatusChoiceErrorCopy(error);
         setStorySheetControlPending(
           btn,
           false,
-          "Reading status saved as " + readerStatusChoiceLabel(status) + ".",
+          error === "already_finished" || error === "future_year" ? copy : "Couldn’t save reading status. Try again.",
         );
-        updateOptimisticReaderStatus(workKey, status, statusPatch && statusPatch.chapters);
+        updateOptimisticReaderStatusError(workKey, previousEntry, copy);
         renderQuickAddButton(workKey);
-      },
-    );
+        return;
+      }
+      setStorySheetControlPending(btn, false, "Reading status saved as " + label + ".");
+      updateOptimisticReaderStatus(workKey, status, statusPatch && statusPatch.chapters, readEarlier);
+      renderQuickAddButton(workKey);
+    },
+  );
+}
+
+function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl) {
+  var wrap = btn.closest("[data-trace-status-choices]");
+  var row = btn.closest("[role='radiogroup']");
+  if (!wrap || !row) {
+    sendReaderStatusChoice(btn, workKey, entry, status, errorEl, null);
+    return;
+  }
+  var label = wrap.querySelector(".x-sheet-label");
+  var panel = document.createElement("div");
+  panel.setAttribute("data-trace-when-read", status);
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-labelledby", "trace-story-when-read-label");
+  panel.style.cssText = "display:flex;flex-direction:column;gap:8px";
+  var title = document.createElement("div");
+  title.className = "x-sheet-label";
+  title.id = "trace-story-when-read-label";
+  title.textContent = "When did you read it?";
+  title.style.cssText = storySheetLabelCss();
+  panel.appendChild(title);
+  var choices = document.createElement("div");
+  choices.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(max(calc(var(--trace-page-scale,1)*104px),calc((100% - 16px)/3)),1fr));gap:8px";
+
+  function close() {
+    panel.remove();
+    if (label) label.style.display = "";
+    row.style.display = "grid";
+  }
+
+  whenReadChoices().forEach(function (choice) {
+    var answer = document.createElement("button");
+    answer.type = "button";
+    answer.setAttribute("data-trace-when-read-choice", choice.readEarlier ? (choice.readEarlier.year ? "year" : "before") : "now");
+    answer.textContent = choice.label;
+    answer.style.cssText = storyWhenReadChoiceCss();
+    answer.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (storySheetMutationBlocked(answer)) return;
+      close();
+      btn.focus();
+      sendReaderStatusChoice(btn, workKey, entry, status, errorEl, choice.readEarlier);
+    });
+    choices.appendChild(answer);
   });
+  panel.appendChild(choices);
+
+  var cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.setAttribute("data-trace-when-read-cancel", "1");
+  cancel.textContent = "Cancel";
+  cancel.style.cssText = storySheetGhostButtonCss() + ";align-self:flex-start;margin-left:-8px";
+  cancel.addEventListener("click", function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+    btn.focus();
+  });
+  panel.appendChild(cancel);
+
+  if (label) label.style.display = "none";
+  row.style.display = "none";
+  row.parentNode.insertBefore(panel, row.nextSibling);
+  var first = choices.querySelector("button");
+  if (first) first.focus();
+}
+
+function storyWhenReadChoiceCss() {
+  return [
+    "box-sizing:border-box",
+    "min-width:0",
+    "min-height:44px",
+    "border:0",
+    "box-shadow:inset 0 0 0 1px var(--trace-page-control)",
+    "background:var(--trace-page-surface)",
+    "border-radius:12px",
+    "padding:8px",
+    "font:500 calc(15px*var(--trace-page-scale,1))/1.15 " + TRACE_UI.font,
+    "color:var(--trace-page-ink)",
+    "cursor:pointer",
+    "text-align:left",
+  ].join(";");
 }
 
 function appendStoryRatingControls(body, view, workKey) {
@@ -7384,6 +7541,7 @@ function sendQuickAddAction(btn, workKey, addTheme, compact, done) {
       }
 
       if (response.ok) {
+        noteStoryAskWhenRead(workKey, response.state);
         if (compact) {
           applyStoryInlineHandleState(btn, {
             kind: "saved",

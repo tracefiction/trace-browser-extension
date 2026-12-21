@@ -3416,75 +3416,185 @@ function traceRefreshPageTokens() {
     surface.appendChild(block);
   }
 
+  function asksWhenRead(entry, workKey, status) {
+    var current = entryDisplayStatusValue(entry);
+    return listingAskWhenRead.indexOf(workKey) !== -1 &&
+      (status === "FINISHED" || status === "DROPPED") &&
+      current !== status && current !== "FINISHED";
+  }
+
+  function whenReadChoices(now) {
+    var date = now || new Date();
+    var january = date.getMonth() === 0;
+    var asked = january ? date.getFullYear() - 1 : date.getFullYear();
+    return [
+      { label: "Just now", readEarlier: null },
+      { label: january ? "Last year" : "Earlier this year", readEarlier: { year: asked } },
+      { label: "Longer ago", readEarlier: { beforeYear: asked } },
+    ];
+  }
+
+  function whenReadStatusLabel(status, readEarlier) {
+    var label = statusChoiceLabel(status);
+    if (status !== "FINISHED" || !readEarlier) return label;
+    return readEarlier.year ? label + ", in " + readEarlier.year : label + ", before " + readEarlier.beforeYear;
+  }
+
   function bindStatusChoice(choice, entry, workKey, status, rerender, refreshSurface) {
     choice.addEventListener("click", function (e) {
       e.preventDefault();
       e.stopPropagation();
       if (!entry.entryId || entry.__traceStatusPending || listingMutationBlocked(choice)) return;
-      var statusPatch = readerStatusProgressPatch(entry, status);
-      var previousStatus = entry.status;
-      var previousReaderStatus = entry.readerStatus;
-      var previousCanonicalReaderStatus = entry.canonicalReaderStatus;
-      var previousChapters = entry.chapters
-        ? {
-            current: entry.chapters.current,
-            total: entry.chapters.total,
-          }
-        : undefined;
-      entry.__traceStatusPending = true;
-      entry.__traceStatusTarget = status;
-      delete entry.__traceStatusError;
-      setListingControlPending(
-        choice,
-        true,
-        "Saving reading status as " + statusChoiceLabel(status) + ".",
-      );
-      rerender();
-      if (typeof refreshSurface === "function") refreshSurface();
-      var payload = { workKey: workKey, entryId: entry.entryId, status: status };
-      if (statusPatch && statusPatch.progress) payload.progress = statusPatch.progress;
-      ext.runtime.sendMessage(
-        {
-          type: "TRACE_SET_READER_STATUS",
-          payload: payload,
-        },
-        function (response) {
-          if (ext.runtime.lastError || !response || !response.ok) {
-            entry.status = previousStatus;
-            entry.readerStatus = previousReaderStatus;
-            entry.canonicalReaderStatus = previousCanonicalReaderStatus;
-            if (previousChapters) {
-              entry.chapters = previousChapters;
-            } else {
-              delete entry.chapters;
-            }
-            delete entry.__traceStatusPending;
-            delete entry.__traceStatusTarget;
-            entry.__traceStatusError = response && response.error ? response.error : "update_failed";
-            setListingControlPending(choice, false, "Couldn’t save reading status. Try again.");
-            rerender();
-            if (typeof refreshSurface === "function") refreshSurface();
-            return;
-          }
-          entry.status = legacyReaderStatus(status);
-          entry.readerStatus = legacyReaderStatus(status);
-          entry.canonicalReaderStatus = normalizeCanonicalReaderStatus(status);
-          if (statusPatch && statusPatch.chapters) {
-            entry.chapters = statusPatch.chapters;
+      if (asksWhenRead(entry, workKey, status)) {
+        showWhenReadQuestion(choice, entry, workKey, status, rerender, refreshSurface);
+        return;
+      }
+      sendStatusChoice(choice, entry, workKey, status, rerender, refreshSurface, null);
+    });
+  }
+
+  function showWhenReadQuestion(choice, entry, workKey, status, rerender, refreshSurface) {
+    var wrap = choice.closest("[data-trace-status-choices]");
+    var row = choice.closest("[role='radiogroup']");
+    if (!wrap || !row) {
+      sendStatusChoice(choice, entry, workKey, status, rerender, refreshSurface, null);
+      return;
+    }
+    var label = wrap.querySelector(".x-sheet-label");
+    var panel = document.createElement("div");
+    panel.setAttribute("data-trace-when-read", status);
+    panel.setAttribute("role", "group");
+    panel.setAttribute("aria-labelledby", "trace-listing-when-read-label");
+    panel.style.cssText = "display:grid;gap:9px";
+    var title = document.createElement("div");
+    title.className = "x-sheet-label";
+    title.id = "trace-listing-when-read-label";
+    title.textContent = "When did you read it?";
+    title.style.cssText = label ? label.style.cssText : "";
+    panel.appendChild(title);
+    var choices = document.createElement("div");
+    choices.style.cssText = "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px";
+
+    function close() {
+      panel.remove();
+      if (label) label.style.display = "";
+      row.style.display = "grid";
+    }
+
+    whenReadChoices().forEach(function (option) {
+      var answer = document.createElement("button");
+      answer.type = "button";
+      answer.setAttribute("data-trace-when-read-choice", option.readEarlier ? (option.readEarlier.year ? "year" : "before") : "now");
+      answer.textContent = option.label;
+      answer.style.cssText = statusChoiceStyle(status, false);
+      answer.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (listingMutationBlocked(answer)) return;
+        close();
+        choice.focus();
+        sendStatusChoice(choice, entry, workKey, status, rerender, refreshSurface, option.readEarlier);
+      });
+      choices.appendChild(answer);
+    });
+    panel.appendChild(choices);
+
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.setAttribute("data-trace-when-read-cancel", "1");
+    cancel.textContent = "Cancel";
+    cancel.style.cssText = "justify-self:start;min-height:44px;padding:0 8px;margin-left:-8px;border:0;background:transparent;color:var(--trace-page-secondary);font:500 calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";cursor:pointer";
+    cancel.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      choice.focus();
+    });
+    panel.appendChild(cancel);
+
+    if (label) label.style.display = "none";
+    row.style.display = "none";
+    row.parentNode.insertBefore(panel, row.nextSibling);
+    var first = choices.querySelector("button");
+    if (first) first.focus();
+  }
+
+  function sendStatusChoice(choice, entry, workKey, status, rerender, refreshSurface, readEarlier) {
+    var statusPatch = readerStatusProgressPatch(entry, status);
+    var previousStatus = entry.status;
+    var previousReaderStatus = entry.readerStatus;
+    var previousCanonicalReaderStatus = entry.canonicalReaderStatus;
+    var previousChapters = entry.chapters
+      ? {
+          current: entry.chapters.current,
+          total: entry.chapters.total,
+        }
+      : undefined;
+    var label = whenReadStatusLabel(status, readEarlier);
+    entry.__traceStatusPending = true;
+    entry.__traceStatusTarget = status;
+    delete entry.__traceStatusError;
+    setListingControlPending(
+      choice,
+      true,
+      "Saving reading status as " + label + ".",
+    );
+    rerender();
+    if (typeof refreshSurface === "function") refreshSurface();
+    var payload = { workKey: workKey, entryId: entry.entryId, status: status };
+    if (readEarlier) payload.readEarlier = readEarlier;
+    if (statusPatch && statusPatch.progress) payload.progress = statusPatch.progress;
+    ext.runtime.sendMessage(
+      {
+        type: "TRACE_SET_READER_STATUS",
+        payload: payload,
+      },
+      function (response) {
+        if (ext.runtime.lastError || !response || !response.ok) {
+          entry.status = previousStatus;
+          entry.readerStatus = previousReaderStatus;
+          entry.canonicalReaderStatus = previousCanonicalReaderStatus;
+          if (previousChapters) {
+            entry.chapters = previousChapters;
+          } else {
+            delete entry.chapters;
           }
           delete entry.__traceStatusPending;
           delete entry.__traceStatusTarget;
-          delete entry.__traceStatusError;
-          setListingControlPending(
-            choice,
-            false,
-            "Reading status saved as " + statusChoiceLabel(status) + ".",
-          );
+          entry.__traceStatusError = response && response.error ? response.error : "update_failed";
+          setListingControlPending(choice, false, statusErrorCopy(entry.__traceStatusError, "Couldn’t save reading status. Try again."));
           rerender();
           if (typeof refreshSurface === "function") refreshSurface();
-        },
-      );
-    });
+          return;
+        }
+        entry.status = legacyReaderStatus(status);
+        entry.readerStatus = legacyReaderStatus(status);
+        entry.canonicalReaderStatus = normalizeCanonicalReaderStatus(status);
+        if (statusPatch && statusPatch.chapters) {
+          entry.chapters = statusPatch.chapters;
+        }
+        if (readEarlier) delete entry.lastReadAt;
+        if (status === "FINISHED" || status === "DROPPED") {
+          listingAskWhenRead = listingAskWhenRead.filter(function (key) { return key !== workKey; });
+        }
+        delete entry.__traceStatusPending;
+        delete entry.__traceStatusTarget;
+        delete entry.__traceStatusError;
+        setListingControlPending(
+          choice,
+          false,
+          "Reading status saved as " + label + ".",
+        );
+        rerender();
+        if (typeof refreshSurface === "function") refreshSurface();
+      },
+    );
+  }
+
+  function statusErrorCopy(error, fallback) {
+    if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
+    if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
+    return fallback;
   }
 
   function statusChoiceStyle(status, selected) {
@@ -3569,7 +3679,7 @@ function traceRefreshPageTokens() {
     wrap.appendChild(label);
     wrap.appendChild(row);
     if (entry.__traceStatusError) {
-      var error = traceFailureLine("Status wasn’t changed. Try again.", {
+      var error = traceFailureLine(statusErrorCopy(entry.__traceStatusError, "Status wasn’t changed. Try again."), {
         id: "trace-listing-status-error",
         "data-trace-status-error-message": "1",
       });
@@ -4924,6 +5034,7 @@ function traceRefreshPageTokens() {
   }
 
   function renderProjection(res, cache) {
+    listingAskWhenRead = cache && Array.isArray(cache.askWhenRead) ? cache.askWhenRead.slice() : [];
     var hasAuth = !!res.authToken;
     currentTraceAuthState = (res && res.traceAuthState) || null;
     if (!authStateAllowsActions(currentTraceAuthState, hasAuth)) {
@@ -4998,6 +5109,8 @@ function traceRefreshPageTokens() {
   }
 
   var PROJECTION_RETRY_DELAYS_MS = [250, 1000, 3000, 8000];
+  // Stories Trace said to ask "When did you read it?" about, from its latest answer for this page.
+  var listingAskWhenRead = [];
   var projectionRetryAttempt = 0;
 
   function scheduleProjectionRetry() {
