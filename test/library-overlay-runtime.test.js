@@ -3942,7 +3942,7 @@ test("listing says a story is already Dropped", async () => {
   await sleep(20);
 
   assert.match(window.document.querySelector("[data-trace-action-surface]").textContent || "",
-    /This story is already Dropped\. Open Trace to change its last-read date\./);
+    /This story is already Dropped\. Your answer wasn’t saved\./);
 });
 
 test("listing keeps the question open when the page gets focus", async () => {

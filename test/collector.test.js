@@ -4870,7 +4870,7 @@ test("sheet says a story is already Dropped", async () => {
   document.querySelector("[data-trace-when-read-choice='year']").click();
   await delay(30);
 
-  const copy = /This story is already Dropped\. Open Trace to change its last-read date\./;
+  const copy = /This story is already Dropped\. Your answer wasn’t saved\./;
   assert.match(document.querySelector("[data-trace-story-live-region]").textContent || "", copy);
   assert.match(document.querySelector("[data-trace-status-choice-error]").textContent || "", copy);
 });

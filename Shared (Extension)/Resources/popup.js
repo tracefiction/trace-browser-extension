@@ -4517,7 +4517,7 @@ function closePopupStatusMenu(returnFocus = false) {
 function popupStatusErrorCopy(error) {
   if (error === "auth_expired" || error === "not_authenticated") return "Status wasn’t changed. Reconnect Trace, then try again.";
   if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
-  if (error === "already_dropped") return "This story is already Dropped. Open Trace to change its last-read date.";
+  if (error === "already_dropped") return "This story is already Dropped. Your answer wasn’t saved.";
   if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
   if (error === "free_limit_reached") return "Status wasn’t changed. Your Library is full.";
   if (error === "finish_qualification_disabled") return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";

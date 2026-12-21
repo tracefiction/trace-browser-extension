@@ -3658,7 +3658,7 @@ test("popup menu doesn't ask once Trace's answer has run out", async () => {
 
 for (const [status, error, copy] of [
   ["Finished", "already_finished", "This story is already Finished. Open Trace to change its finish date."],
-  ["Dropped", "already_dropped", "This story is already Dropped. Open Trace to change its last-read date."],
+  ["Dropped", "already_dropped", "This story is already Dropped. Your answer wasn’t saved."],
 ]) {
   test(`popup menu says why a year answer was refused for ${status}`, async () => {
     const h = askingPopup(true, { ok: false, error });

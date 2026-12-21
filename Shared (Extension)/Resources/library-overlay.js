@@ -3620,7 +3620,7 @@ function traceRefreshPageTokens() {
 
   function statusErrorCopy(error, fallback) {
     if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
-    if (error === "already_dropped") return "This story is already Dropped. Open Trace to change its last-read date.";
+    if (error === "already_dropped") return "This story is already Dropped. Your answer wasn’t saved.";
     if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
     return fallback;
   }
