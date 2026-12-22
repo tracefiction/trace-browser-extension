@@ -172,6 +172,25 @@ test("track adapter accepts only well-formed confirmations", async () => {
   assert.notEqual(readingActivity.operationId,JSON.parse(calls[2].options.body).readingActivity.operationId);
 });
 
+test("track keeps whether to ask when it was read", async () => {
+  const responses = [
+    confirmationData({ ask_when_read: true }),
+    confirmationData({ ask_when_read: false }),
+    confirmationData(),
+    confirmationData({ ask_when_read: "yes" }),
+  ];
+  const api = new StoryCommandApi(async () => new Response(JSON.stringify({
+    success: true,
+    data: responses.shift(),
+  }), { status: 200 }), "https://api.tracefiction.com");
+  const command = storyTrackCommandFromMessage(message, sender);
+  const asks = [];
+  for (let index = 0; index < 4; index += 1) {
+    asks.push((await api.track("private-token", command)).value.confirmation.askWhenRead);
+  }
+  assert.deepEqual(asks, [true, false, undefined, undefined]);
+});
+
 test("bad 2xx track responses count as uncertain", async () => {
   const responses = [
     confirmationData({ work_key: "ffn:99800999" }),

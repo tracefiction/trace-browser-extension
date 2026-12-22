@@ -776,9 +776,10 @@ test("status and progress match the server's PATCH format", async () => {
  }
 });
 
-function releasedTraceApi({ entries = {} } = {}) {
+function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {}) {
   const rows = new Map(Object.entries(entries));
   const patches = [];
+  const receipts = new Map();
   let clock = Date.parse("2026-09-26T00:00:00.000Z");
   const tick = () => new Date((clock += 1_000)).toISOString();
   const legacy = (status) =>
@@ -806,9 +807,10 @@ function releasedTraceApi({ entries = {} } = {}) {
     const method = options.method ?? "GET";
     assert.equal(options.headers.Authorization, "Bearer private-token");
     if (path === "/api/extension/account") {
-      return json({ account_id: "account-a", pro: false, library_count: rows.size });
+      return json({ account_id: server.accountId, pro: false, library_count: rows.size });
     }
     if (path === "/api/extension/library-overlay") {
+      if (!server.overlayReachable) return json({ success: false }, 503);
       const data = { entries: {}, syncVersion: new Date(clock).toISOString() };
       for (const [workKey, row] of rows) data.entries[workKey] = overlayEntry(row);
       return json({ success: true, data });
@@ -831,6 +833,24 @@ function releasedTraceApi({ entries = {} } = {}) {
           work_key: workKey,
           entry: overlayEntry(row),
           syncVersion: tick(),
+          ...(askWhenRead === undefined ? {} : { ask_when_read: askWhenRead }),
+        },
+      });
+    }
+    if (path === "/api/extension/finish-qualification" && method === "POST") {
+      if (!server.finishReachable) throw new TypeError("Load failed");
+      const body = JSON.parse(options.body);
+      const row = rows.get(body.workKey);
+      if (body.state === "resolved") row.status = "FINISHED";
+      return json({
+        success: true,
+        data: {
+          state: body.state,
+          eventId: null,
+          operationId: body.operationId ?? null,
+          workKey: body.workKey,
+          entry: overlayEntry(row),
+          syncVersion: tick(),
         },
       });
     }
@@ -843,39 +863,62 @@ function releasedTraceApi({ entries = {} } = {}) {
         assert.equal(readingActivity, undefined);
       }
       patches.push({ entryId: patchPath[1], body });
-      const allowed = ["status", "progress", "rating", "story_snapshot"];
+      server.operationIds.push(readingActivity?.operationId);
+      const lose = server.losePatch;
+      server.losePatch = null;
+      if (lose !== null) server.overlayReachable = false;
+      if (lose === "before") throw new TypeError("Load failed");
+      if (receipts.get(readingActivity?.operationId) === options.body) {
+        return json({ data: { entry_id: patchPath[1] } });
+      }
+      const allowed = ["status", "progress", "rating", "story_snapshot", ...(readEarlier ? ["readEarlier"] : [])];
       if (Object.keys(body).some((key) => !allowed.includes(key))) {
         return json({ error: "Invalid request" }, 400);
       }
       const row = [...rows.values()].find((candidate) => candidate.entryId === patchPath[1]);
       if (row === undefined) return json({ error: "Library entry not found" }, 404);
+      if (body.readEarlier && [body.status, "FINISHED"].includes(row.status)) {
+        return json({ error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }, 409);
+      }
+      if (readingActivity) receipts.set(readingActivity.operationId, options.body);
       if (body.status !== undefined) row.status = body.status;
       if (body.progress !== undefined) {
         row.current = body.progress.value;
         row.total = body.progress.total ?? row.total;
       }
       tick();
+      if (lose === "after") throw new TypeError("Load failed");
       return json({ data: { entry_id: row.entryId } });
     }
     return assert.fail(`unexpected ${method} ${path}`);
   };
-  return { fetch, rows, patches };
+  const server = { fetch, rows, patches, accountId: "account-a", finishReachable: true, losePatch: null, overlayReachable: true, operationIds: [] };
+  return server;
 }
 
 async function connectedKernel(server, transport = {}) {
   const databaseFactory = new IDBFactory();
   const database = new BrowserPrivateRecordDatabase(databaseFactory);
+  await signIn(database, "account-a");
+  return startedKernel(server, databaseFactory, transport);
+}
+
+async function signIn(database, accountId) {
   await database.put(PRIVATE_RECORD_KEYS.sessionEnvelope, {
     version: 1,
     epoch: 1,
     desired: "connected",
-    accountId: "account-a",
+    accountId,
     credentialRef: "credential-a",
   });
   await database.put(PRIVATE_RECORD_KEYS.sessionCredentials, {
     version: 1,
     entries: { "credential-a": "private-token" },
   });
+}
+
+async function startedKernel(server, databaseFactory, transport = {}) {
+  const database = new BrowserPrivateRecordDatabase(databaseFactory);
   const controller = installSessionRuntime({
     mode: "kernel",
     runtime: {
@@ -1016,4 +1059,379 @@ test("popup port relay saves status when tab APIs fail", async () => {
   assert.deepEqual(response, { ok: true });
   assert.deepEqual(server.patches, [{ entryId, body: { status: "READING", progress: { unit: "CHAPTER", value: 1, total: 12 } } }]);
   assert.equal(server.rows.get("ffn:99200022").status, "READING");
+});
+
+test("library sender keeps a When did you read it answer", () => {
+  const year = new Date().getFullYear();
+  const send = (status, answer, type = "TRACE_SET_READER_STATUS") => libraryMutationCommandFromMessage({
+    type,
+    payload: type === "TRACE_SET_READER_STATUS"
+      ? { workKey: "ffn:99200022", entryId, status, readEarlier: answer }
+      : { workKey: "ffn:99200022", entryId, patch: { status, readEarlier: answer } },
+  }, storySender);
+  assert.deepEqual(send("FINISHED", { year }).patch, { status: "FINISHED", readEarlier: { year } });
+  assert.deepEqual(send("DROPPED", { beforeYear: year }).patch, { status: "DROPPED", readEarlier: { beforeYear: year } });
+  assert.deepEqual(send("FINISHED", { year: year - 1 }, "TRACE_PATCH_LIBRARY_ENTRY").patch,
+    { status: "FINISHED", readEarlier: { year: year - 1 } });
+  assert.equal(send("READING", { year }), null);
+  assert.equal(send("FINISHED", { year: year + 1 }), null);
+  assert.equal(send("FINISHED", { year, beforeYear: year }), null);
+  assert.equal(send("FINISHED", { year: "2026" }), null);
+  assert.equal(send("FINISHED", { day: 3 }), null);
+  assert.equal(send(undefined, { year }, "TRACE_PATCH_LIBRARY_ENTRY"), null);
+});
+
+test("library command API sends the answer and reads its errors", async () => {
+  const bodies = [];
+  const replies = [
+    [200, { data: { entry_id: entryId } }],
+    [409, { error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }],
+    [400, { error: "Bad request", code: "FUTURE_READ_EARLIER_YEAR" }],
+    [400, { error: "Invalid request" }],
+    [409, { error: "Conflict" }],
+  ];
+  const api = new LibraryCommandApi(async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    const [status, body] = replies.shift();
+    return new Response(JSON.stringify(body), { status });
+  }, "https://api.tracefiction.com");
+  const command = {
+    kind: "entry_patch",
+    hostKind: "ffn",
+    workKey: "ffn:99200022",
+    entryId,
+    patch: { status: "FINISHED", readEarlier: { beforeYear: 2026 } },
+  };
+  assert.deepEqual(await api.mutate("token", command), { kind: "success", value: { kind: "accepted" } });
+  assert.deepEqual(bodies[0].readEarlier, { beforeYear: 2026 });
+  assert.equal(bodies[0].status, "FINISHED");
+  assertReadingActivity(bodies[0].readingActivity);
+  assert.deepEqual(await api.mutate("token", command), {
+    kind: "success", value: { kind: "rejected", reason: "already_set" },
+  });
+  assert.deepEqual(await api.mutate("token", command), {
+    kind: "success", value: { kind: "rejected", reason: "future_year" },
+  });
+  assert.deepEqual(await api.mutate("token", command), {
+    kind: "success", value: { kind: "rejected", reason: "invalid_request" },
+  });
+  assert.deepEqual(await api.mutate("token", command), { kind: "success", value: { kind: "uncertain" } });
+});
+
+const savedStory = {
+  type: "TRACE_QUICK_ADD",
+  payload: {
+    s: "ffn",
+    at: "2026-09-26T00:00:00.000Z",
+    item: {
+      src: "ffn",
+      ctx: "story",
+      u: "https://www.fanfiction.net/s/99200022/4/The-Adventure-of-the-Repeated-Tuesday",
+      t: "The Adventure of the Repeated Tuesday",
+      chn: 4,
+      cht: 12,
+    },
+  },
+};
+
+test("a save that says to ask carries the answer through to the status change", async () => {
+  const server = releasedTraceApi({ askWhenRead: true, readEarlier: true });
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(saved.state.askWhenRead, true);
+
+  const state = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(state.state.askWhenRead, true);
+
+  const changed = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "FINISHED", readEarlier: { year: 2025 } },
+  }, storySender);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.deepEqual(server.patches, [
+    { entryId: saved.entryId, body: { status: "FINISHED", readEarlier: { year: 2025 } } },
+  ]);
+  const after = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(after.state, "askWhenRead"), false);
+});
+
+test("a save from an older Trace asks nothing", async () => {
+  const server = releasedTraceApi();
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(Object.hasOwn(saved.state, "askWhenRead"), false);
+  const state = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(state.state, "askWhenRead"), false);
+  const projection = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
+  assert.equal(Object.hasOwn(projection.projection, "askWhenRead"), false);
+});
+
+test("the listing hears which stories to ask about", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  const projection = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
+  assert.deepEqual(projection.projection.askWhenRead, { "ffn:99200022": saved.state.askWhenReadUntil });
+});
+
+test("the answer to ask comes with when it runs out", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server);
+  const before = Date.now();
+  const saved = await controller.handle(savedStory, storySender);
+  const day = 24 * 60 * 60 * 1_000;
+  assert.ok(saved.state.askWhenReadUntil >= before + day && saved.state.askWhenReadUntil <= Date.now() + day);
+  const state = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(state.state.askWhenReadUntil, saved.state.askWhenReadUntil);
+});
+
+test("any status change forgets whether to ask", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server);
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.state.askWhenRead, true);
+  const changed = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "PAUSED" },
+  }, storySender);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  const after = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(after.state, "askWhenRead"), false);
+});
+
+test("a finish at the end of the story forgets whether to ask", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const controller = await connectedKernel(server, { randomId: () => finishOperationId });
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.state.askWhenRead, true);
+  const finished = await controller.handle({
+    type: "TRACE_FINISH_QUALIFICATION_SIGNAL",
+    payload: {
+      workKey: "ffn:99200022",
+      entryId: saved.entryId,
+      source: "ffn",
+      chapter: 12,
+      total: 12,
+      state: "resolved",
+      workStatus: "complete",
+    },
+  }, storySender);
+  assert.equal(finished.ok, true, JSON.stringify(finished));
+  const after = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  assert.equal(Object.hasOwn(after.state, "askWhenRead"), false);
+});
+
+const storyUrl = "https://www.fanfiction.net/s/99200022/4/The-Adventure-of-the-Repeated-Tuesday";
+const popupSender = { id: "trace", url: "chrome-extension://trace/popup.html" };
+const finishedAtEnd = {
+  type: "TRACE_FINISH_QUALIFICATION_SIGNAL",
+  payload: {
+    workKey: "ffn:99200022",
+    entryId: "00000000-0000-4000-8000-000000000456",
+    source: "ffn",
+    chapter: 12,
+    total: 12,
+    state: "resolved",
+    workStatus: "complete",
+  },
+};
+
+async function savedThenRestarted() {
+  const server = releasedTraceApi({ askWhenRead: true, readEarlier: true });
+  const databaseFactory = new IDBFactory();
+  const database = new BrowserPrivateRecordDatabase(databaseFactory);
+  await signIn(database, "account-a");
+  const start = () => startedKernel(server, databaseFactory, {
+    runtime: { id: "trace", onMessage: { addListener() {} }, async getPlatformInfo() { return { os: "mac" }; } },
+    tabs: { async query() { return [{ id: 7, url: storyUrl }]; }, async sendMessage() { return null; } },
+    randomId: () => finishOperationId,
+  });
+  const saved = await (await start()).handle(savedStory, storySender);
+  assert.equal(saved.state.askWhenRead, true);
+  return { server, database, start, saved, controller: await start() };
+}
+
+async function asking(controller) {
+  const page = await controller.handle({ type: "TRACE_WORK_STATE_GET", workKey: "ffn:99200022" }, storySender);
+  const list = await controller.handle({ type: "TRACE_ACCOUNT_PROJECTION_GET", workKeys: ["ffn:99200022"] }, storySender);
+  const popup = await controller.handle({ type: "TRACE_POPUP_GET_STATE" }, popupSender);
+  return [
+    page.state?.askWhenReadUntil,
+    list.projection?.askWhenRead?.["ffn:99200022"],
+    popup.activeWork?.askWhenReadUntil,
+  ];
+}
+
+const nowhere = [undefined, undefined, undefined];
+
+test("the page, the list and the popup still ask after the background restarts", async () => {
+  const { controller, saved } = await savedThenRestarted();
+  const until = saved.state.askWhenReadUntil;
+  assert.deepEqual(await asking(controller), [until, until, until]);
+});
+
+test("after a restart, a status change stops it asking", async () => {
+  const { controller, saved, start } = await savedThenRestarted();
+  const changed = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "PAUSED" },
+  }, storySender);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.deepEqual(await asking(controller), nowhere);
+  assert.deepEqual(await asking(await start()), nowhere);
+});
+
+test("after a restart, a finish at the end stops it asking", async () => {
+  const { controller, start } = await savedThenRestarted();
+  assert.equal((await controller.handle(finishedAtEnd, storySender)).ok, true);
+  assert.deepEqual(await asking(await start()), nowhere);
+});
+
+test("after a restart, a finish sent later stops it asking", async () => {
+  const { controller, server, start } = await savedThenRestarted();
+  server.finishReachable = false;
+  assert.equal((await controller.handle(finishedAtEnd, storySender)).queued, true);
+  assert.ok((await asking(controller))[0]);
+  server.finishReachable = true;
+  const later = await start();
+  await later.retryPendingFinish();
+  assert.equal(server.rows.get("ffn:99200022").status, "FINISHED");
+  assert.deepEqual(await asking(later), nowhere);
+});
+
+test("after a restart, signing out stops it asking", async () => {
+  const { controller, database, start } = await savedThenRestarted();
+  await controller.handle({ type: "TRACE_SESSION_ACTION", action: "disconnect" }, popupSender);
+  assert.equal(controller.snapshot().state, "signed_out");
+  assert.equal(await database.get(PRIVATE_RECORD_KEYS.askWhenRead), null);
+  await signIn(database, "account-a");
+  assert.deepEqual(await asking(await start()), nowhere);
+});
+
+test("after a restart, another account isn't asked", async () => {
+  const { server, database, start } = await savedThenRestarted();
+  server.accountId = "account-b";
+  await signIn(database, "account-b");
+  const other = await start();
+  assert.equal(other.snapshot().state, "connected");
+  assert.deepEqual(await asking(other), nowhere);
+});
+
+test("after a restart, it stops asking when the day is up", async () => {
+  const { controller, database } = await savedThenRestarted();
+  const record = await database.get(PRIVATE_RECORD_KEYS.askWhenRead);
+  await database.put(PRIVATE_RECORD_KEYS.askWhenRead, {
+    ...record, stories: record.stories.map((story) => ({ ...story, until: Date.now() - 1 })),
+  });
+  assert.deepEqual(await asking(controller), nowhere);
+});
+
+for (const [status, error] of [["FINISHED", "already_finished"], ["DROPPED", "already_dropped"]]) {
+  test(`a year answer for a story already ${status} elsewhere isn't reported as saved`, async () => {
+    const { controller, server, saved } = await savedThenRestarted();
+    server.rows.get("ffn:99200022").status = status;
+    const changed = await controller.handle({
+      type: "TRACE_SET_READER_STATUS",
+      payload: { workKey: "ffn:99200022", entryId: saved.entryId, status, readEarlier: { year: 2025 } },
+    }, storySender);
+    assert.equal(changed.ok, false);
+    assert.equal(changed.error, error);
+    assert.deepEqual(server.patches, []);
+  });
+}
+
+test("a save and a status change work when asking can't be stored", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const databaseFactory = new IDBFactory();
+  const database = new BrowserPrivateRecordDatabase(databaseFactory);
+  await signIn(database, "account-a");
+  const refuse = (name) => (key, ...rest) => key === PRIVATE_RECORD_KEYS.askWhenRead
+    ? Promise.reject(new Error("disk"))
+    : database[name](key, ...rest);
+  const controller = await startedKernel(server, databaseFactory, {
+    privateDatabase: {
+      get: refuse("get"), put: refuse("put"), delete: refuse("delete"),
+      deleteDatabase: () => database.deleteDatabase(),
+    },
+  });
+  const saved = await controller.handle(savedStory, storySender);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(Object.hasOwn(saved.state, "askWhenRead"), false);
+  const changed = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId: saved.entryId, status: "DROPPED" },
+  }, storySender);
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+});
+
+const finishedEarlier = (entryId, status = "FINISHED") => ({
+  type: "TRACE_SET_READER_STATUS",
+  payload: { workKey: "ffn:99200022", entryId, status, readEarlier: { year: 2025 } },
+});
+
+test("a year answer that never reached Trace isn't reported as saved when tried again", async () => {
+  const { controller, server, saved } = await savedThenRestarted();
+  server.losePatch = "before";
+  assert.equal((await controller.handle(finishedEarlier(saved.entryId), storySender)).ok, false);
+  server.overlayReachable = true;
+  server.rows.get("ffn:99200022").status = "FINISHED";
+  const again = await controller.handle(finishedEarlier(saved.entryId), storySender);
+  assert.equal(again.ok, false);
+  assert.equal(again.error, "already_finished");
+  assert.equal(server.patches.length, 2);
+});
+
+test("a year answer Trace saved without a reply is confirmed when tried again", async () => {
+  const { controller, server, saved } = await savedThenRestarted();
+  server.losePatch = "after";
+  assert.equal((await controller.handle(finishedEarlier(saved.entryId), storySender)).ok, false);
+  server.overlayReachable = true;
+  const again = await controller.handle(finishedEarlier(saved.entryId), storySender);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(server.patches.length, 2);
+  assert.ok(server.operationIds[0]);
+  assert.equal(server.operationIds[0], server.operationIds[1]);
+});
+
+test("picking Dropped for a story Finished elsewhere says it's Finished", async () => {
+  const { controller, server, saved } = await savedThenRestarted();
+  server.rows.get("ffn:99200022").status = "FINISHED";
+  const changed = await controller.handle(finishedEarlier(saved.entryId, "DROPPED"), storySender);
+  assert.equal(changed.error, "already_finished");
+});
+
+test("a save that lands after signing out leaves no note", async () => {
+  const server = releasedTraceApi({ askWhenRead: true });
+  const databaseFactory = new IDBFactory();
+  const database = new BrowserPrivateRecordDatabase(databaseFactory);
+  await signIn(database, "account-a");
+  const held = Promise.withResolvers();
+  const reached = Promise.withResolvers();
+  const puts = [];
+  const controller = await startedKernel(server, databaseFactory, {
+    runtime: { id: "trace", onMessage: { addListener() {} }, async getPlatformInfo() { return { os: "mac" }; } },
+    privateDatabase: {
+      async get(key) {
+        const value = await database.get(key);
+        if (key === PRIVATE_RECORD_KEYS.askWhenRead) {
+          reached.resolve();
+          await held.promise;
+        }
+        return value;
+      },
+      put(key, value) { puts.push(key); return database.put(key, value); },
+      delete: (key) => database.delete(key),
+      deleteDatabase: () => database.deleteDatabase(),
+    },
+  });
+  const saving = controller.handle(savedStory, storySender);
+  await reached.promise;
+  const leaving = controller.handle({ type: "TRACE_SESSION_ACTION", action: "disconnect" }, popupSender);
+  while (controller.snapshot().state !== "signed_out") await new Promise((resolve) => setTimeout(resolve, 1));
+  held.resolve();
+  await Promise.all([saving, leaving]);
+  assert.equal(puts.includes(PRIVATE_RECORD_KEYS.askWhenRead), false);
+  assert.equal(await database.get(PRIVATE_RECORD_KEYS.askWhenRead), null);
 });

@@ -3822,3 +3822,177 @@ test("library-overlay Library full is not kept through a redraw, so Add can try 
   await sleep(80);
   assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 2, "the tap after the redraw tries again");
 });
+
+async function askingListing(askWhenRead, reply = { ok: true }) {
+  const entryId = "00000000-0000-4000-8000-000000012347";
+  const messages = [];
+  const projection = {
+    entries: {
+      "ao3:99812347": {
+        status: "READING",
+        readerStatus: "READING",
+        canonicalReaderStatus: "READING",
+        entryId,
+        chapters: { current: 3, total: 3 },
+      },
+    },
+    workPreferences: {},
+    syncVersion: "2026-12-21T09:00:00.000Z",
+    capacity: null,
+    ...(askWhenRead ? { askWhenRead } : {}),
+  };
+  const window = await renderOverlayListing({
+    html:
+      "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99812347'>Pride and Prejudice</a></h4></li></ol></body></html>",
+    sessionMode: "kernel",
+    sendMessage(msg, cb) {
+      messages.push(msg);
+      if (typeof cb !== "function") return;
+      if (msg.type === "TRACE_ACCOUNT_PROJECTION_GET") {
+        cb({ ok: true, snapshot: { state: "connected", reason: "none", canExecuteAuthenticated: true }, projection });
+        return;
+      }
+      cb(msg.type === "TRACE_SET_READER_STATUS" ? reply : { ok: true });
+    },
+  });
+  return { window, messages, entryId, projection };
+}
+
+test("listing asks when it was read when Trace said to", async () => {
+  const { window, messages, entryId } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+
+  const panel = surface.querySelector("[data-trace-when-read='FINISHED']");
+  assert.ok(panel);
+  assert.equal(window.document.getElementById(panel.getAttribute("aria-labelledby")).textContent, "When did you read it?");
+  assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
+
+  panel.querySelector("[data-trace-when-read-choice='year']").click();
+  const sent = messages.filter((message) => message.type === "TRACE_SET_READER_STATUS");
+  const now = new Date();
+  const year = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).payload)), {
+    workKey: "ao3:99812347",
+    entryId,
+    status: "FINISHED",
+    readEarlier: { year },
+  });
+});
+
+test("listing Cancel sends nothing", async () => {
+  const { window, messages } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='DROPPED']").click();
+  surface.querySelector("[data-trace-when-read-cancel]").click();
+
+  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
+});
+
+test("listing saves straight away without a fresh answer from Trace", async () => {
+  const { window, messages } = await askingListing(null);
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+
+  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  const sent = messages.filter((message) => message.type === "TRACE_SET_READER_STATUS");
+  assert.equal(sent.length, 1);
+  assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
+});
+
+test("listing says why a year answer was refused", async () => {
+  const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error: "future_year" });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+  surface.querySelector("[data-trace-when-read-choice='before']").click();
+  await sleep(20);
+
+  const text = window.document.querySelector("[data-trace-action-surface]").textContent || "";
+  assert.match(text, /That year hasn’t started yet/);
+});
+
+test("listing stops asking after any status change", async () => {
+  const { window, messages } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
+  openTraceLens(window);
+  window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='PAUSED']").click();
+  window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='FINISHED']").click();
+
+  assert.equal(window.document.querySelector("[data-trace-when-read]"), null);
+  assert.deepEqual(
+    messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").map((message) => message.payload.status),
+    ["PAUSED", "FINISHED"],
+  );
+});
+
+test("listing doesn't ask once Trace's answer has run out", async () => {
+  const { window, messages } = await askingListing({ "ao3:99812347": Date.now() - 1 });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+
+  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").length, 1);
+});
+
+test("listing says a story is already Dropped", async () => {
+  const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error: "already_dropped" });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='DROPPED']").click();
+  surface.querySelector("[data-trace-when-read-choice='before']").click();
+  await sleep(20);
+
+  assert.match(window.document.querySelector("[data-trace-action-surface]").textContent || "",
+    /This story is already Dropped\. Your answer wasn’t saved\./);
+});
+
+for (const [status, error, label] of [
+  ["FINISHED", "already_finished", "Finished"],
+  ["DROPPED", "already_dropped", "Dropped"],
+]) {
+  test(`listing shows ${label} when the story already was`, async () => {
+    const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error });
+    const { surface } = openTraceLens(window);
+    surface.querySelector(`[data-trace-status-choice='${status}']`).click();
+    surface.querySelector("[data-trace-when-read-choice='before']").click();
+    await sleep(20);
+
+    const badge = window.document.querySelector("[data-trace-library-lens]");
+    assert.match(badge.textContent, new RegExp(label));
+    assert.equal(badge.hasAttribute("data-trace-status-error"), false);
+    const redrawn = window.document.querySelector("[data-trace-action-surface]");
+    assert.equal(redrawn.querySelector(`[data-trace-status-choice='${status}']`).getAttribute("aria-checked"), "true");
+    assert.match(redrawn.textContent, new RegExp(`already ${label}`));
+  });
+}
+
+test("listing badge still says Update failed for a real failure", async () => {
+  const { window } = await askingListing(null, { ok: false, error: "unavailable" });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+  await sleep(20);
+
+  assert.match(window.document.querySelector("[data-trace-library-lens]").textContent, /Update failed/);
+});
+
+test("listing keeps the question open when the page gets focus", async () => {
+  const { window, messages, projection } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
+  const { surface } = openTraceLens(window);
+  surface.querySelector("[data-trace-status-choice='FINISHED']").click();
+  await sleep(20);
+  surface.querySelector("[data-trace-when-read-choice='before']").focus();
+  window.dispatchEvent(new window.Event("focus"));
+  await sleep(150);
+
+  const redrawn = window.document.querySelector("[data-trace-action-surface]");
+  assert.notEqual(redrawn, surface);
+  const choice = redrawn.querySelector("[data-trace-when-read='FINISHED'] [data-trace-when-read-choice='before']");
+  assert.ok(choice);
+  assert.equal(window.document.activeElement, choice);
+
+  delete projection.askWhenRead;
+  window.dispatchEvent(new window.Event("focus"));
+  await sleep(150);
+  assert.ok(window.document.querySelector("[data-trace-action-surface]"));
+  assert.equal(window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
+});

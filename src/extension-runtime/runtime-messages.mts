@@ -75,6 +75,8 @@ export interface PublicWorkState {
   readonly entryId?: string;
   readonly entry: LibraryOverlayEntry;
   readonly syncVersion: string;
+  readonly askWhenRead?: boolean;
+  readonly askWhenReadUntil?: number;
 }
 
 interface PublicProjection {
@@ -82,6 +84,7 @@ interface PublicProjection {
   readonly workPreferences: Readonly<Record<string, LibraryWorkPreference>>;
   readonly syncVersion: string | null;
   readonly capacity: PublicCapacityRecovery | null;
+  readonly askWhenRead?: Readonly<Record<string, number>>;
 }
 
 export interface PublicCapacityRecovery {

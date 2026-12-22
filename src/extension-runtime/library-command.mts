@@ -74,6 +74,20 @@ export class LibraryCommandApi implements LibraryCommandApiPort {
     const response = reading ? await this.#readingCommands.send(command, send) : await send();
     if (response === null) return { kind: "success", value: { kind: "uncertain" } };
     if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if (command.kind === "entry_patch" && command.patch.readEarlier !== undefined &&
+      (response.status === 400 || response.status === 409)) {
+      const error = await this.#json(response);
+      const code = isRecord(error) ? error.code : undefined;
+      if (code === "READ_EARLIER_NEEDS_STATUS_CHANGE") {
+        return { kind: "success", value: { kind: "rejected", reason: "already_set" } };
+      }
+      if (code === "FUTURE_READ_EARLIER_YEAR") {
+        return { kind: "success", value: { kind: "rejected", reason: "future_year" } };
+      }
+      if (response.status === 400) {
+        return { kind: "success", value: { kind: "rejected", reason: "invalid_request" } };
+      }
+    }
     if (response.status === 400 || response.status === 404) {
       return { kind: "success", value: { kind: "rejected", reason: "invalid_request" } };
     }

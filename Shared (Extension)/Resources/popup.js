@@ -4516,6 +4516,9 @@ function closePopupStatusMenu(returnFocus = false) {
 
 function popupStatusErrorCopy(error) {
   if (error === "auth_expired" || error === "not_authenticated") return "Status wasn’t changed. Reconnect Trace, then try again.";
+  if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
+  if (error === "already_dropped") return "This story is already Dropped. Your answer wasn’t saved.";
+  if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
   if (error === "free_limit_reached") return "Status wasn’t changed. Your Library is full.";
   if (error === "finish_qualification_disabled") return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
   return `${POPUP_FAILURE.heading}. ${POPUP_FAILURE.saveBody}`;
@@ -4525,7 +4528,7 @@ function popupStatusErrorCopy(error) {
 // the account, the Library limit or the request itself is retried.
 function popupStatusRetryable(error) {
   return !["auth_expired", "not_authenticated", "free_limit_reached",
-    "finish_qualification_disabled", "invalid_status_request"].includes(error);
+    "finish_qualification_disabled", "invalid_status_request", "already_finished", "already_dropped", "future_year"].includes(error);
 }
 
 function setPopupStatusError(copy) {
@@ -4550,7 +4553,87 @@ function announcePopupStatusChange(message) {
   }, 0);
 }
 
-async function choosePopupReaderStatus(state, nextStatus) {
+function popupStatusEntry(entry) {
+  return { entryId: entry.entryId, status: entry.status, readerStatus: entry.readerStatus,
+    canonicalReaderStatus: entry.canonicalReaderStatus, chapters: entry.chapters };
+}
+
+function popupWhenReadChoices(now = new Date()) {
+  const january = now.getMonth() === 0;
+  const year = january ? now.getFullYear() - 1 : now.getFullYear();
+  return [
+    { label: "Just now", readEarlier: null },
+    { label: january ? "Last year" : "Earlier this year", readEarlier: { year } },
+    { label: "Longer ago", readEarlier: { beforeYear: year } },
+  ];
+}
+
+function popupAsksWhenRead(state, status) {
+  const work = state.activeWork;
+  const current = recordStatusKey(work?.entry);
+  return (status === "FINISHED" || status === "DROPPED") &&
+    work?.askWhenRead === true && Number.isFinite(work.askWhenReadUntil) && Date.now() <= work.askWhenReadUntil &&
+    current !== status && current !== "FINISHED";
+}
+
+async function pickPopupReaderStatus(state, status) {
+  if (popupStatusPending) return;
+  if (popupAsksWhenRead(state, status)) {
+    showPopupWhenReadQuestion(state, status);
+    return;
+  }
+  await choosePopupReaderStatus(state, status, null);
+}
+
+function showPopupWhenReadQuestion(state, status) {
+  const menu = document.getElementById("popup-earned-status-menu");
+  if (!menu) return;
+  menu.replaceChildren();
+  menu.setAttribute("aria-label", "When did you read it?");
+  const title = document.createElement("p");
+  title.className = "popup-earned-menu-title";
+  title.setAttribute("aria-hidden", "true");
+  title.textContent = "When did you read it?";
+  menu.appendChild(title);
+  const options = [...popupWhenReadChoices(), { label: "Cancel", cancel: true }];
+  for (const option of options) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    item.dataset.whenRead = option.cancel ? "cancel" : option.readEarlier ? (option.readEarlier.year ? "year" : "before") : "now";
+    item.textContent = option.label;
+    item.tabIndex = -1;
+    item.addEventListener("click", (event) => {
+      if (option.cancel) { openPopupStatusMenu(state, event.detail === 0); return; }
+      void choosePopupReaderStatus(state, status, option.readEarlier);
+    });
+    menu.appendChild(item);
+  }
+  const first = menu.querySelector('[role="menuitem"]');
+  if (first) {
+    first.tabIndex = 0;
+    first.focus({ preventScroll: true });
+  }
+  announcePopupStatusChange("When did you read it?");
+}
+
+function popupStatusChangeLabel(status, readEarlier) {
+  const label = RECORD_STATUS_LABELS[status];
+  if (status !== "FINISHED" || !readEarlier) return label;
+  return readEarlier.year ? `${label}, in ${readEarlier.year}` : `${label}, before ${readEarlier.beforeYear}`;
+}
+
+function latestPopupWork(entryId) {
+  return new Promise((resolve) => {
+    setTimeout(() => resolve(null), 1500);
+    sendKernelRuntimeMessage({ type: "TRACE_POPUP_GET_STATE" }, (reply) => {
+      const work = reply?.ok === true ? reply.activeWork : null;
+      resolve(work?.status === "saved" && work.entry?.entryId === entryId ? work : null);
+    });
+  });
+}
+
+async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
   if (popupStatusPending) return;
   const entry = state.activeWork?.entry || {};
   const control = document.getElementById("popup-earned-status-control");
@@ -4567,9 +4650,8 @@ async function choosePopupReaderStatus(state, nextStatus) {
         return (await sendTabMessage(tab.id, {
           type: "TRACE_POPUP_SET_READER_STATUS",
           status: nextStatus,
-          entry: { entryId: entry.entryId, status: entry.status,
-            readerStatus: entry.readerStatus, canonicalReaderStatus: entry.canonicalReaderStatus,
-            chapters: entry.chapters },
+          entry: popupStatusEntry(entry),
+          ...(readEarlier ? { readEarlier } : {}),
         })) || { ok: false, error: "update_failed" };
       } catch (failure) {
         return { ok: false, error: failure?.message || "update_failed" };
@@ -4579,13 +4661,22 @@ async function choosePopupReaderStatus(state, nextStatus) {
     const chapters = entry.chapters ? { ...entry.chapters } : null;
     if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
         chapters && (!Number.isInteger(chapters.current) || chapters.current <= 0)) chapters.current = 1;
-    state.activeWork = { ...state.activeWork, entry: { ...entry,
+    const { askWhenRead: _asked, askWhenReadUntil: _until, ...work } = state.activeWork;
+    state.activeWork = { ...work, entry: { ...entry,
       canonicalReaderStatus: nextStatus, readerStatus: nextStatus, status: nextStatus,
       ...(chapters ? { chapters } : {}) } };
     closePopupStatusMenu();
     await renderReaderView(state);
-    announcePopupStatusChange(`Status changed to ${RECORD_STATUS_LABELS[nextStatus]}.`);
+    announcePopupStatusChange(`Status changed to ${popupStatusChangeLabel(nextStatus, readEarlier)}.`);
   } catch (failure) {
+    const alreadySet = failure?.message === "already_finished" ? "FINISHED"
+      : failure?.message === "already_dropped" ? "DROPPED" : null;
+    if (alreadySet) {
+      const latest = await latestPopupWork(entry.entryId);
+      state.activeWork = latest || { ...state.activeWork, entry: { ...entry,
+        canonicalReaderStatus: alreadySet, readerStatus: alreadySet, status: alreadySet } };
+      await renderReaderView(state);
+    }
     closePopupStatusMenu(true);
     const copy = popupStatusErrorCopy(failure?.message);
     setPopupStatusError(copy);
@@ -4602,6 +4693,7 @@ function openPopupStatusMenu(state, focusSelected = true) {
   const control = document.getElementById("popup-earned-status-control");
   if (!menu || !control) return;
   menu.replaceChildren();
+  menu.setAttribute("aria-label", "Reading status");
   const selected = recordStatusKey(state.activeWork?.entry);
   for (const status of POPUP_STATUS_CHOICES) {
     const item = document.createElement("button");
@@ -4628,12 +4720,12 @@ function openPopupStatusMenu(state, focusSelected = true) {
     }
     item.addEventListener("click", (event) => {
       if (status === selected) { closePopupStatusMenu(event.detail === 0); return; }
-      void choosePopupReaderStatus(state, status);
+      void pickPopupReaderStatus(state, status);
     });
     menu.appendChild(item);
   }
   menu.onkeydown = (event) => {
-    const items = [...menu.querySelectorAll('[role="menuitemradio"]')];
+    const items = [...menu.querySelectorAll('[role^="menuitem"]')];
     const index = items.indexOf(document.activeElement);
     let next = -1;
     if (event.key === "ArrowDown") next = (index + 1) % items.length;

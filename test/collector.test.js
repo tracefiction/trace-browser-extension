@@ -74,7 +74,7 @@ test("messaging goes through sendCollectorMessage", () => {
     "sendAutoTrackForStory",
     "queryBackgroundWorkStateForStory",
     "requestStoryAuthRefreshOnResume",
-    "bindReaderStatusChoice",
+    "sendReaderStatusChoice",
     "appendStoryRatingControls",
     "appendStoryCatchupAction",
     "sendQuickAddAction",
@@ -4676,6 +4676,266 @@ test("sheet keeps a pending change open and announces it", async () => {
   assert.equal(sheet.hasAttribute("aria-busy"), false);
 });
 
+function askingStorySheet(ask, onStatus, until = () => Date.now() + 24 * 60 * 60 * 1000) {
+  const sent = [];
+  const { dom, entry } = createStorySheetModalHarness({
+    onSendMessage(message, callback) {
+      if (message.type === "TRACE_WORK_STATE_GET") {
+        const answer = typeof ask === "function" ? ask() : ask;
+        callback({
+          ok: true,
+          state: {
+            workKey: "ao3:99877890",
+            status: "saved",
+            entryId: "entry-story-modal",
+            entry: {
+              entryId: "entry-story-modal",
+              status: "READING",
+              readerStatus: "READING",
+              chapters: { current: 4, total: 12 },
+              lastReadAt: new Date().toISOString(),
+            },
+            syncVersion: new Date().toISOString(),
+            ...(answer === undefined ? {} : { askWhenRead: answer, askWhenReadUntil: until() }),
+          },
+        });
+        return true;
+      }
+      if (message.type !== "TRACE_SET_READER_STATUS") return false;
+      sent.push(message);
+      onStatus?.(message, callback);
+      return true;
+    },
+  });
+  return { dom, entry, sent };
+}
+
+test("sheet asks when it was read before marking it Finished", async () => {
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }));
+  await delay(20);
+  const document = dom.window.document;
+  document.querySelector("[data-trace-story-handle]").click();
+  await delay(20);
+  const sheet = document.querySelector("[data-trace-story-sheet]");
+  assert.match(sheet.textContent || "", /Last read today/);
+  sheet.querySelector("[data-trace-status-choice='FINISHED']").click();
+  await delay(10);
+
+  assert.equal(sent.length, 0);
+  const panel = sheet.querySelector("[data-trace-when-read='FINISHED']");
+  assert.ok(panel);
+  assert.equal(panel.getAttribute("role"), "group");
+  assert.equal(document.getElementById(panel.getAttribute("aria-labelledby")).textContent, "When did you read it?");
+  const year = new Date().getFullYear();
+  const january = new Date().getMonth() === 0;
+  assert.deepEqual(
+    Array.from(panel.querySelectorAll("button")).map((button) => button.textContent),
+    ["Just now", january ? "Last year" : "Earlier this year", "Longer ago", "Cancel"],
+  );
+  assert.equal(document.activeElement, panel.querySelector("button"));
+
+  panel.querySelector("[data-trace-when-read-choice='before']").click();
+  await delay(30);
+  const asked = january ? year - 1 : year;
+  assert.equal(sent.length, 1);
+  assert.deepEqual(plainJson(sent[0].payload), {
+    workKey: "ao3:99877890",
+    entryId: "entry-story-modal",
+    status: "FINISHED",
+    readEarlier: { beforeYear: asked },
+  });
+  assert.match(
+    document.querySelector("[data-trace-story-live-region]").textContent || "",
+    new RegExp(`Reading status saved as Finished, before ${asked}`),
+  );
+  assert.doesNotMatch(document.querySelector("[data-trace-story-sheet]").textContent || "", /Last read today/);
+});
+
+test("sheet Cancel goes back to the status choices", async () => {
+  const { dom, sent } = askingStorySheet(true);
+  await delay(20);
+  const document = dom.window.document;
+  document.querySelector("[data-trace-story-handle]").click();
+  await delay(20);
+  const sheet = document.querySelector("[data-trace-story-sheet]");
+  const dropped = sheet.querySelector("[data-trace-status-choice='DROPPED']");
+  dropped.click();
+  await delay(10);
+  sheet.querySelector("[data-trace-when-read-cancel]").click();
+
+  assert.equal(sheet.querySelector("[data-trace-when-read]"), null);
+  assert.notEqual(sheet.querySelector("[data-trace-status-choices] [role='radiogroup']").style.display, "none");
+  assert.equal(document.activeElement, dropped);
+  assert.equal(sent.length, 0);
+});
+
+test("sheet sends Just now as a plain status", async () => {
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }));
+  await delay(20);
+  const document = dom.window.document;
+  document.querySelector("[data-trace-story-handle]").click();
+  await delay(20);
+  const sheet = document.querySelector("[data-trace-story-sheet]");
+  sheet.querySelector("[data-trace-status-choice='DROPPED']").click();
+  await delay(10);
+  sheet.querySelector("[data-trace-when-read-choice='now']").click();
+  await delay(20);
+
+  assert.equal(sent.length, 1);
+  assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
+  assert.equal(sent[0].payload.status, "DROPPED");
+});
+
+for (const ask of [false, undefined]) {
+  test(`sheet saves Finished straight away when Trace says ${String(ask)}`, async () => {
+    const { dom, sent } = askingStorySheet(ask, (_message, callback) => callback({ ok: true }));
+    await delay(20);
+    const document = dom.window.document;
+    document.querySelector("[data-trace-story-handle]").click();
+    await delay(20);
+    document.querySelector("[data-trace-story-sheet] [data-trace-status-choice='FINISHED']").click();
+    await delay(20);
+
+    assert.equal(document.querySelector("[data-trace-when-read]"), null);
+    assert.equal(sent.length, 1);
+    assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
+  });
+}
+
+async function chooseInSheet(dom, status) {
+  const document = dom.window.document;
+  if (!document.querySelector("[data-trace-story-sheet][data-trace-open='1']")) {
+    document.querySelector("[data-trace-story-handle]").click();
+    await delay(20);
+  }
+  document.querySelector(`[data-trace-story-sheet] [data-trace-status-choice='${status}']`).click();
+  await delay(20);
+}
+
+test("sheet doesn't ask once Trace's answer has run out", async () => {
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }), () => Date.now() - 1);
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sent.length, 1);
+});
+
+test("sheet stops asking when Trace no longer has the answer", async () => {
+  let ask = true;
+  const { dom, sent } = askingStorySheet(() => ask, (_message, callback) => callback({ ok: true }));
+  await delay(20);
+  ask = undefined;
+  dom.window.dispatchEvent(new dom.window.Event("online"));
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sent.length, 1);
+});
+
+test("sheet stops asking after any status change", async () => {
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }));
+  await delay(20);
+  await chooseInSheet(dom, "PAUSED");
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.deepEqual(sent.map((message) => message.payload.status), ["PAUSED", "FINISHED"]);
+});
+
+test("sheet shows why a year answer was refused", async () => {
+  const { dom } = askingStorySheet(true, (_message, callback) =>
+    callback({ ok: false, error: "already_finished" }));
+  await delay(20);
+  const document = dom.window.document;
+  document.querySelector("[data-trace-story-handle]").click();
+  await delay(20);
+  document.querySelector("[data-trace-story-sheet] [data-trace-status-choice='FINISHED']").click();
+  await delay(10);
+  document.querySelector("[data-trace-when-read-choice='year']").click();
+  await delay(30);
+
+  assert.match(
+    document.querySelector("[data-trace-story-live-region]").textContent || "",
+    /already Finished\. Open Trace to change its finish date/,
+  );
+});
+
+for (const [status, error, label] of [
+  ["FINISHED", "already_finished", "Finished"],
+  ["DROPPED", "already_dropped", "Dropped"],
+]) {
+  test(`page button shows ${label} when the story already was`, async () => {
+    const { dom } = askingStorySheet(true, (_message, callback) => callback({ ok: false, error }));
+    await delay(20);
+    await chooseInSheet(dom, status);
+    const document = dom.window.document;
+    document.querySelector("[data-trace-when-read-choice='year']").click();
+    await delay(30);
+
+    const handle = document.querySelector("[data-trace-story-handle]");
+    assert.match(handle.textContent, new RegExp(label));
+    assert.doesNotMatch(handle.textContent, /Update failed/);
+    assert.equal(document.querySelector(`[data-trace-status-choice='${status}']`).getAttribute("aria-checked"), "true");
+    assert.match(document.querySelector("[data-trace-status-choice-error]").textContent, new RegExp(`already ${label}`));
+  });
+}
+
+test("page button still says Update failed for a real failure", async () => {
+  const { dom } = askingStorySheet(false, (_message, callback) => callback({ ok: false, error: "unavailable" }));
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+
+  assert.match(dom.window.document.querySelector("[data-trace-story-handle]").textContent, /Update failed/);
+});
+
+test("sheet says a story is already Dropped", async () => {
+  const { dom } = askingStorySheet(true, (_message, callback) => callback({ ok: false, error: "already_dropped" }));
+  await delay(20);
+  await chooseInSheet(dom, "DROPPED");
+  const document = dom.window.document;
+  document.querySelector("[data-trace-when-read-choice='year']").click();
+  await delay(30);
+
+  const copy = /This story is already Dropped\. Your answer wasn’t saved\./;
+  assert.match(document.querySelector("[data-trace-story-live-region]").textContent || "", copy);
+  assert.match(document.querySelector("[data-trace-status-choice-error]").textContent || "", copy);
+});
+
+test("sheet keeps the question open when the page gets focus", async () => {
+  const until = Date.now() + 60_000;
+  const { dom, sent } = askingStorySheet(true, (_message, callback) => callback({ ok: true }), () => until);
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+  const document = dom.window.document;
+  const before = document.querySelector("[data-trace-when-read]");
+  document.querySelector("[data-trace-when-read-choice='before']").focus();
+  dom.window.dispatchEvent(new dom.window.Event("focus"));
+  await delay(30);
+
+  const panels = document.querySelectorAll("[data-trace-when-read='FINISHED']");
+  assert.equal(panels.length, 1);
+  assert.notEqual(panels[0], before);
+  assert.equal(document.activeElement, panels[0].querySelector("[data-trace-when-read-choice='before']"));
+  document.activeElement.click();
+  await delay(20);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].payload.readEarlier.beforeYear);
+});
+
+test("sheet drops the open question when Trace no longer has the answer", async () => {
+  let ask = true;
+  const { dom } = askingStorySheet(() => ask);
+  await delay(20);
+  await chooseInSheet(dom, "FINISHED");
+  assert.ok(dom.window.document.querySelector("[data-trace-when-read]"));
+  ask = undefined;
+  dom.window.dispatchEvent(new dom.window.Event("online"));
+  await delay(20);
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+});
+
 test("sheet blocks overlapping changes during a save", async () => {
   let ratingCallback = null;
   let statusRequests = 0;
@@ -5713,6 +5973,21 @@ test("finish band marks an ongoing FFN last chapter caught up", () => {
       onMessage: { addListener() {} },
       sendMessage(msg, cb) {
         sent.push(msg);
+        if (msg.type === "TRACE_WORK_STATE_GET") {
+          cb({
+            ok: true,
+            state: {
+              workKey: "ffn:99200022",
+              status: "saved",
+              entryId,
+              entry: { entryId, status: "READING", readerStatus: "READING", chapters: { current: 31, total: 31 } },
+              syncVersion: "2026-07-20T09:00:00.000Z",
+              askWhenRead: true,
+              askWhenReadUntil: Date.now() + 60_000,
+            },
+          });
+          return;
+        }
         if (msg.type === "TRACE_FINISH_QUALIFICATION_SIGNAL" && typeof cb === "function") {
           if (msg.payload.state === "open") {
             cb({
@@ -5835,6 +6110,10 @@ test("finish band marks an ongoing FFN last chapter caught up", () => {
   assert.match(band.textContent || "", /Marked ongoing/i);
   assert.equal(band.querySelector("[data-trace-work-choice]"), null);
   assert.doesNotMatch(band.getAttribute("style") || "", /Geist|Manrope|rgb\(255,\s*253,\s*248\)/);
+
+  dom.window.document.querySelector("[data-trace-status-choice='DROPPED']").click();
+  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sent.filter((msg) => msg.type === "TRACE_SET_READER_STATUS").length, 1);
 });
 
 test("AO3 finish prompt sits between chapter text and end notes", () => {
@@ -9294,6 +9573,29 @@ test("popup quick-add and status use the page commands", async () => {
   assert.equal(updates.length, 1);
   assert.equal(updates[0].payload.workKey, "ffn:99200022");
   assert.equal(updates[0].payload.status, "READING");
+  h.dom.window.close();
+});
+
+test("page button follows when the popup finds a story already Dropped", async () => {
+  const id = "00000000-0000-4000-8000-000000000123";
+  const workStateResponse = { ok: true, state: null };
+  const work = (status) => ({ workKey: "ffn:99200022", status: "saved", entryId: id,
+    entry: { entryId: id, status, readerStatus: status, canonicalReaderStatus: status, chapters: { current: 1, total: 12 } },
+    syncVersion: new Date().toISOString() });
+  workStateResponse.state = work("READING");
+  const h = createStoryAutoTrackPendingHarness({ sessionMode: "kernel",
+    store: { prefAutoTrackEnabled: false },
+    pendingFirstStoryResponse: { ok: true, url: "" },
+    workStateResponse,
+    setReaderStatusResponse: { ok: false, error: "already_dropped" } });
+  await delay(180);
+  const handle = () => h.dom.window.document.querySelector("[data-trace-story-handle]").textContent;
+  assert.match(handle(), /Reading/);
+  workStateResponse.state = work("DROPPED");
+  await h.sendRuntimeMessage({ type: "TRACE_POPUP_SET_READER_STATUS", status: "DROPPED",
+    readEarlier: { beforeYear: 2026 }, entry: { entryId: id, canonicalReaderStatus: "READING" } }, { id: "trace-extension" });
+  await delay(30);
+  assert.match(handle(), /Dropped/);
   h.dom.window.close();
 });
 
