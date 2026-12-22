@@ -26,8 +26,13 @@ export interface ChapterProgressPatch {
   readonly total: number | null;
 }
 
+export type ReadEarlier =
+  | Readonly<{ year: number }>
+  | Readonly<{ beforeYear: number }>;
+
 export interface LibraryEntryPatch {
   readonly status?: CanonicalReaderStatus;
+  readonly readEarlier?: ReadEarlier;
   readonly progress?: ChapterProgressPatch;
   readonly rating?: number;
   readonly story_snapshot?: Readonly<{
@@ -92,6 +97,9 @@ export type LibraryCommandFailure =
   | "invalid_response"
   | "confirmation_missing"
   | "finish_qualification_disabled"
+  | "already_finished"
+  | "already_dropped"
+  | "future_year"
   | "unavailable"
   | "stale";
 
@@ -137,7 +145,9 @@ export type LibraryMutationOutcome =
       reason:
         | "free_limit_reached"
         | "rate_limited"
-        | "invalid_request";
+        | "invalid_request"
+        | "already_set"
+        | "future_year";
     }>
   | Readonly<{ kind: "uncertain" }>;
 
@@ -301,6 +311,14 @@ export function libraryMutationSatisfied(
   return entry !== null && entryPatchSatisfied(entry, command.patch);
 }
 
+function alreadySet(data: AccountDataV1, command: LibraryMutationCommand): LibraryMutationResult {
+  const entry = command.kind === "entry_patch" ? entryForCommand(data, command) : null;
+  const status = entry === null ? null : canonicalReaderStatus(entry);
+  if (status === "FINISHED") return failed("already_finished");
+  if (status === "DROPPED") return failed("already_dropped");
+  return failed("confirmation_missing");
+}
+
 function confirmedMutation(
   data: AccountDataV1,
   command: LibraryMutationCommand,
@@ -322,6 +340,8 @@ function confirmedMutation(
 export class LibraryMutationService {
   readonly #ports: LibraryCommandPorts;
   #tail: Promise<void> = Promise.resolve();
+  // The last answer sent, until Trace confirms it. Sending the same command again can't save it twice.
+  #unconfirmedAnswer: Readonly<{ answer: string; command: LibraryMutationCommand }> | null = null;
 
   constructor(ports: LibraryCommandPorts) {
     this.#ports = ports;
@@ -344,17 +364,25 @@ export class LibraryMutationService {
     if (command.kind === "entry_patch" && entryForCommand(projection.value, command) === null) {
       return failed("invalid_request");
     }
+    const answer = command.kind === "entry_patch" && command.patch.readEarlier !== undefined
+      ? JSON.stringify([scope.accountId, command.entryId, command.patch])
+      : null;
+    let resent = false;
     if (libraryMutationSatisfied(projection.value, command)) {
-      return confirmedMutation(projection.value, command, "preflight");
+      if (answer === null) return confirmedMutation(projection.value, command, "preflight");
+      if (this.#unconfirmedAnswer?.answer !== answer) return alreadySet(projection.value, command);
+      command = this.#unconfirmedAnswer.command;
+      resent = true;
     }
 
+    this.#unconfirmedAnswer = answer === null ? null : { answer, command };
     let mutation = await this.#ports.session.executeAuthenticated((credential) =>
       this.#ports.api.mutate(credential, command)
     );
     if (mutation.kind === "auth_rejected" && mutation.recovery === "connected") {
       projection = await this.#ports.projection.refreshAndRead();
       if (projection.kind !== "value") return projectionFailure(projection);
-      if (libraryMutationSatisfied(projection.value, command)) {
+      if (answer === null && libraryMutationSatisfied(projection.value, command)) {
         return confirmedMutation(projection.value, command, "preflight");
       }
       mutation = await this.#ports.session.executeAuthenticated((credential) =>
@@ -362,16 +390,21 @@ export class LibraryMutationService {
       );
     }
     if (mutation.kind !== "published") return executionFailure(mutation);
-    if (mutation.value.kind === "rejected") return failed(mutation.value.reason);
+    if (mutation.value.kind === "rejected" && mutation.value.reason !== "already_set") {
+      return failed(mutation.value.reason);
+    }
+    if (resent && mutation.value.kind === "uncertain") return failed("unavailable");
 
     projection = await this.#ports.projection.refreshAndRead();
     if (projection.kind !== "value") return projectionFailure(projection);
     if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) {
       return failed("stale");
     }
+    if (mutation.value.kind === "rejected") return alreadySet(projection.value, command);
     if (!libraryMutationSatisfied(projection.value, command)) {
       return failed("confirmation_missing");
     }
+    this.#unconfirmedAnswer = null;
     return confirmedMutation(
       projection.value,
       command,

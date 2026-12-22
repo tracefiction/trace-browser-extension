@@ -3,6 +3,7 @@ import type {
   FinishQualificationCommand,
   LibraryEntryPatch,
   LibraryMutationCommand,
+  ReadEarlier,
   StoryHostKind,
 } from "../extension-core/index.mjs";
 import type { RuntimeMessageSender } from "./browser-platform.mjs";
@@ -84,10 +85,27 @@ function chapterProgress(
   });
 }
 
+function readEarlier(value: unknown, status: CanonicalReaderStatus | undefined): ReadEarlier | null {
+  if (status !== "FINISHED" && status !== "DROPPED") return null;
+  if (!isRecord(value) || Object.keys(value).length !== 1) return null;
+  const thisYear = new Date().getFullYear();
+  const key = Object.hasOwn(value, "year") ? "year" : "beforeYear";
+  const year = value[key];
+  if (
+    !Number.isSafeInteger(year) ||
+    (year as number) < (key === "year" ? 1970 : 1971) ||
+    (year as number) > thisYear
+  ) {
+    return null;
+  }
+  return Object.freeze(key === "year" ? { year: year as number } : { beforeYear: year as number });
+}
+
 function libraryPatch(value: unknown): LibraryEntryPatch | null {
   if (!isRecord(value)) return null;
   const patch: {
     status?: CanonicalReaderStatus;
+    readEarlier?: ReadEarlier;
     progress?: NonNullable<LibraryEntryPatch["progress"]>;
     rating?: number;
     story_snapshot?: NonNullable<LibraryEntryPatch["story_snapshot"]>;
@@ -96,6 +114,11 @@ function libraryPatch(value: unknown): LibraryEntryPatch | null {
     const status = canonicalStatus(value.status);
     if (status === null) return null;
     patch.status = status;
+  }
+  if (Object.hasOwn(value, "readEarlier")) {
+    const answer = readEarlier(value.readEarlier, patch.status);
+    if (answer === null) return null;
+    patch.readEarlier = answer;
   }
   if (Object.hasOwn(value, "progress")) {
     const progress = chapterProgress(value.progress);
@@ -185,12 +208,19 @@ export function libraryMutationCommandFromMessage(
       if (parsed === null) return null;
       progress = parsed;
     }
+    let answer: ReadEarlier | undefined;
+    if (Object.hasOwn(payload, "readEarlier")) {
+      const parsed = readEarlier(payload.readEarlier, status);
+      if (parsed === null) return null;
+      answer = parsed;
+    }
     return Object.freeze({
       kind: "entry_patch",
       ...scope,
       entryId,
       patch: Object.freeze({
         status,
+        ...(answer === undefined ? {} : { readEarlier: answer }),
         ...(progress === undefined ? {} : { progress }),
       }),
     });

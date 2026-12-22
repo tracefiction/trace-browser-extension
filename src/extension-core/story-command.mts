@@ -48,6 +48,7 @@ export interface ConfirmedStorySave {
   readonly entry: LibraryOverlayEntry;
   readonly syncVersion: string;
   readonly summaryKnown?: boolean;
+  readonly askWhenRead?: boolean;
 }
 
 export type StoryCommandFailure =

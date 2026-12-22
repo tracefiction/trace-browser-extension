@@ -54,6 +54,7 @@ function confirmedStorySave(
     entry,
     syncVersion: value.syncVersion,
     ...(typeof value.summary_known === "boolean" ? { summaryKnown: value.summary_known } : {}),
+    ...(typeof value.ask_when_read === "boolean" ? { askWhenRead: value.ask_when_read } : {}),
   });
 }
 

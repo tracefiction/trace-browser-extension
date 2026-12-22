@@ -34,6 +34,8 @@ While you read a story, it notes where you are: the chapter, which paragraph and
 
 It counts the words in each chapter you read, and times how long you spend reading it with the page in front and moving (not idle), to learn your reading pace. Only the counts and times are kept, on your device, and nothing is sent.
 
+When you save a story, Trace may tell the extension to ask when you read it. The extension keeps a note of that on your device: which story, which account and when to stop asking, a day later. It keeps no more than 50 of these. Changing the story's status, finishing it or signing out deletes the note, and one that's run out is deleted the next time the extension looks.
+
 If you save an AO3 search filter, the filter is kept in the extension so you can use it again. When you're signed in, it's also synced to your account so it shows up on your other devices.
 
 The Trace iPhone app's share sheet uses the same reading code. When you share an AO3 or FanFiction.net story page from Safari to Trace, Safari runs it once on that page and gives the story's details to the app, which saves them to your library. On any other page, or a page with a password box (apart from AO3's usual header login form), it gives the app nothing. It doesn't fetch anything or change the page.
