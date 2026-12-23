@@ -3203,7 +3203,8 @@ function traceRefreshPageTokens() {
     var opened = !placed && status === "SAVED" && when
       ? (hasNoStatusYet(entry) ? "Last opened on AO3 " : "Opened chapter 1 · ") + when
       : null;
-    if (!placed && !opened) return null;
+    var read = when && !opened;
+    if (!placed && !opened && !read) return null;
     var percent = null;
     if (placed && typeof chapters.total === "number" && chapters.total > 0) {
       percent = Math.max(0, Math.min(100, Math.round((chapters.current / chapters.total) * 100)));
@@ -3241,8 +3242,8 @@ function traceRefreshPageTokens() {
     var catchup = catchupLabel(entry);
     side.textContent = catchup || (percent == null ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
-    position.appendChild(top);
-    if (placed && when) {
+    if (placed || opened) position.appendChild(top);
+    if (read) {
       var lastRead = document.createElement("div");
       lastRead.className = "when";
       lastRead.setAttribute("data-trace-action-last-read", "1");

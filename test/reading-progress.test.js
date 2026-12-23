@@ -950,5 +950,7 @@ test("the list sheet claims no place for a story at chapter 0", async () => {
     const surface = await listSheetFor(entryFor(status, { current: 0, total: 3 }));
     assert.equal(surface.querySelector("[data-trace-action-position]"), null, status);
     assert.doesNotMatch(surface.textContent, /Chapter [01]\b/, status);
+    const read = await listSheetFor(entryFor(status, undefined, { lastReadAt: new Date().toISOString() }));
+    assert.equal(read.querySelector("[data-trace-action-position]")?.textContent, "Last read today", status);
   }
 });
