@@ -1215,7 +1215,6 @@ export class SessionRuntimeController {
       if (message.type === SESSION_MESSAGE_TYPES.setReaderStatus) {
         const command = libraryMutationCommandFromMessage(message, sender);
         if (command === null) return null;
-        await this.#dropWaitingSaveForManualChange(command);
         return this.#libraryCommandResponse(await this.#executeLibraryMutation(command));
       }
       if (message.type === SESSION_MESSAGE_TYPES.quickAdd) {
@@ -1254,7 +1253,6 @@ export class SessionRuntimeController {
             action,
           );
     }
-    if (libraryCommand !== null) await this.#dropWaitingSaveForManualChange(libraryCommand);
     if (finishCommand !== null && this.#pageBindingIsStale(message.binding)) {
       return this.#finishQualificationResponse(
         { kind: "failed", reason: "stale" },
@@ -1652,6 +1650,16 @@ export class SessionRuntimeController {
       : await this.#projection.read(refresh ? {} : { refresh: false }).catch(() => null);
     if (!accountData?.overlay || !sameAccountScope(accountData.scope, scope)) return null;
     return accountData.overlay.entries;
+  }
+
+  /** Chapter 1's end mustn't push out a later chapter or a finish that's still waiting to be sent. */
+  async #laterReadingWaiting(command: LibraryMutationCommand): Promise<boolean> {
+    if (command.kind !== "entry_patch" || command.onlyFromStart !== true) return false;
+    const scope = this.#service.publicationScope();
+    if (scope === null) return false;
+    const chapter = command.patch.progress?.value ?? 0;
+    return await this.#pendingProgress.waitingPast(scope.accountId, command.workKey, chapter).catch(() => true) ||
+      await this.#pendingFinish.waiting(scope.accountId, command.workKey).catch(() => true);
   }
 
   /** A manual change of a story's progress or status drops its waiting automatic save. */
@@ -2271,6 +2279,8 @@ export class SessionRuntimeController {
   }
 
   async #executeLibraryMutation(command: LibraryMutationCommand): Promise<LibraryMutationResult> {
+    if (await this.#laterReadingWaiting(command)) return Object.freeze({ kind: "failed", reason: "stale" });
+    await this.#dropWaitingSaveForManualChange(command);
     const result = await this.#libraryMutations.execute(command);
     if (result.kind === "confirmed" && command.kind === "entry_patch" && command.patch.status !== undefined) {
       await this.#askWhenRead.forget(command.workKey);

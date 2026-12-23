@@ -325,6 +325,12 @@ export class PendingProgressQueue {
       record.entries.some((entry) => entry.accountId === accountId && entry.workKey === workKey));
   }
 
+  /** Whether a save for a later chapter than this one is waiting. */
+  waitingPast(accountId: string, workKey: string, chapter: number): Promise<boolean> {
+    return this.#read().then((record) => record.entries.some((entry) =>
+      entry.accountId === accountId && entry.workKey === workKey && entry.progress.current > chapter));
+  }
+
   async any(): Promise<boolean> {
     return (await this.#read()).entries.length > 0;
   }
