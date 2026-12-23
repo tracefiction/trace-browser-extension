@@ -3,6 +3,8 @@ import {
   type AuthenticatedEffectResult,
   type AuthenticatedExecutionResult,
   type AuthenticatedStoryCommandPort,
+  type StatusMark,
+  statusMark,
 } from "../extension-core/index.mjs";
 
 const UUID_PATTERN =
@@ -15,6 +17,7 @@ export type StoryMembershipEntry = Readonly<{
   status: string | null;
   readerStatus: string | null;
   canonicalReaderStatus: string | null;
+  statusMark?: StatusMark;
 }>;
 
 export type StoryMembershipOutcome =
@@ -46,10 +49,12 @@ function membershipFrom(value: unknown, expectedWorkKey: string): StoryMembershi
   if (value.membership !== "present" || !isRecord(value.entry)) return invalid;
   const entryId = typeof value.entry_id === "string" ? value.entry_id.trim() : "";
   if (!UUID_PATTERN.test(entryId) || value.entry.entryId !== entryId) return invalid;
+  const mark = statusMark(value.entry.statusMark);
   const entry: StoryMembershipEntry = Object.freeze({
     status: status(value.entry.status),
     readerStatus: status(value.entry.readerStatus),
     canonicalReaderStatus: status(value.entry.canonicalReaderStatus),
+    ...(mark === null ? {} : { statusMark: mark }),
   });
   return entry.status === null && entry.readerStatus === null && entry.canonicalReaderStatus === null
     ? invalid

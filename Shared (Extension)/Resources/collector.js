@@ -3866,7 +3866,8 @@ function storySavedRecordPlace(info) {
 
 function storySavedRecordLabel(info) {
   var place = storySavedRecordPlace(info);
-  return place ? "Saved · " + place : "Saved";
+  var label = storyHasNoStatusYet(info) ? "No status yet" : "Saved";
+  return place ? label + " · " + place : label;
 }
 
 function storyInlineDisplayChapters(info, status) {
@@ -4884,7 +4885,7 @@ function setupChapterOneRead(view, workKey) {
   // Private Browsing: chapter 1 doesn't move the story on its own either.
   if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceSavesNothingHere()) return;
   var entry = view.entry;
-  if (!entry || !entry.entryId || !readerStatusProgressPatch(entry, "READING")) return;
+  if (!entry || !entry.entryId || !chapterOneReadPatch(entry)) return;
   var item = storySheetCurrentItem();
   if (!item || item.ctx !== "story" || (isAO3() && isAo3EntireWorkView())) return;
   var posted = finishQualifyPostedChapterCount(item);
@@ -4907,11 +4908,15 @@ function setupChapterOneRead(view, workKey) {
   if (!state.done) state.cleanup = cleanup;
 }
 
+function chapterOneReadPatch(entry) {
+  return readerStatusProgressPatch(Object.assign({}, entry, { statusMark: undefined }), "READING");
+}
+
 function markChapterOneRead(workKey, state) {
   if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode() || traceSavesNothingHere()) return;
   var view = state.view;
   var entry = view && view.entry;
-  var patch = entry && entry.entryId ? readerStatusProgressPatch(entry, "READING") : null;
+  var patch = entry && entry.entryId ? chapterOneReadPatch(entry) : null;
   if (!patch || !view.hasAuth || !view.canMutate) return;
   state.done = true;
   try {
@@ -5083,13 +5088,13 @@ function traceInlineHandleCss(theme) {
   ].join(";");
 }
 
-function traceStoryHandleDotCss(theme) {
+function traceStoryHandleDotCss(theme, hollow) {
   return [
     "display:inline-block",
     "width:8px",
     "height:8px",
     "border-radius:999px",
-    "background:" + theme.accent,
+    hollow ? "box-shadow:inset 0 0 0 1.25px var(--trace-page-secondary)" : "background:" + theme.accent,
     "flex:0 0 auto",
   ].join(";");
 }
@@ -5340,6 +5345,13 @@ function entryStatus(entry) {
   );
 }
 
+// Brought in from an AO3 History and not given a status yet. Trace keeps it
+// as Saved underneath, and the mark says nobody chose that.
+function storyHasNoStatusYet(entry) {
+  return !!entry && (entry.statusMark === "unset" || entry.statusMark === "unknown") &&
+    entryStatus(entry) === "SAVED";
+}
+
 function storyReadWhenText(entry, now) {
   var time = storyEntrySyncTime(entry && entry.lastReadAt);
   if (time == null) return null;
@@ -5363,7 +5375,8 @@ function storyReadWhenText(entry, now) {
 function storyOpenedPlaceText(entry, now) {
   if (!entry || entryStatus(entry) !== "SAVED" || storySavedRecordPlace(entry)) return null;
   var when = storyReadWhenText(entry, now);
-  return when ? "Opened chapter 1 · " + when : null;
+  if (!when) return null;
+  return (storyHasNoStatusYet(entry) ? "Last opened on AO3 " : "Opened chapter 1 · ") + when;
 }
 
 function storyLastReadText(entry, now) {
@@ -5405,7 +5418,7 @@ function storyHeadline(view) {
   if (storyStatusFailed(view.entry)) return "Update failed";
   if (view.entry && view.entry.hidden) return "Hidden";
   var status = entryStatus(view.entry);
-  if (status) return quickAddStatusLabel(status);
+  if (status) return storyHasNoStatusYet(view.entry) ? "No status yet" : quickAddStatusLabel(status);
   return "Not in Trace";
 }
 
@@ -5562,6 +5575,7 @@ function storyHandlePresentation(view) {
     return {
       kind: "status",
       label: status === "SAVED" ? storySavedRecordLabel(entry) : quickAddStatusLabel(status) || "Saved",
+      noStatusYet: storyHasNoStatusYet(entry),
       place: savedPlace || null,
       theme: TRACE_INLINE_THEMES[status] || TRACE_INLINE_THEMES.muted,
       dot: true,
@@ -5639,7 +5653,7 @@ function applyStoryInlineHandleState(handle, presentation) {
   handle.style.cssText = traceInlineHandleCss(theme);
   var accessible = "Trace: " + ((presentation && presentation.label) || "Story");
   if (presentation && presentation.status === "SAVED") {
-    accessible = "Trace: Saved to your Library";
+    accessible = presentation.noStatusYet ? "Trace: No status yet" : "Trace: Saved to your Library";
     if (presentation.place) {
       accessible += ", " + presentation.place.charAt(0).toLowerCase() + presentation.place.slice(1);
     }
@@ -5671,7 +5685,7 @@ function applyStoryInlineHandleState(handle, presentation) {
   } else if (presentation && presentation.dot) {
     var dot = document.createElement("span");
     dot.setAttribute("aria-hidden", "true");
-    dot.style.cssText = traceStoryHandleDotCss(theme);
+    dot.style.cssText = traceStoryHandleDotCss(theme, presentation.noStatusYet);
     handle.appendChild(dot);
   }
 
@@ -6746,6 +6760,8 @@ function readerStatusAlreadySet(error) {
 }
 
 function readerStatusProgressPatch(entry, nextStatus) {
+  // Picking Reading for a story with no status yet doesn't say which chapter.
+  if (storyHasNoStatusYet(entry)) return null;
   var currentStatus = entryStatus(entry);
   var chapters = entry && entry.chapters;
   if (
@@ -6955,6 +6971,7 @@ function applyOptimisticLibraryEntryPatch(workKey, entry, patch, nextChapters) {
     next.status = legacyReaderStatus(patch.status);
     next.readerStatus = legacyReaderStatus(patch.status);
     next.canonicalReaderStatus = canonicalReaderStatus(patch.status);
+    next.statusMark = undefined;
     next.statusChoicesAvailable = true;
   }
   if (nextChapters) {
@@ -6971,6 +6988,7 @@ function updateOptimisticReaderStatus(workKey, status, chapters, readEarlier) {
     status: legacyReaderStatus(status),
     readerStatus: legacyReaderStatus(status),
     canonicalReaderStatus: canonicalReaderStatus(status),
+    statusMark: undefined,
     statusChoicesAvailable: true,
   });
   if (chapters) next.chapters = chapters;
@@ -7373,11 +7391,12 @@ function appendReaderStatusChoices(actions, view, workKey) {
     choice.type = "button";
     choice.setAttribute(TRACE_STATUS_CHOICE_ATTR, status);
     choice.disabled = entry.__traceStatusPending === true;
-    var selected = entryStatus(entry) === status;
+    var chosen = storyHasNoStatusYet(entry) ? null : entryStatus(entry);
+    var selected = chosen === status;
     choice.className = selected ? "on" : "";
     choice.setAttribute("role", "radio");
     choice.setAttribute("aria-checked", selected ? "true" : "false");
-    choice.tabIndex = selected || (!entryStatus(entry) && status === TRACE_READER_STATUS_CHOICES[0]) ? 0 : -1;
+    choice.tabIndex = selected || (!chosen && status === TRACE_READER_STATUS_CHOICES[0]) ? 0 : -1;
     if (selected) choice.setAttribute("data-trace-status-selected", "1");
     choice.style.cssText = [
       "--sc:" + storyStatusAccent(status),
@@ -8492,7 +8511,7 @@ function renderStorySheet(sheet, view, workKey) {
       progress ||
       storySavedRecordPlace(view.entry) ||
       storyOpenedPlaceText(view.entry) ||
-      "Not started";
+      (storyHasNoStatusYet(view.entry) ? "Opened on AO3" : "Not started");
   }
   positionStatus.textContent = positionPercent == null ? "" : positionPercent + "%";
   positionTop.appendChild(positionValue);

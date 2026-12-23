@@ -269,6 +269,8 @@ function entryPatchSatisfied(entry: LibraryOverlayEntry, patch: LibraryEntryPatc
   ) {
     return false;
   }
+  // A story with no status yet reads as Saved, so picking Saved still has to be sent.
+  if (patch.status === "SAVED" && entry.statusMark !== undefined) return false;
   if (patch.progress !== undefined) {
     if (
       entry.chapters === undefined ||

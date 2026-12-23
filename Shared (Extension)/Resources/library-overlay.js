@@ -1032,7 +1032,8 @@ function traceRefreshPageTokens() {
     btn.setAttribute("data-trace-capacity-blocked", "1");
   }
 
-  function setInlineStatusContent(btn, status) {
+  function setInlineStatusContent(btn, entry) {
+    var status = entryDisplayStatusValue(entry);
     removeWrapChildren(btn);
     var dot = document.createElement("span");
     dot.setAttribute("aria-hidden", "true");
@@ -1040,11 +1041,13 @@ function traceRefreshPageTokens() {
       "width:7px",
       "height:7px",
       "border-radius:999px",
-      "background:" + (STATUS_ACCENT[status] || OVERLAY_TONES.ink3),
+      hasNoStatusYet(entry)
+        ? "box-shadow:inset 0 0 0 1.25px var(--trace-page-secondary)"
+        : "background:" + (STATUS_ACCENT[status] || OVERLAY_TONES.ink3),
       "flex:0 0 auto",
     ].join(";");
     var label = document.createElement("span");
-    label.textContent = statusChoiceLabel(status);
+    label.textContent = entryStatusLabel(entry);
     label.style.cssText = "color:" + OVERLAY_TONES.ink2;
     btn.appendChild(dot);
     btn.appendChild(label);
@@ -2068,6 +2071,7 @@ function traceRefreshPageTokens() {
         status: status,
         readerStatus: readerStatus,
         canonicalReaderStatus: canonicalReaderStatus,
+        statusMark: raw.statusMark === "unset" || raw.statusMark === "unknown" ? raw.statusMark : undefined,
         entryId: typeof raw.entryId === "string" ? raw.entryId : undefined,
         chapters: normalizeChapters(raw.chapters),
         hidden: hidden,
@@ -2197,14 +2201,14 @@ function traceRefreshPageTokens() {
   function statusDisplay(entry) {
     var status = entryDisplayStatusValue(entry);
     if (!status) return null;
-    var label = LABEL[status] || status;
+    var label = entryStatusLabel(entry);
     var suffix = chapterSuffix(status, entry.chapters);
     return label + suffix;
   }
 
   function statusOnlyDisplay(entry) {
     var status = entryDisplayStatusValue(entry);
-    return status ? statusChoiceLabel(status) : null;
+    return status ? entryStatusLabel(entry) : null;
   }
 
   function alreadySetStatus(error) {
@@ -2258,6 +2262,16 @@ function traceRefreshPageTokens() {
       normalizeCanonicalReaderStatus(entry && entry.canonicalReaderStatus) ||
       normalizeCanonicalReaderStatus(entryStatusValue(entry))
     );
+  }
+
+  // Brought in from an AO3 History and not given a status yet. Trace keeps it
+  // as Saved underneath, and the mark says nobody chose that.
+  function hasNoStatusYet(entry) {
+    return !!(entry && entry.statusMark) && entryDisplayStatusValue(entry) === "SAVED";
+  }
+
+  function entryStatusLabel(entry) {
+    return hasNoStatusYet(entry) ? "No status yet" : statusChoiceLabel(entryDisplayStatusValue(entry));
   }
 
   function statusChoiceLabel(status) {
@@ -2337,7 +2351,7 @@ function traceRefreshPageTokens() {
     }
     var status = entryDisplayStatusValue(entry);
     if (!status) return lensHeadline(entry);
-    var parts = [statusChoiceLabel(status) + progressClause(status, entry.chapters)];
+    var parts = [entryStatusLabel(entry) + progressClause(status, entry.chapters)];
     var count = newChapterCountValue(entry);
     if (count > 0) parts.push(newChaptersSpoken(count));
     var mark = entry.workMark;
@@ -2385,6 +2399,8 @@ function traceRefreshPageTokens() {
   }
 
   function readerStatusProgressPatch(entry, nextStatus) {
+    // Picking Reading for a story with no status yet doesn't say which chapter.
+    if (hasNoStatusYet(entry)) return null;
     var currentStatus = entryDisplayStatusValue(entry);
     var chapters = entry && entry.chapters;
     if (
@@ -3190,7 +3206,9 @@ function traceRefreshPageTokens() {
     );
     var when = surfaceReadWhenText(entry);
     // A Saved story Trace saw opened: "Opened chapter 1 · today", never "Not started".
-    var opened = !placed && status === "SAVED" && when ? "Opened chapter 1 · " + when : null;
+    var opened = !placed && status === "SAVED" && when
+      ? (hasNoStatusYet(entry) ? "Last opened on AO3 " : "Opened chapter 1 · ") + when
+      : null;
     if (!placed && !opened) return null;
     var percent = null;
     if (placed && typeof chapters.total === "number" && chapters.total > 0) {
@@ -3678,15 +3696,21 @@ function traceRefreshPageTokens() {
       row.setAttribute("aria-describedby", "trace-listing-status-error");
     }
     row.style.cssText = "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px";
+    // Once a pick is saved, the story has a status.
+    var redraw = function () {
+      if (!entry.__traceStatusPending && !entry.__traceStatusError) delete entry.statusMark;
+      rerender();
+    };
     MANAGEMENT_STATUS_CHOICES.forEach(function (status) {
       var choice = document.createElement("button");
       choice.type = "button";
       choice.setAttribute("data-trace-status-choice", status);
       choice.disabled = entry.__traceStatusPending === true;
-      var selected = entryDisplayStatusValue(entry) === status;
+      var chosen = hasNoStatusYet(entry) ? null : entryDisplayStatusValue(entry);
+      var selected = chosen === status;
       choice.setAttribute("role", "radio");
       choice.setAttribute("aria-checked", selected ? "true" : "false");
-      choice.tabIndex = selected || (!entryDisplayStatusValue(entry) && status === MANAGEMENT_STATUS_CHOICES[0]) ? 0 : -1;
+      choice.tabIndex = selected || (!chosen && status === MANAGEMENT_STATUS_CHOICES[0]) ? 0 : -1;
       if (selected) choice.setAttribute("data-trace-status-selected", "1");
       choice.style.cssText = statusChoiceStyle(status, selected);
       var dot = document.createElement("span");
@@ -3699,7 +3723,7 @@ function traceRefreshPageTokens() {
       ].join(";");
       choice.appendChild(dot);
       choice.appendChild(document.createTextNode(statusControlChoiceLabel(status)));
-      bindStatusChoice(choice, entry, workKey, status, rerender, refreshSurface);
+      bindStatusChoice(choice, entry, workKey, status, redraw, refreshSurface);
       row.appendChild(choice);
     });
     row.addEventListener("keydown", function (event) {
@@ -3880,7 +3904,7 @@ function traceRefreshPageTokens() {
     var status = entryDisplayStatusValue(entry);
     appendStatusControls(body, entry, workKey, rerender, showActions, refreshSurface);
     if (status && (!showActions || !(entry && entry.entryId))) {
-      body.appendChild(surfaceRowEl("Reading status", statusChoiceLabel(status), false));
+      body.appendChild(surfaceRowEl("Reading status", entryStatusLabel(entry), false));
     }
     var position = status ? surfacePositionBlock(entry) : null;
     if (position) {
@@ -3995,7 +4019,7 @@ function traceRefreshPageTokens() {
         "width:7px",
         "height:7px",
         "border-radius:999px",
-        "background:" + dotColor,
+        hasNoStatusYet(entry) ? "box-shadow:inset 0 0 0 1.25px var(--trace-page-secondary)" : "background:" + dotColor,
         "flex:0 0 auto",
       ].join(";");
       btn.appendChild(dot);
@@ -4704,7 +4728,7 @@ function traceRefreshPageTokens() {
               "white-space:nowrap",
               "vertical-align:middle",
             ].join(";");
-            setInlineStatusContent(btn, entryDisplayStatusValue(confirmedEntry) || "SAVED");
+            setInlineStatusContent(btn, confirmedEntry);
             btn.title = "In your Library";
             btn.disabled = true;
             scheduleRun(250);

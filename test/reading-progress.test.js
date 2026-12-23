@@ -728,6 +728,35 @@ test("the sheet says when a Saved story was opened, never Not started", () => {
   assert.equal(position.querySelector("[data-trace-story-last-read]"), null, "the when is said once");
 });
 
+test("the sheet says when a story with no status yet was last opened on AO3", () => {
+  const threeWeeksAgo = new Date();
+  threeWeeksAgo.setHours(12, 0, 0, 0);
+  threeWeeksAgo.setDate(threeWeeksAgo.getDate() - 21);
+  for (const [extra, place] of [
+    [{ lastReadAt: threeWeeksAgo.toISOString() }, "Last opened on AO3 3 weeks ago"],
+    [{}, "Opened on AO3"],
+  ]) {
+    const page = chapterPage(1, {
+      posted: 3,
+      entry: entryFor("SAVED", { current: 0, total: 3 }, { statusMark: "unset", ...extra }),
+      store: { prefAutoTrackEnabled: false },
+    });
+    assert.match(page.handle().textContent, /^No status yet$/);
+    assert.equal(page.handle().getAttribute("aria-label"), "Trace: No status yet");
+    const position = sheetPosition(page);
+    assert.equal(position.querySelector(".chap").textContent, place);
+    assert.doesNotMatch(position.textContent, /chapter 1|Not started/i);
+    const choices = [...page.document.querySelectorAll("[data-trace-story-sheet] [data-trace-status-choices] [role='radio']")];
+    assert.equal(choices.length, 6);
+    assert.equal(choices.some((choice) => choice.getAttribute("aria-checked") === "true"), false);
+    assert.deepEqual(choices.map((choice) => choice.tabIndex), [0, -1, -1, -1, -1, -1]);
+    choices[1].click();
+    const [sent] = page.ofType("TRACE_SET_READER_STATUS");
+    assert.equal(sent.payload.status, "READING");
+    assert.equal("progress" in sent.payload, false, "no chapter was given");
+  }
+});
+
 test("the sheet shows Last read for a Saved story with a chapter", () => {
   const page = chapterPage(1, {
     posted: 12,

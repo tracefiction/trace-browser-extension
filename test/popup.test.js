@@ -3544,6 +3544,36 @@ test("auto-save-off quick save sends once and auto-save toggle persists", async 
   assert.equal(h.document.getElementById("pref-auto-track").checked, true);
 });
 
+test("popup says No status yet and picks nothing", async () => {
+  for (const [index, status, label] of [[0, "SAVED", "Saved"], [1, "READING", "Reading"]]) {
+    const h = createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
+      earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
+      storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 5000 } },
+      sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true },
+      popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
+        activeTab: { kind: "supported_story", site: "ao3", canImport: true },
+        activeWork: { status: "saved", entry: { entryId: "00000000-0000-4000-8000-000000000123",
+          status: "PLANNING", canonicalReaderStatus: "SAVED", statusMark: "unset", chapters: { current: 0, total: 12 } } },
+        autoTrackEnabled: true } });
+    for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+    const control = h.document.getElementById("popup-earned-status-control");
+    assert.equal(control.textContent, "No status yet");
+    assert.equal(control.getAttribute("aria-label"), "Reading status: No status yet");
+    assert.equal(control.querySelector(".popup-earned-record-dot").dataset.status, "UNSET");
+    control.click();
+    const items = [...h.document.querySelectorAll("#popup-earned-status-menu button")];
+    assert.equal(items.some((item) => item.getAttribute("aria-checked") === "true"), false);
+    assert.deepEqual(items.map((item) => item.tabIndex), [0, -1, -1, -1, -1, -1]);
+    items[index].click();
+    for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+    const { message } = h.tabMessages.find((sent) => sent.message.type === "TRACE_POPUP_SET_READER_STATUS");
+    assert.equal(message.status, status);
+    assert.equal(message.entry.chapters, undefined, "no chapter was given");
+    assert.equal(control.getAttribute("aria-label"), `Reading status: ${label}`);
+    assert.equal(h.document.getElementById("popup-earned-progress").hidden, true);
+  }
+});
+
 test("status menu and Settings work without direct tab access", async () => {
   const h = createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
     earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],

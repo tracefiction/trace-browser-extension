@@ -1755,6 +1755,50 @@ test("library-overlay Planning to Reading sends chapter 1", async () => {
   assert.doesNotMatch(wrapText, /Reading\s*0\/17/i);
 });
 
+test("library-overlay says No status yet until one is picked", async () => {
+  const entryId = "00000000-0000-4000-8000-000000012349";
+  const threeWeeksAgo = new Date();
+  threeWeeksAgo.setHours(12, 0, 0, 0);
+  threeWeeksAgo.setDate(threeWeeksAgo.getDate() - 21);
+  for (const status of ["SAVED", "READING"]) {
+    const messages = [];
+    const window = await renderOverlayListing({
+      html:
+        "<!doctype html><html><body><ol><li class='work blurb group'><h4 class='heading'><a href='/works/99812349'>Sample Work</a></h4></li></ol></body></html>",
+      cache: {
+        entries: {
+          "ao3:99812349": {
+            status: "PLANNING",
+            readerStatus: "PLANNING",
+            canonicalReaderStatus: "SAVED",
+            statusMark: "unset",
+            entryId,
+            chapters: { current: 0, total: 12 },
+            lastReadAt: threeWeeksAgo.toISOString(),
+          },
+        },
+        syncVersion: "v-no-status-yet",
+      },
+      sendMessage(msg, cb) {
+        messages.push(msg);
+        if (typeof cb === "function") cb({ ok: true, entryId, status: msg.payload.status });
+      },
+    });
+
+    const { lens, surface } = openTraceLens(window);
+    assert.equal(lens.textContent, "No status yet");
+    assert.match(lens.getAttribute("aria-label"), /No status yet/);
+    assert.equal(surface.querySelector("[data-trace-action-position] .chap").textContent, "Last opened on AO3 3 weeks ago");
+    assert.equal(surface.querySelector("[data-trace-status-selected]"), null);
+    const pick = surface.querySelector(`[data-trace-status-choice='${status}']`);
+    pick.click();
+    await sleep(20);
+    const sent = messages.find((message) => message.type === "TRACE_SET_READER_STATUS");
+    assert.deepEqual({ ...sent.payload }, { workKey: "ao3:99812349", entryId, status });
+    assert.doesNotMatch(window.document.querySelector("[data-trace-library-lens]").textContent, /No status yet/);
+  }
+});
+
 test("library-overlay collapses hidden entries", async () => {
   const window = await renderOverlayListing({
     html:

@@ -75,6 +75,16 @@ test("a bad last-read date drops only that field", () => {
   }
 });
 
+test("a story with no status yet keeps its mark, and an unknown mark drops only that field", () => {
+  for (const [sent, kept] of [["unset", "unset"], ["unknown", "unknown"], ["later", undefined], [null, undefined], [undefined, undefined]]) {
+    const parsed = parseAccountData(validRoot({
+      overlay: { ...validRoot().overlay, entries: { "ao3:99800123": { status: "PLANNING", statusMark: sent } } },
+    }));
+    assert.equal(parsed.kind, "valid");
+    assert.equal(parsed.value.overlay.entries["ao3:99800123"].statusMark, kept);
+  }
+});
+
 test("summary keeps the Free Library size once reported", () => {
   const without = parseAccountData(validRoot());
   assert.equal(without.kind, "valid");

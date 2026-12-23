@@ -185,6 +185,27 @@ test("already-satisfied patch is confirmed without a write", async () => {
   assert.equal(h.calls.mutate, 0);
 });
 
+test("Saved is sent for a story with no status yet", async () => {
+  const command = { ...patchCommand, patch: { status: "SAVED" } };
+  const h = harness({ projections: [
+    { kind: "value", value: accountData({ ...savedEntry, statusMark: "unset" }) },
+    { kind: "value", value: accountData(savedEntry) },
+  ] });
+  const sent = [];
+  h.ports.api.mutate = async (_credential, mutation) => {
+    sent.push(mutation.patch);
+    return { kind: "success", value: { kind: "accepted" } };
+  };
+  const result = await new LibraryMutationService(h.ports).execute(command);
+  assert.equal(result.kind, "confirmed");
+  assert.equal(result.source, "mutation");
+  assert.deepEqual(sent, [{ status: "SAVED" }]);
+
+  const saved = harness({ projections: [{ kind: "value", value: accountData(savedEntry) }] });
+  assert.equal((await new LibraryMutationService(saved.ports).execute(command)).source, "preflight");
+  assert.equal(saved.calls.mutate, 0);
+});
+
 test("accepted patch waits for a fresh library read", async () => {
   const h = harness();
   const result = await new LibraryMutationService(h.ports).execute(patchCommand);
