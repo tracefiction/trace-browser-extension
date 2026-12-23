@@ -2092,13 +2092,7 @@ function traceRefreshPageTokens() {
 
   function chaptersForStatusDisplay(status, chapters) {
     if (!chapters || typeof chapters.current !== "number") return chapters;
-    if (status === "READING" && chapters.current <= 0) {
-      return {
-        current: 1,
-        total: chapters.total == null ? null : chapters.total,
-      };
-    }
-    return chapters;
+    return status === "SAVED" || chapters.current > 0 ? chapters : null;
   }
 
   function chapterSuffix(status, chapters) {

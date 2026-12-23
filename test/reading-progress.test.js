@@ -847,3 +847,30 @@ test("the list sheet claims no place for a Saved story never opened", async () =
   assert.equal(surface.querySelector("[data-trace-action-position]"), null);
   assert.doesNotMatch(surface.textContent, /Chapter 0/);
 });
+test("the sheet claims no place when Trace doesn't know the chapter", () => {
+  const at = (status, chapters, extra) => {
+    const page = chapterPage(1, {
+      posted: 3, entry: entryFor(status, chapters, extra), store: { prefAutoTrackEnabled: false },
+    });
+    assert.doesNotMatch(page.handle().textContent, /\d/, status);
+    page.handle().click();
+    const sheet = page.document.querySelector("[data-trace-story-sheet]");
+    assert.doesNotMatch(sheet.textContent, /Not started|Chapter [01]\b|\d%/, status);
+    return sheet.querySelector("[data-trace-story-position]");
+  };
+  for (const status of ["READING", "PAUSED", "DROPPED", "CAUGHT_UP", "FINISHED"]) {
+    assert.equal(at(status, undefined, { catchupState: "UNKNOWN", newChapterCount: 0 }), null, status);
+    assert.equal(at(status, { current: 0, total: 3 }), null, status);
+    const read = at(status, undefined, { catchupState: "UNKNOWN", lastReadAt: new Date().toISOString() });
+    assert.equal(read.textContent, "Last read today", status);
+  }
+});
+
+
+test("the list sheet claims no place for a story at chapter 0", async () => {
+  for (const status of ["READING", "PAUSED", "DROPPED"]) {
+    const surface = await listSheetFor(entryFor(status, { current: 0, total: 3 }));
+    assert.equal(surface.querySelector("[data-trace-action-position]"), null, status);
+    assert.doesNotMatch(surface.textContent, /Chapter [01]\b/, status);
+  }
+});

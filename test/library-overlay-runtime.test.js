@@ -1760,7 +1760,7 @@ test("library-overlay says No status yet until one is picked", async () => {
   const threeWeeksAgo = new Date();
   threeWeeksAgo.setHours(12, 0, 0, 0);
   threeWeeksAgo.setDate(threeWeeksAgo.getDate() - 21);
-  for (const status of ["SAVED", "READING"]) {
+  for (const [status, label] of [["SAVED", "Saved"], ["READING", "Reading"], ["DROPPED", "Dropped"]]) {
     const messages = [];
     const window = await renderOverlayListing({
       html:
@@ -1795,7 +1795,9 @@ test("library-overlay says No status yet until one is picked", async () => {
     await sleep(20);
     const sent = messages.find((message) => message.type === "TRACE_SET_READER_STATUS");
     assert.deepEqual({ ...sent.payload }, { workKey: "ao3:99812349", entryId, status });
-    assert.doesNotMatch(window.document.querySelector("[data-trace-library-lens]").textContent, /No status yet/);
+    const picked = window.document.querySelector("[data-trace-library-lens]");
+    assert.equal(picked.textContent, label);
+    assert.doesNotMatch(picked.getAttribute("aria-label"), /chapter/);
   }
 });
 

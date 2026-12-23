@@ -1227,9 +1227,14 @@ function mergeStoryOverlayEntries(cachedEntry, optimisticEntry, cacheSyncVersion
         (equalChapterCacheTime == null ||
           equalChapterOptimisticTime > equalChapterCacheTime);
     }
-  } else if (optimisticCurrent != null && cachedCurrent == null) {
+  } else if (
+    optimisticCurrent != null &&
+    cachedCurrent == null &&
+    (optimisticCurrent > 0 || !entryStatus(cachedEntry) || entryStatus(cachedEntry) === "SAVED")
+  ) {
     optimisticIsFresher = true;
-  } else if (optimisticCurrent === cachedCurrent) {
+  } else if (cachedCurrent == null) {
+    // Trace sends no chapter for a story that's at 0 and isn't Saved.
     var cacheTime = storyEntrySyncTime(cacheSyncVersion);
     var optimisticTime = storyEntrySyncTime(optimisticEntry.__traceSyncVersion);
     optimisticIsFresher =
@@ -3810,13 +3815,7 @@ function displayChaptersForStatus(status, chapters) {
   if (!chapters || typeof chapters.current !== "number") return chapters;
   var canonical = canonicalReaderStatus(status);
   if (canonical === "SAVED") return null;
-  if (canonical === "READING" && chapters.current <= 0) {
-    return {
-      current: 1,
-      total: chapters.total == null ? null : chapters.total,
-    };
-  }
-  return chapters;
+  return chapters.current > 0 ? chapters : null;
 }
 
 function quickAddStatusDisplay(info) {
@@ -8491,6 +8490,7 @@ function renderStorySheet(sheet, view, workKey) {
   positionTop.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
   var positionValue = document.createElement("span");
   positionValue.className = "chap";
+  var placeUnknown = !!status && status !== "SAVED" && !chapters;
   positionValue.style.cssText = "font:500 calc(15px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);font-variant-numeric:tabular-nums";
   var positionSmall = document.createElement("span");
   positionSmall.className = "sm";
@@ -8511,12 +8511,12 @@ function renderStorySheet(sheet, view, workKey) {
       progress ||
       storySavedRecordPlace(view.entry) ||
       storyOpenedPlaceText(view.entry) ||
-      (storyHasNoStatusYet(view.entry) ? "Opened on AO3" : "Not started");
+      (storyHasNoStatusYet(view.entry) ? "Opened on AO3" : placeUnknown ? "" : "Not started");
   }
   positionStatus.textContent = positionPercent == null ? "" : positionPercent + "%";
   positionTop.appendChild(positionValue);
   if (positionStatus.textContent) positionTop.appendChild(positionStatus);
-  position.appendChild(positionTop);
+  if (positionTop.textContent) position.appendChild(positionTop);
   var lastRead = storyLastReadText(view.entry);
   if (lastRead) {
     var positionWhen = document.createElement("div");
@@ -8551,8 +8551,8 @@ function renderStorySheet(sheet, view, workKey) {
     jumpLink.style.cssText = storySheetPrimaryButtonCss() + ";align-self:flex-start;justify-self:start;margin:-4px 0 -8px -8px;font-weight:600";
     position.appendChild(jumpLink);
   }
-  body.appendChild(position);
-  traceReadingDecoratePosition(position, workKey);
+  if (position.childNodes.length) body.appendChild(position);
+  if (!placeUnknown) traceReadingDecoratePosition(position, workKey);
   appendStoryWorkMark(body, view.entry);
   appendStoryCatchupAction(body, view, workKey);
 
