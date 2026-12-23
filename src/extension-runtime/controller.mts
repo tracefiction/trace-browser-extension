@@ -1215,6 +1215,8 @@ export class SessionRuntimeController {
       if (message.type === SESSION_MESSAGE_TYPES.setReaderStatus) {
         const command = libraryMutationCommandFromMessage(message, sender);
         if (command === null) return null;
+        if (await this.#laterReadingWaiting(command)) return this.#libraryCommandResponse({ kind: "failed", reason: "stale" });
+        await this.#dropWaitingSaveForManualChange(command);
         return this.#libraryCommandResponse(await this.#executeLibraryMutation(command));
       }
       if (message.type === SESSION_MESSAGE_TYPES.quickAdd) {
@@ -1252,6 +1254,12 @@ export class SessionRuntimeController {
             { kind: "failed", reason },
             action,
           );
+    }
+    if (libraryCommand !== null) {
+      if (await this.#laterReadingWaiting(libraryCommand)) {
+        return this.#libraryCommandResponse({ kind: "failed", reason: "stale" }, action);
+      }
+      await this.#dropWaitingSaveForManualChange(libraryCommand);
     }
     if (finishCommand !== null && this.#pageBindingIsStale(message.binding)) {
       return this.#finishQualificationResponse(
@@ -2279,8 +2287,6 @@ export class SessionRuntimeController {
   }
 
   async #executeLibraryMutation(command: LibraryMutationCommand): Promise<LibraryMutationResult> {
-    if (await this.#laterReadingWaiting(command)) return Object.freeze({ kind: "failed", reason: "stale" });
-    await this.#dropWaitingSaveForManualChange(command);
     const result = await this.#libraryMutations.execute(command);
     if (result.kind === "confirmed" && command.kind === "entry_patch" && command.patch.status !== undefined) {
       await this.#askWhenRead.forget(command.workKey);
