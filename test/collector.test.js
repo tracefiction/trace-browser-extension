@@ -2445,6 +2445,58 @@ test("iOS story label points to the app until linked", async () => {
   assert.doesNotMatch(handle.textContent || "", /^Connect$/);
 });
 
+const IPHONE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
+
+function useIphoneUserAgent(dom) {
+  Object.defineProperty(dom.window.navigator, "userAgent", { value: IPHONE_USER_AGENT, configurable: true });
+}
+
+function heldSignInHarness(snapshot) {
+  return createStoryAutoTrackPendingHarness({
+    sessionMode: "kernel",
+    store: { prefAutoTrackEnabled: false },
+    pendingFirstStoryResponse: { ok: true, url: "" },
+    mutateDom: useIphoneUserAgent,
+    projectionResponse() {
+      return { ok: true, snapshot, projection: { entries: {}, workPreferences: {}, syncVersion: null } };
+    },
+  });
+}
+
+test("iOS story label shows Checking while a held sign-in is retried", async () => {
+  const h = heldSignInHarness({
+    state: "degraded", reason: "verification_unavailable", canExecuteAuthenticated: false, retrying: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const handle = h.dom.window.document.querySelector("[data-trace-story-handle]");
+  assert.match(handle.textContent || "", /Checking…/);
+  assert.doesNotMatch(handle.textContent || "", /Finish setup|Connect/);
+  handle.click();
+  const sheet = h.dom.window.document.querySelector("[data-trace-story-sheet]");
+  assert.match(sheet.textContent || "", /updates by itself/);
+  assert.equal(sheet.querySelector("[data-trace-open-trace]"), null);
+  assert.equal(sheet.querySelector("[data-trace-story-retry]"), null);
+});
+
+test("iOS story label offers Try again, not setup, when a held sign-in can't be checked", async () => {
+  const h = heldSignInHarness({
+    state: "degraded", reason: "verification_unavailable", canExecuteAuthenticated: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const handle = h.dom.window.document.querySelector("[data-trace-story-handle]");
+  assert.match(handle.textContent || "", /Try again/);
+  assert.doesNotMatch(handle.textContent || "", /Finish setup|Connect/);
+  handle.click();
+  const sheet = h.dom.window.document.querySelector("[data-trace-story-sheet]");
+  assert.match(sheet.textContent || "", /couldn’t reach your Library/);
+  assert.equal(sheet.querySelector("[data-trace-open-trace]"), null);
+  const reads = () => h.sent.filter((message) => message.type === "TRACE_ACCOUNT_PROJECTION_GET").length;
+  const before = reads();
+  sheet.querySelector("[data-trace-story-retry]").click();
+  assert.equal(reads(), before + 1);
+});
+
 test("a failed pre-link save retries when the reader returns", async () => {
   const harness = createStoryAutoTrackPendingHarness({ holdAutoTrack: true });
   const autoTracks = () => harness.sent.filter((message) => message.type === "TRACE_AUTO_TRACK").length;

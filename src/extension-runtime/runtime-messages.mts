@@ -67,6 +67,8 @@ export type PublicSessionSnapshot = Pick<
   "state" | "reason" | "canExecuteAuthenticated"
 > & {
   readonly neverConnected?: true;
+  /** Present while a degraded session has an automatic retry coming. */
+  readonly retrying?: true;
 };
 
 export interface PublicWorkState {
@@ -234,7 +236,7 @@ export const PAGE_BINDING_PATTERN = /^[0-9a-z]{1,12}\.[0-9a-z]{1,8}$/;
 
 export function toPublicSessionSnapshot(
   snapshot: SessionSnapshot,
-  options: { readonly hasVerifiedAccount?: boolean } = {},
+  options: { readonly hasVerifiedAccount?: boolean; readonly retryPending?: boolean } = {},
 ): PublicSessionSnapshot {
   return Object.freeze({
     state: snapshot.state,
@@ -242,6 +244,9 @@ export function toPublicSessionSnapshot(
     canExecuteAuthenticated: snapshot.canExecuteAuthenticated,
     ...(snapshot.state === "reconnect_required" && options.hasVerifiedAccount === false
       ? { neverConnected: true as const }
+      : {}),
+    ...(snapshot.state === "degraded" && options.retryPending === true
+      ? { retrying: true as const }
       : {}),
   });
 }

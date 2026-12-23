@@ -1140,6 +1140,9 @@ function traceRefreshPageTokens() {
   function shouldShowConnectNotice(authState, hasAuth) {
     var state = authState && authState.state ? authState.state : hasAuth ? "connected" : "signed_out";
     if (state === "upgrade_required") return false;
+    // On iPhone and iPad these still hold the app's sign-in; the story handle
+    // says Trace can't be reached, and the page redraws once it can.
+    if (!hasAuth && isIosSafari() && (state === "degraded" || state === "verifying")) return false;
     if (state === "connected" && hasAuth) return false;
     return state === "signed_out" || state === "reconnect_required" || state === "error" || !hasAuth;
   }

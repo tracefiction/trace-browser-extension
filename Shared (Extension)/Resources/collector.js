@@ -2230,6 +2230,7 @@ function clearStoryAuthError(workKey) {
 }
 
 function requestStoryAuthRefreshOnResume(workKey) {
+  heldSignInRecheckSpent = false;
   if (KERNEL_SESSION_ACTIVE) return;
   if (!storyAuthRecoveryNeeded || storyAuthRefreshInFlight) return;
   var now = Date.now();
@@ -5385,8 +5386,20 @@ function needsReconnect(authState) {
   return Boolean(authState && authState.state === "reconnect_required" && authState.neverConnected !== true);
 }
 
+// On iPhone and iPad a degraded or verifying session still holds the app's
+// sign-in, often just after Safari comes back to the front.
+function heldSignIn(view) {
+  var state = view.authState && view.authState.state;
+  return !view.hasAuth && traceIsIosSafari() && (state === "degraded" || state === "verifying");
+}
+
+function heldSignInChecking(authState) {
+  return Boolean(authState) && traceIsIosSafari() &&
+    (authState.state === "verifying" || (authState.state === "degraded" && authState.retrying === true));
+}
+
 function awaitingAppLink(view) {
-  return !view.hasAuth && traceIsIosSafari() &&
+  return !view.hasAuth && traceIsIosSafari() && !heldSignIn(view) &&
     !(view.authState && (view.authState.state === "reconnect_required" || view.authState.state === "error"));
 }
 
@@ -5395,6 +5408,7 @@ function storyStatusFailed(entry) {
 }
 
 function storyHeadline(view) {
+  if (heldSignIn(view)) return heldSignInChecking(view.authState) ? "Checking Trace…" : "Can’t reach Trace";
   if (awaitingAppLink(view)) return "Finish setup in the Trace app";
   if (!view.hasAuth) {
     if (needsReconnect(view.authState)) return "Reconnect Trace";
@@ -5417,6 +5431,11 @@ function storyPrivateBrowsingLine(entry) {
 }
 
 function storyCaption(view) {
+  if (heldSignIn(view)) {
+    return heldSignInChecking(view.authState)
+      ? "Checking your Trace sign-in. This page updates by itself."
+      : "Trace couldn’t reach your Library just now. You can keep reading, and it tries again when you come back to this page.";
+  }
   if (awaitingAppLink(view)) {
     return "Open Trace and finish Safari setup there, signing in first if asked. Then come back; nothing has been saved yet.";
   }
@@ -5450,6 +5469,7 @@ function storyCaption(view) {
 }
 
 function handleDisplay(view) {
+  if (heldSignIn(view)) return heldSignInChecking(view.authState) ? "Checking…" : "Try again";
   if (awaitingAppLink(view)) return "Finish setup in Trace";
   if (!view.hasAuth) {
     if (needsReconnect(view.authState)) return "Reconnect Trace";
@@ -8350,7 +8370,19 @@ function renderStorySheet(sheet, view, workKey) {
     var connectOpen = document.createElement("a");
     connectOpen.className = "x-pbtn x-pbtn-primary";
     connectOpen.setAttribute("data-trace-open-trace", "1");
-    if (!awaitingAppLink(view) && storyUsesArchiveConnect() &&
+    if (heldSignIn(view)) {
+      connectOpen = document.createElement("button");
+      connectOpen.type = "button";
+      connectOpen.className = "x-pbtn x-pbtn-primary";
+      connectOpen.setAttribute("data-trace-story-retry", "1");
+      connectOpen.textContent = "Try again";
+      connectOpen.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        heldSignInRecheckSpent = false;
+        renderQuickAddButton(workKey);
+      });
+    } else if (!awaitingAppLink(view) && storyUsesArchiveConnect() &&
         !(view.authState && view.authState.state === "error")) {
       connectOpen = document.createElement("button");
       connectOpen.type = "button";
@@ -8379,7 +8411,7 @@ function renderStorySheet(sheet, view, workKey) {
     if (connectOpen.tagName === "A") bindTraceOpenLink(connectOpen);
     connect.appendChild(connectTitle);
     connect.appendChild(connectCopy);
-    connect.appendChild(connectOpen);
+    if (!heldSignInChecking(view.authState)) connect.appendChild(connectOpen);
     sheet.appendChild(connect);
     description.textContent = connectCopy.textContent;
     applySheetVisibility(sheet, wasOpen);
@@ -9762,6 +9794,20 @@ function renderKernelProjectionUnavailable(workKey, anchor) {
 }
 
 var storyArrivalState = { workKey: null, knownAtLoad: null, emphasized: false };
+// One quiet recheck per return to the page if the background's retries stop
+// without settling; after that the handle offers Try again.
+var HELD_SIGN_IN_RECHECK_MS = 15000;
+var heldSignInRecheckSpent = false;
+var heldSignInRecheckTimer = null;
+
+function scheduleHeldSignInRecheck(workKey) {
+  if (heldSignInRecheckTimer !== null) return;
+  heldSignInRecheckTimer = setTimeout(function () {
+    heldSignInRecheckTimer = null;
+    heldSignInRecheckSpent = true;
+    renderQuickAddButton(workKey);
+  }, HELD_SIGN_IN_RECHECK_MS);
+}
 
 function noteStoryProjection(workKey, projection) {
   var entries = projection && projection.entries ? projection.entries : {};
@@ -9831,6 +9877,13 @@ function renderQuickAddButton(workKey, projectionAttempt) {
         }
         clearKernelProjectionRetry(workKey);
         var snapshot = response.snapshot || { state: "signed_out" };
+        if (heldSignInChecking(snapshot)) {
+          if (heldSignInRecheckSpent) {
+            snapshot = Object.assign({}, snapshot, { state: "degraded", retrying: false });
+          } else {
+            scheduleHeldSignInRecheck(workKey);
+          }
+        }
         if (snapshot.state !== "connected" && storyArrivalState.workKey !== workKey) {
           storyArrivalState = { workKey: workKey, knownAtLoad: false, emphasized: false };
         }
