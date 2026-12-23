@@ -34,6 +34,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - The story sheet and the sheet in story lists carry the small Trace mark too. The list sheet opens on the story's title, like the story sheet, so the chosen status no longer shows a second focus ring. With increased contrast on, the AO3 History bar's grey text is darker and its grey button and × get an outline. The × on **Where you stopped** and on the **Fold what I've read** offer is easier to tap, without looking any different. If you switch Trace accounts while a chapter you jumped ahead to is waiting to count, that page can still update your chapter.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 - When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
+- In Chrome and Edge, the store and your list of extensions now show Trace as **Trace: Fanfiction Reading Tracker for AO3 and FanFiction.net**. The toolbar button still says **Trace**.
 
 ## 1.0.13
 
