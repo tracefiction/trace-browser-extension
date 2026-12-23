@@ -175,8 +175,8 @@ test("reads the fixture History page, dates and row counts", () => {
   assert.equal(read.works.find((w) => w.id === "99000004").visits, 1204);
   const later = read.works.find((w) => w.id === "99000003");
   assert.equal(later.later, true);
-  assert.equal(later.lastVisited, null, "a work marked for later carries no visit");
-  assert.equal(later.visits, null);
+  assert.equal(later.lastVisited, null, "the day on a row marked for later is when it was marked");
+  assert.equal(later.visits, 2);
   assert.deepEqual(read.works.filter((w) => w.later).map((w) => w.id), ["99000009", "99000003"]);
 });
 
