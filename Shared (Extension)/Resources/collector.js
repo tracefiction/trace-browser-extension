@@ -4884,7 +4884,7 @@ function setupChapterOneRead(view, workKey) {
   // Private Browsing: chapter 1 doesn't move the story on its own either.
   if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceSavesNothingHere()) return;
   var entry = view.entry;
-  if (!entry || !entry.entryId || !chapterOneReadPatch(entry)) return;
+  if (!entry || !entry.entryId || !chapterOneReadPatch(entry, null)) return;
   var item = storySheetCurrentItem();
   if (!item || item.ctx !== "story" || (isAO3() && isAo3EntireWorkView())) return;
   var posted = finishQualifyPostedChapterCount(item);
@@ -4892,7 +4892,7 @@ function setupChapterOneRead(view, workKey) {
   if (!window.TraceFinishQualify || typeof window.TraceFinishQualify.onReachEnd !== "function") return;
   var bodyEl = finishQualifyBodyElement();
   if (!bodyEl) return;
-  state = { view: view, done: false, cleanup: null };
+  state = { view: view, done: false, cleanup: null, chapters: entry.chapters };
   chapterOneReadState[workKey] = state;
   var cleanup = watchFinishQualifyEnd(
     {
@@ -4907,15 +4907,19 @@ function setupChapterOneRead(view, workKey) {
   if (!state.done) state.cleanup = cleanup;
 }
 
-function chapterOneReadPatch(entry) {
-  return readerStatusProgressPatch(Object.assign({}, entry, { statusMark: undefined }), "READING");
+// Saved, or Reading was picked without a chapter. Trace may then send no
+// chapter at all, so the 0 this page opened with stands in.
+function chapterOneReadPatch(entry, openedWith) {
+  var status = entryStatus(entry);
+  if (status !== "SAVED" && status !== "READING") return null;
+  return readerStatusProgressPatch({ status: "SAVED", chapters: entry.chapters || openedWith }, "READING");
 }
 
 function markChapterOneRead(workKey, state) {
   if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode() || traceSavesNothingHere()) return;
   var view = state.view;
   var entry = view && view.entry;
-  var patch = entry && entry.entryId ? chapterOneReadPatch(entry) : null;
+  var patch = entry && entry.entryId ? chapterOneReadPatch(entry, state.chapters) : null;
   if (!patch || !view.hasAuth || !view.canMutate) return;
   state.done = true;
   try {
@@ -4929,6 +4933,7 @@ function markChapterOneRead(workKey, state) {
             entryId: entry.entryId,
             status: "READING",
             progress: patch.progress,
+            onlyFromStart: true,
           },
         },
         function (response) {
@@ -8485,12 +8490,12 @@ function renderStorySheet(sheet, view, workKey) {
   ) {
     positionPercent = Math.max(0, Math.min(100, Math.round((chapters.current / chapters.total) * 100)));
   }
+  var placeUnknown = !!status && status !== "SAVED" && !chapters;
   var positionTop = document.createElement("div");
   positionTop.className = "top";
   positionTop.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
   var positionValue = document.createElement("span");
   positionValue.className = "chap";
-  var placeUnknown = !!status && status !== "SAVED" && !chapters;
   positionValue.style.cssText = "font:500 calc(15px*var(--trace-page-scale,1))/1.25 " + TRACE_UI.font + ";letter-spacing:0;color:var(--trace-page-ink);font-variant-numeric:tabular-nums";
   var positionSmall = document.createElement("span");
   positionSmall.className = "sm";

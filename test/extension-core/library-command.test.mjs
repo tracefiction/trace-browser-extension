@@ -206,6 +206,36 @@ test("Saved is sent for a story with no status yet", async () => {
   assert.equal(saved.calls.mutate, 0);
 });
 
+test("chapter 1's end is dropped once the story has moved on", async () => {
+  const command = {
+    ...patchCommand,
+    onlyFromStart: true,
+    patch: { status: "READING", progress: { unit: "CHAPTER", value: 1, total: 12 } },
+  };
+  const at = (status, chapters) => ({ ...savedEntry, status, readerStatus: status, canonicalReaderStatus: status, chapters });
+  const library = (...entries) => entries.map((entry) => ({ kind: "value", value: accountData(entry) }));
+  const first = at("READING", { current: 1, total: 12 });
+  for (const entry of [
+    at("READING", { current: 5, total: 12 }), at("READING", { current: 1, total: 13 }),
+    at("DROPPED", undefined), at("FINISHED", { current: 12, total: 12 }),
+  ]) {
+    const h = harness({ command, projections: library(entry) });
+    assert.deepEqual(await new LibraryMutationService(h.ports).execute(command), { kind: "failed", reason: "stale" });
+    assert.equal(h.calls.mutate, 0);
+  }
+  for (const entry of [savedEntry, at("READING", { current: 0, total: 12 }), at("READING", undefined)]) {
+    const h = harness({ command, projections: library(entry, first) });
+    assert.equal((await new LibraryMutationService(h.ports).execute(command)).kind, "confirmed");
+    assert.equal(h.calls.mutate, 1);
+  }
+  const again = harness({
+    command, recovery: "connected", mutations: [{ kind: "auth_rejected" }],
+    projections: library(savedEntry, at("READING", { current: 5, total: 12 })),
+  });
+  assert.equal((await new LibraryMutationService(again.ports).execute(command)).reason, "stale");
+  assert.equal(again.calls.mutate, 1);
+});
+
 test("accepted patch waits for a fresh library read", async () => {
   const h = harness();
   const result = await new LibraryMutationService(h.ports).execute(patchCommand);
