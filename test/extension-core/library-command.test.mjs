@@ -214,22 +214,31 @@ test("chapter 1's end is dropped once the story has moved on", async () => {
   };
   const at = (status, chapters) => ({ ...savedEntry, status, readerStatus: status, canonicalReaderStatus: status, chapters });
   const library = (...entries) => entries.map((entry) => ({ kind: "value", value: accountData(entry) }));
+  const start = ({ mutations = [{ kind: "accepted" }], ...options }) => {
+    const h = harness(options);
+    h.ports.api.mutate = async () => {
+      h.calls.mutate += 1;
+      const value = mutations.shift();
+      return value.kind === "auth_rejected" ? value : { kind: "success", value };
+    };
+    return h;
+  };
   const first = at("READING", { current: 1, total: 12 });
   for (const entry of [
     at("READING", { current: 5, total: 12 }), at("READING", { current: 1, total: 13 }),
     at("DROPPED", undefined), at("FINISHED", { current: 12, total: 12 }),
   ]) {
-    const h = harness({ command, projections: library(entry) });
+    const h = start({ projections: library(entry) });
     assert.deepEqual(await new LibraryMutationService(h.ports).execute(command), { kind: "failed", reason: "stale" });
     assert.equal(h.calls.mutate, 0);
   }
   for (const entry of [savedEntry, at("READING", { current: 0, total: 12 }), at("READING", undefined)]) {
-    const h = harness({ command, projections: library(entry, first) });
+    const h = start({ projections: library(entry, first) });
     assert.equal((await new LibraryMutationService(h.ports).execute(command)).kind, "confirmed");
     assert.equal(h.calls.mutate, 1);
   }
-  const again = harness({
-    command, recovery: "connected", mutations: [{ kind: "auth_rejected" }],
+  const again = start({
+    recovery: "connected", mutations: [{ kind: "auth_rejected" }],
     projections: library(savedEntry, at("READING", { current: 5, total: 12 })),
   });
   assert.equal((await new LibraryMutationService(again.ports).execute(command)).reason, "stale");
