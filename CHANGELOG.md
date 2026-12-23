@@ -4,6 +4,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- If Trace can't be reached when you finish a story or read a chapter, it's now dated when you read it, once it's sent. If you read several chapters of a story before then, only the furthest is sent, dated when you read that one. Trace keeps it for up to a week.
 - Marking a story you've just added **Finished** or **Dropped** asks **When did you read it?** in the story sheet and the list sheet. If you read it before, Trace doesn't count today's visit as reading. It can ask for up to a day after you add the story, until you change its status or sign out. If the story was already Finished or Dropped on another device, it tells you instead of saying your answer was saved.
 
 ## 1.0.14

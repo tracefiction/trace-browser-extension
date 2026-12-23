@@ -123,7 +123,8 @@ export class LibraryCommandApi implements LibraryCommandApiPort {
     credential: string,
     command: FinishQualificationOperation,
   ): Promise<AuthenticatedEffectResult<FinishQualificationOutcome>> {
-    const send = () => this.#request(this.#finishEndpoint, credential, {
+    const keptFor = () => command.state === "resolved" ? this.#readingCommands.keptFor(command) : "";
+    const send = () => this.#request(`${this.#finishEndpoint}${keptFor()}`, credential, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

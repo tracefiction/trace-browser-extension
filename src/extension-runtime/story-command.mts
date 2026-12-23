@@ -174,7 +174,7 @@ export class StoryCommandApi implements StoryCommandApiPort {
     command: StoryTrackCommand,
   ): Promise<AuthenticatedEffectResult<StoryMutationOutcome>> {
     const response = await this.#readingCommands.send(command, () =>
-      this.#request(this.#trackEndpoint, credential, {
+      this.#request(`${this.#trackEndpoint}${this.#readingCommands.keptFor(command)}`, credential, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...command.payload, readingActivity: this.#readingCommands.context(command) }),

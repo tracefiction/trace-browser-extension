@@ -3081,7 +3081,7 @@ function pendingProgressController({ popupTabUrl } = {}) {
   const databaseFactory = new IDBFactory();
   const state = {
     online: true, chapters: 0, removed: false, status: "READING",
-    tracks: [], alarms: [], cleared: [], pageMessages: [],
+    tracks: [], trackQueries: [], alarms: [], cleared: [], pageMessages: [],
   };
   const entry = (current) => ({
     status: state.status,
@@ -3136,9 +3136,10 @@ function pendingProgressController({ popupTabUrl } = {}) {
             },
           }), { status: 200 });
         }
-        if (url.endsWith("/api/extension/track")) {
+        if (new URL(url).pathname === "/api/extension/track") {
           const chapter = JSON.parse(options.body).item.chn;
           state.tracks.push(chapter);
+          state.trackQueries.push(new URL(url).search);
           state.chapters = Math.max(state.chapters, chapter);
           return new Response(JSON.stringify({
             success: true,
@@ -3280,10 +3281,15 @@ async function queuedWhileInLibrary(options) {
 }
 
 test("the page hears when a waiting save is sent", async () => {
-  const { controller, state } = await queuedWhileInLibrary({ popupTabUrl: archiveSender.tab.url });
+  const { controller, privateDatabase, state } = await queuedWhileInLibrary({ popupTabUrl: archiveSender.tab.url });
+  const stored = await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress);
+  await privateDatabase.put(PRIVATE_RECORD_KEYS.pendingProgress, {
+    ...stored, entries: stored.entries.map((entry) => ({ ...entry, queuedAt: entry.queuedAt - 3_500_000 })),
+  });
   state.online = true;
   await later(() => controller.retryPendingProgress());
   assert.deepEqual(state.tracks, [5]);
+  assert.match(state.trackQueries[0], /^\?kept_for=3[0-5]\d\d$/);
   const [tabId, message] = state.pageMessages.at(-1);
   assert.equal(tabId, 7);
   assert.equal(message.type, "TRACE_AUTO_TRACK_WAITING_CLEARED");
