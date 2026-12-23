@@ -85,6 +85,18 @@ test("a story with no status yet keeps its mark, and an unknown mark drops only 
   }
 });
 
+test("a published count is kept, and a bad one drops only that field", () => {
+  for (const [sent, kept] of [[1, 1], [20, 20], [0, undefined], [-1, undefined], [2.5, undefined], ["20", undefined], [null, undefined]]) {
+    const parsed = parseAccountData(validRoot({
+      overlay: { ...validRoot().overlay, entries: { "ao3:99800123": { status: "READING", chaptersPublished: sent } } },
+    }));
+    assert.equal(parsed.kind, "valid");
+    assert.deepEqual(parsed.value.overlay.entries["ao3:99800123"], {
+      status: "READING", ...(kept === undefined ? {} : { chaptersPublished: kept }),
+    });
+  }
+});
+
 test("summary keeps the Free Library size once reported", () => {
   const without = parseAccountData(validRoot());
   assert.equal(without.kind, "valid");

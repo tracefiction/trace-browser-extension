@@ -71,6 +71,8 @@ export interface LibraryOverlayEntry {
   readonly workStatusProvenance?: WorkStatusProvenance;
   readonly catchupState?: CatchupState;
   readonly newChapterCount?: number;
+  /** How many chapters are out, sent when Trace doesn't know the reader's place. */
+  readonly chaptersPublished?: number;
   readonly lastReadAt?: string;
   readonly rating?: number;
   readonly privateContext?: Readonly<{
@@ -296,6 +298,7 @@ function copyEntry(value: unknown): LibraryOverlayEntry | null {
     workStatusProvenance?: WorkStatusProvenance;
     catchupState?: CatchupState;
     newChapterCount?: number;
+    chaptersPublished?: number;
     lastReadAt?: string;
     rating?: number;
     privateContext?: NonNullable<LibraryOverlayEntry["privateContext"]>;
@@ -351,6 +354,7 @@ function copyEntry(value: unknown): LibraryOverlayEntry | null {
     if (!isSafeInteger(value.newChapterCount)) return null;
     result.newChapterCount = value.newChapterCount;
   }
+  if (isSafeInteger(value.chaptersPublished, 1)) result.chaptersPublished = value.chaptersPublished;
   if (Object.hasOwn(value, "lastReadAt") && isIsoTimestamp(value.lastReadAt)) {
     result.lastReadAt = value.lastReadAt;
   }
