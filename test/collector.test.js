@@ -11056,6 +11056,7 @@ test("one FanFiction.net row read matches the whole-page read", () => {
     ["ffn-author/desktop_author_stories.html", "https://www.fanfiction.net/u/9900000042/Example-Author"],
     ["ffn-author/mobile_author_stories.html", "https://m.fanfiction.net/u/9900000042/Example-Author"],
   ];
+  let single = 0;
   for (const [fixture, url] of pages) {
     const dom = domFromFixture(fixture, url);
     const { collect, readFFNListingRow } = createCollectorBindings(dom);
@@ -11066,11 +11067,18 @@ test("one FanFiction.net row read matches the whole-page read", () => {
       const row = dom.window.document
         .querySelector(`a[href*="/s/${id}/"]`)
         .closest(".z-list, div.bs.brb");
+      // The one difference: an Add says that a row without "Chapters:" has one.
+      if (!/chapters:/i.test(row.textContent)) {
+        assert.equal(item.cht, null, `${fixture} row ${id}`);
+        item.cht = 1;
+        single += 1;
+      }
       assert.deepEqual(plainJson(readFFNListingRow(row, id)), item, `${fixture} row ${id}`);
       assert.equal(readFFNListingRow(row, "1"), null, "refuses a row for another story");
     }
     assert.equal(readFFNListingRow(null, "99200049"), null);
   }
+  assert.ok(single > 0, "some row has a single chapter");
 });
 
 test("a FanFiction.net row leaves out Trace's badge and reading time", () => {

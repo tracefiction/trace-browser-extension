@@ -3827,7 +3827,10 @@ function readFFNListingRowForSave(row, storyId) {
     ? ffnMobileListingItem(row, ffnMobileListFandom())
     : titleA && ffnDesktopListingItem(titleA, row, extractFFNFandom());
   const idm = item && String(item.u || "").match(/\/s\/(\d+)/);
-  return idm && idm[1] === String(storyId || "") ? item : null;
+  if (!idm || idm[1] !== String(storyId || "")) return null;
+  // The site leaves "Chapters:" out for a single one, as on a story's page. Not
+  // in a listing refresh: it would move the date of stories already saved.
+  return { ...item, cht: item.cht ?? (item.w ? 1 : null) };
 }
 globalThis.__traceReadFfnListingRow = readFFNListingRowForSave;
 
