@@ -195,3 +195,53 @@ test("Add on a FanFiction.net list that mixes fandoms reads the row's own", asyn
   const fromPhone = await mobile.add(lantern(mobile));
   assert.deepEqual(pick(fromPhone, expected), expected);
 });
+
+// The summary and line of a story saved in December 2026 with the line and
+// Trace's buttons on the end of its summary: fanfiction.net/s/12037246.
+const REPORTED_LINE = "Rated: T - English - Romance/Humor - Chapters: 13 - Words: 66,402 - Reviews: 1775 - Favs: 6,647 - Follows: 6,360 - Updated: Aug 18, 2016 - Published: Jul 7, 2016 - Naruto U., Itachi U., Shisui U., Naruko U.";
+const reportedList = (line) => `<!doctype html><html><head><title>Naruto FanFiction Archive | FanFiction</title></head><body><div id="content_wrapper_inner">
+  <a href="/anime/">Anime/Manga</a> » Naruto
+  <div class="z-list zhover zpointer"><a class="stitle" href="/s/12037246/1/Threads-of-Fate">Threads of Fate</a> by <a href="/u/1/somebody">somebody</a>
+    <div class="z-indent z-padtop">Itachi x fem!Naruto, ItaNaru<div class="z-padtop2 xgray">${line}</div></div></div>
+</div></body></html>`;
+
+for (const complete of [false, true]) {
+  test(`Add on the reported row saves its own summary and every fact${complete ? ", and that it's complete" : ""}`, async (t) => {
+    const line = complete ? `${REPORTED_LINE} - Complete` : REPORTED_LINE;
+    const list = await openList(t, { html: reportedList(line), url: "https://www.fanfiction.net/anime/Naruto/" });
+    const indent = list.document.querySelector(".z-indent");
+    // Extensions before this took all of this for the summary, with "Adding…" once tapped.
+    await waitFor(() => indent.textContent === `Itachi x fem!Naruto, ItaNaru${line}+ Add to TraceHide`, "Trace's buttons under the line");
+    const item = await list.add("12037246");
+    const expected = {
+      src: "ffn",
+      ctx: "listing",
+      t: "Threads of Fate",
+      a: "somebody",
+      sm: "Itachi x fem!Naruto, ItaNaru",
+      w: 66402,
+      chn: 1,
+      cht: 13,
+      r: "T",
+      l: "English",
+      gen: "Romance/Humor",
+      rev: 1775,
+      fav: 6647,
+      fol: 6360,
+      cmp: complete ? "complete" : null,
+      chars: ["Naruto U.", "Itachi U.", "Shisui U.", "Naruko U."],
+      rels: [],
+    };
+    assert.deepEqual(pick(item, expected), expected);
+    assert.match(item.upd, /^(?:Aug 18, 2016|2016-08-18)/);
+    assert.match(item.pub, /^(?:Jul 7, 2016|2016-07-07)/);
+  });
+}
+
+test("Add on a FanFiction.net list says a story without a chapter count has one", async (t) => {
+  const line = "Rated: K - English - Humor - Words: 1,200 - Published: Jul 7, 2016 - Complete";
+  const desktop = await openList(t, { html: reportedList(line), url: "https://www.fanfiction.net/anime/Naruto/" });
+  assert.deepEqual(pick(await desktop.add("12037246"), { w: 0, chn: 0, cht: 0, cmp: 0 }), { w: 1200, chn: 1, cht: 1, cmp: "complete" });
+  const unread = await openList(t, { html: reportedList("Rated: K - English"), url: "https://www.fanfiction.net/anime/Naruto/" });
+  assert.equal((await unread.add("12037246")).cht, null, "a line that couldn't be read says nothing of chapters");
+});

@@ -13,7 +13,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - A story you brought in from your AO3 History and haven't sorted now says **No status yet** in lists, on the story page and in the popup, and its sheet says **Last opened on AO3 3 weeks ago**. Before, it said **Saved** and **Opened chapter 1**, as if you'd told Trace that.
 - When Trace doesn't know which chapter you're on, lists and the story page leave it out. Before, they could say **Chapter 1**, **0/20** or **Not started**.
 - The AO3 History import now passes on how many times AO3 says you've opened a story that's Marked for Later. It leaves out the date, because AO3 changes that when you mark the story.
-- **+ Add to Trace** on a FanFiction.net list now saves the story's word count, chapters, genre and characters, and whether it's complete. Before, it saved only the title, author and summary, and on a computer the summary ended with the list's stats and the words on Trace's own buttons.
+- **+ Add to Trace** on a FanFiction.net list now saves the story's word count, chapters, genre and characters, and whether it's complete. Before, it saved only the title, author and summary, and on a computer the summary ended with the list's stats and the words on Trace's own buttons. A story with a single chapter is saved as **1/1** when it's complete, as it is from its own page.
 
 ## 1.0.14
 
