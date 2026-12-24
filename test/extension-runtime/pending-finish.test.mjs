@@ -71,7 +71,9 @@ test("one answer waits per account and story: the latest, with the status from b
 
   const due = await pending.due("account-a");
   assert.equal(due.length, 1);
-  assert.deepEqual(due[0].command, finishCommand(WORK_KEY, { workStatus: "wip", resolutionSource: "reader" }));
+  const { kept, ...sent } = due[0].command;
+  assert.deepEqual(sent, finishCommand(WORK_KEY, { workStatus: "wip", resolutionSource: "reader" }));
+  assert.equal(kept.at, Date.parse("2026-12-11T12:00:00.000Z"));
   const stored = await database.get(PRIVATE_RECORD_KEYS.pendingFinish);
   assert.equal(stored.entries.find((entry) => entry.accountId === "account-a").status, "READING");
   assert.equal(await pending.waiting("account-a", WORK_KEY), true);
@@ -142,6 +144,33 @@ test("answers older than a week, other accounts' answers and everything on sign-
   assert.equal(await pending.any(), false);
 });
 
+test("an answer keeps the time and zone it was given in", async () => {
+  const zone = process.env.TZ;
+  let now = Date.parse("2026-12-11T22:30:00.000Z");
+  const { pending, database } = queue({ now: () => now });
+  try {
+    process.env.TZ = "Asia/Tokyo";
+    await pending.queue("account-a", finishCommand());
+    process.env.TZ = "America/New_York";
+    now += 2 * 24 * 60 * 60 * 1_000;
+    assert.deepEqual((await pending.due("account-a"))[0].command.kept, {
+      at: Date.parse("2026-12-11T22:30:00.000Z"), utcOffset: 540,
+    });
+
+    // Kept by an earlier version, or damaged: the zone the reader is in now.
+    const stored = await database.get(PRIVATE_RECORD_KEYS.pendingFinish);
+    for (const utcOffset of [undefined, "540", 900, 1.5]) {
+      await database.put(PRIVATE_RECORD_KEYS.pendingFinish, {
+        ...stored, entries: [{ ...stored.entries[0], utcOffset }],
+      });
+      assert.equal((await pending.due("account-a"))[0].command.kept.utcOffset, -300);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
 test("retries back off like waiting progress saves", async () => {
   const { pending } = queue();
   assert.equal(await pending.nextRetryMinutes(), null);
@@ -168,7 +197,7 @@ async function kernel({ reachable, overlayStatus = "READING" }) {
   await database.put(PRIVATE_RECORD_KEYS.sessionCredentials, {
     version: 1, entries: { "credential-a": "private-token" },
   });
-  const state = { reachable, overlayReachable: true, overlayStatus, finishBodies: [], alarms: [], tabMessages: [], patches: [] };
+  const state = { reachable, overlayReachable: true, overlayStatus, finishBodies: [], finishQueries: [], alarms: [], tabMessages: [], patches: [] };
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
   const controller = installSessionRuntime({
     mode: "kernel",
@@ -203,6 +232,7 @@ async function kernel({ reachable, overlayStatus = "READING" }) {
         if (!state.reachable) throw new TypeError("Load failed");
         const body = JSON.parse(options.body);
         state.finishBodies.push(body);
+        state.finishQueries.push(new URL(url).search);
         return json({ success: true, data: {
           state: "resolved",
           eventId: "00000000-0000-4000-8000-000000000999",
@@ -255,6 +285,27 @@ test("controller keeps a finish that couldn't reach Trace and sends it when back
   assert.equal(told.message.workKey, WORK_KEY);
   assert.equal(told.message.finish.kind, "acknowledged");
   assert.equal(told.message.finish.entry.canonicalReaderStatus, "FINISHED");
+});
+
+test("a kept finish is sent with the time the reader finished", async () => {
+  const { controller, database, state } = await kernel({ reachable: false });
+  assert.equal((await controller.handle(finishMessage, storySender)).queued, true);
+  const stored = await database.get(PRIVATE_RECORD_KEYS.pendingFinish);
+  const finishedAt = Date.now() - 2 * 24 * 60 * 60 * 1_000;
+  await database.put(PRIVATE_RECORD_KEYS.pendingFinish, {
+    ...stored, entries: [{ ...stored.entries[0], queuedAt: finishedAt, utcOffset: 540 }],
+  });
+  state.reachable = true;
+  await controller.retryPendingFinish();
+  const { readingActivity } = state.finishBodies[0];
+  assert.equal(readingActivity.occurredAt, new Date(finishedAt).toISOString());
+  assert.equal(readingActivity.calendarDate, new Date(finishedAt + 540 * 60_000).toISOString().slice(0, 10));
+  assert.deepEqual(readingActivity.timeZone, { kind: "OFFSET", value: "+09:00" });
+  const keptFor = Number(/^\?kept_for=(\d+)$/.exec(state.finishQueries[0])[1]);
+  assert.ok(Math.abs(keptFor - 2 * 24 * 60 * 60) <= 5, String(keptFor));
+
+  await controller.handle(finishMessage, storySender);
+  assert.equal(state.finishQueries[1], "", "a finish sent straight away has no age");
 });
 
 test("a status changed elsewhere before the retry drops the kept finish", async () => {
