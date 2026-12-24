@@ -62,6 +62,7 @@ async function browser(t, { os = "mac", native = null, tabs = null } = {}) {
     const account = trace.accounts[key];
     if (trace.refuse !== null) return json({}, trace.refuse);
     if (account === undefined) return json({ code: "EXTENSION_CREDENTIAL_INVALID" }, 401);
+    if (trace.libraryStatus && path === "library-overlay") return json({}, trace.libraryStatus);
     if (path === "account") {
       return json({
         account_id: account, pro: trace.pro, library_count: trace.libraryCount,
@@ -152,6 +153,30 @@ test("waking the background asks Trace nothing", async (t) => {
   assert.deepEqual(await reader.requests(), []);
 });
 
+test("a page after a wake asks for the Library once, and again only after 30 seconds", async (t) => {
+  const reader = await usedBrowser(t);
+  await reader.later(29 * SECOND);
+  await reader.wake().handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), []);
+
+  await reader.later(SECOND);
+  reader.trace.status = "COMPLETED";
+  const awake = reader.wake();
+  const answers = await Promise.all([1, 2, 3].map(() => awake.handle(MARKS, pageSender)));
+  assert.ok(answers.every((answer) => answer.projection.entries[KEY].status === "COMPLETED"));
+  assert.deepEqual(await reader.requests(), ["library-overlay"]);
+});
+
+test("the account is read again after an hour, and checked after a day", async (t) => {
+  const reader = await usedBrowser(t);
+  await reader.later(HOUR);
+  await reader.wake().handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), ["account", "library-overlay"]);
+  await reader.later(24 * HOUR);
+  await reader.wake().handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), ["account", "account", "library-overlay"]);
+});
+
 test("a key turned down since the last wake shows no marks on the next page", async (t) => {
   const reader = await usedBrowser(t);
   for (const refuse of [401, 410]) {
@@ -206,6 +231,7 @@ test("signing out leaves nothing for the next wake", async (t) => {
   await reader.wake().handle({ type: "TRACE_SESSION_ACTION", action: "disconnect" }, popupSender);
   await reader.requests();
   assert.equal(await reader.database.get(PRIVATE_RECORD_KEYS.sessionCheck), null);
+  assert.equal(await reader.database.get(PRIVATE_RECORD_KEYS.projectionTimes), null);
   const answer = await reader.wake().handle(MARKS, pageSender);
   assert.equal(answer.snapshot.state, "signed_out");
   assert.deepEqual(answer.projection.entries, {});
@@ -225,6 +251,81 @@ test("another account in the iPhone app is taken up on the page's first question
   assert.deepEqual(answer.projection.entries, {});
 });
 
+test("a clock that moved never keeps an old Library", async (t) => {
+  const reader = await usedBrowser(t);
+  await reader.later(-3 * HOUR);
+  await reader.wake().handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), ["account", "account", "library-overlay"]);
+  await reader.later(3 * HOUR);
+  await reader.wake().handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), ["account", "library-overlay"]);
+});
+
+test("times without the Library they were for count for nothing", async (t) => {
+  const reader = await usedBrowser(t);
+  await reader.database.delete(PRIVATE_RECORD_KEYS.accountData);
+  const answer = await reader.wake().handle(MARKS, pageSender);
+  assert.equal(answer.projection.entries[KEY].status, "READING");
+  assert.deepEqual(await reader.requests(), ["account", "library-overlay"]);
+
+  for (const stored of ["yesterday", {}, { version: 2 }]) {
+    await reader.database.put(PRIVATE_RECORD_KEYS.sessionCheck, stored);
+    await reader.database.put(PRIVATE_RECORD_KEYS.projectionTimes, stored);
+    await reader.wake().handle(MARKS, pageSender);
+    assert.deepEqual(await reader.requests(), ["account", "account", "library-overlay"]);
+  }
+});
+
+test("while the Library is full the account is as fresh as the Library", async (t) => {
+  const reader = await usedBrowser(t);
+  Object.assign(reader.trace, { status: null, full: true, libraryCount: 50 });
+  await reader.later(MINUTE);
+  const blocked = await reader.wake().handle({
+    type: "TRACE_QUICK_ADD",
+    workKey: KEY,
+    payload: { s: "ffn", at: "2026-12-01T12:00:00.000Z", item: {
+      src: "ffn", ctx: "story", u: pageSender.tab.url, t: "A story", chn: 1, cht: 2,
+    } },
+  }, pageSender);
+  assert.equal(blocked.error, "free_limit_reached");
+  await reader.requests();
+
+  await reader.later(MINUTE);
+  const still = await reader.wake().handle(MARKS, pageSender);
+  assert.notEqual(still.projection.capacity, null);
+  assert.deepEqual(await reader.requests(), ["account", "library-overlay"]);
+
+  reader.trace.pro = true;
+  await reader.later(MINUTE);
+  const upgraded = await reader.wake().handle(MARKS, pageSender);
+  assert.equal(upgraded.projection.capacity, null);
+});
+
+test("the popup reads the account, however recent the page's Library", async (t) => {
+  const reader = await usedBrowser(t);
+  await reader.later(MINUTE);
+  await reader.wake().handle(MARKS, pageSender);
+  await reader.requests();
+  Object.assign(reader.trace, { pro: true, libraryCount: 9 });
+  const popup = await reader.wake().handle({ type: "TRACE_POPUP_GET_STATE" }, popupSender);
+  assert.equal(popup.pro, true);
+  assert.equal(popup.libraryCount, 9);
+  assert.deepEqual(await reader.requests(), ["account"]);
+});
+
+test("a change to the Library's details is asked for again after a wake", async (t) => {
+  const reader = await usedBrowser(t);
+  const listing = "https://www.fanfiction.net/book/Example/";
+  const sent = await reader.wake().handle({
+    type: "TRACE_LIBRARY_METADATA_REFRESH",
+    payload: { items: [{ source: "ffn", sourceStoryId: "99200022", url: pageSender.tab.url, title: "A story" }] },
+  }, { tab: { id: 4, url: listing }, frameId: 0 });
+  assert.equal(sent.command.kind, "accepted");
+  await reader.requests();
+  await reader.wake().handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), ["library-overlay"]);
+});
+
 test("offline after a wake keeps the last marks and tries again", async (t) => {
   const reader = await usedBrowser(t);
   reader.trace.offline = true;
@@ -239,6 +340,19 @@ test("offline after a wake keeps the last marks and tries again", async (t) => {
   reader.retries[0].run();
   await reader.settle();
   assert.equal((await awake.handle(MARKS, pageSender)).snapshot.state, "connected");
+});
+
+test("a Library read that fails while the account answers keeps the session", async (t) => {
+  const reader = await usedBrowser(t);
+  reader.trace.slowLibrary = true;
+  await reader.later(MINUTE);
+  const awake = reader.wake();
+  const answer = await awake.handle(MARKS, pageSender);
+  assert.equal(answer.snapshot.state, "connected");
+  assert.equal(answer.projection.entries[KEY].status, "READING");
+  assert.deepEqual(await reader.requests(), ["account", "library-overlay"]);
+  await awake.handle(MARKS, pageSender);
+  assert.deepEqual(await reader.requests(), [], "not asked again at once");
 });
 
 const story = (type) => ({
@@ -383,4 +497,41 @@ test("a key that now answers for another account ends the session", async (t) =>
   const answer = await reader.wake().handle(MARKS, pageSender);
   assert.equal(answer.snapshot.state, "reconnect_required");
   assert.deepEqual(answer.projection.entries, {});
+});
+
+test("a Library that was full takes stories again once some are removed", async (t) => {
+  const reader = await usedBrowser(t);
+  // Read at 45, then filled from another device before the hour is up.
+  reader.trace.libraryCount = 45;
+  await reader.later(HOUR);
+  await reader.wake().handle(MARKS, pageSender);
+  Object.assign(reader.trace, { status: null, full: true, libraryCount: 50 });
+  await reader.later(MINUTE);
+  const awake = reader.wake();
+  await awake.handle(MARKS, pageSender);
+  assert.equal((await awake.handle(story("TRACE_QUICK_ADD"), pageSender)).error, "free_limit_reached");
+
+  Object.assign(reader.trace, { full: false, libraryCount: 48 });
+  await reader.later(MINUTE);
+  const later = reader.wake();
+  assert.equal((await later.handle(MARKS, pageSender)).projection.capacity, null);
+  reader.trace.status = "PLANNING";
+  assert.equal((await later.handle(story("TRACE_QUICK_ADD"), pageSender)).ok, true);
+});
+
+test("a Library read Trace refuses isn't repeated for every page", async (t) => {
+  for (const libraryStatus of [429, 503]) {
+    const reader = await usedBrowser(t);
+    reader.trace.libraryStatus = libraryStatus;
+    await reader.later(MINUTE);
+    const awake = reader.wake();
+    for (let page = 0; page < 5; page += 1) {
+      const answer = await awake.handle(MARKS, pageSender);
+      assert.equal(answer.snapshot.state, "connected");
+      assert.equal(answer.projection.entries[KEY].status, "READING");
+      await reader.later(SECOND);
+    }
+    assert.deepEqual(await reader.requests(), ["account", "library-overlay"]);
+    t.mock.timers.reset();
+  }
 });

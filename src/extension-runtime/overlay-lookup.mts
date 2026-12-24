@@ -1,6 +1,7 @@
 import {
   copyLibraryOverlayEntry,
   copyLibraryWorkPreferences,
+  isRecent,
   sameAccountScope,
   type AccountDataV1,
   type AccountScope,
@@ -246,7 +247,7 @@ export class OverlayLookup {
       answer.scope !== scopeKey(scope) ||
       answer.revision !== this.#ports.revision() ||
       answer.storyRevision !== this.#ports.storyRevision(key) ||
-      this.#ports.clock.now() - answer.at >= ANSWER_MAX_AGE_MS
+      !isRecent(answer.at, this.#ports.clock.now(), ANSWER_MAX_AGE_MS)
     ) {
       this.#answers.delete(key);
       return null;

@@ -89,7 +89,7 @@ import {
   AccountStoryProjectionPort,
   StoryCommandApi,
 } from "./story-command.mjs";
-import { AccountProjectionApi } from "./account-summary.mjs";
+import { AccountProjectionApi, BrowserProjectionTimesPort } from "./account-summary.mjs";
 import { ExtensionCapacityEventApi } from "./billing-conversion.mjs";
 import {
   AccountLibraryCommandProjection,
@@ -481,6 +481,7 @@ export class SessionRuntimeController {
       session: this.#service,
       api: new AccountProjectionApi(environment.fetch, environment.apiBase),
       repository: this.#accountData,
+      times: new BrowserProjectionTimesPort(this.#database),
       clock: { now: () => Date.now() },
     });
     this.#overlayLookup = new OverlayLookup({
@@ -2035,7 +2036,9 @@ export class SessionRuntimeController {
   } | null> {
     await this.start(refresh ? RESUME_MS : KEPT_LIBRARY_CHECK_MS);
     if (this.snapshot().state !== "connected") return null;
-    const accountData = await this.#projection.read(refresh ? {} : { refresh: false }).catch(() => null);
+    const accountData = await this.#projection
+      .read(refresh ? { freshSummary: true } : { refresh: false })
+      .catch(() => null);
     if (this.snapshot().state !== "connected" || !accountData?.overlay) return null;
     return Object.freeze({
       accountId: accountData.scope.accountId,
@@ -2739,7 +2742,7 @@ export class SessionRuntimeController {
 
   async #popupState(): Promise<PopupStateResponse> {
     const [accountData, preferences, activeBrowserTab] = await Promise.all([
-      this.#projection.read(),
+      this.#projection.read({ freshSummary: true }),
       this.#storage
         .get(POPUP_PREFERENCE_KEYS)
         .catch((): Record<string, unknown> => ({})),

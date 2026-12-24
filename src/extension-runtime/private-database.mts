@@ -8,6 +8,7 @@ export const PRIVATE_RECORD_KEYS = Object.freeze({
   sessionCredentials: "session-credentials",
   sessionCheck: "session-check",
   accountData: "account-data",
+  projectionTimes: "projection-times",
   pendingProgress: "pending-progress",
   pendingFinish: "pending-finish",
   askWhenRead: "ask-when-read",

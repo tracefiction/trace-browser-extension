@@ -26,6 +26,8 @@ If Trace turns the key down, the first request to hear it gets a new one, if the
 
 Signing in or out, a different account and a refused key each drop what was kept. So does a time that's in the future, because the clock was moved.
 
+The copy of your Library is asked for again once it's 30 seconds old, and when the extension knows it changed something in it. The account's details (your plan, how many stories you have, the limit) are asked for again after an hour, because pages don't use them, except while your Library is full, when they're as fresh as the Library. The popup and Keep a Copy ask for fresh ones. The times are kept in the extension's IndexedDB, so they still count after the background has been stopped, and they count for nothing without the copy they belong to.
+
 ## Saving and changing stories
 
 A save only accepts a limited story-page payload, and the story in it must match the top-level AO3 or FanFiction.net page the browser says sent it. Your Trace key stays in the background code that calls Trace's API.
@@ -64,7 +66,7 @@ Trace's website can only ask the extension for its status and to save a first st
 
 ## What's stored where
 
-- The extension's IndexedDB: your session, the extension's key, when Trace last accepted it, its copy of your library, automatic progress saves and Finished answers waiting to be sent, which stories to ask "When did you read it?" about (the account, the story, its library entry and when to stop asking; a day from the save, 50 at most), and Keep a Copy's queue.
+- The extension's IndexedDB: your session, the extension's key, when Trace last accepted it, its copy of your library and when that was last read, automatic progress saves and Finished answers waiting to be sent, which stories to ask "When did you read it?" about (the account, the story, its library entry and when to stop asking; a day from the save, 50 at most), and Keep a Copy's queue.
 - Extension local storage: the AO3 work numbers Keep a Copy last got from Trace for your Keep a Copy filter, preferences that aren't private, records of whether the scripts on AO3 and FanFiction.net are set up and working (with addresses, titles and account details stripped out), and how long the API check below is still good for.
 - Extension storage also holds a waiting connect request, which is only an expiry time.
 - A tab's `sessionStorage`: on iPhone and iPad, the story key and times for a "saved" note, so a page that's replaced can finish showing it.

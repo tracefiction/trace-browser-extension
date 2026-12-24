@@ -4,10 +4,14 @@ import {
   type AccountProjectionApiPort,
   type AccountProjectionFetch,
   type AuthenticatedEffectResult,
+  type ProjectionAsk,
   type ProjectionPart,
+  type ProjectionTimes,
+  type ProjectionTimesPort,
   type AccountOverlay,
   type AccountSummary,
 } from "../extension-core/index.mjs";
+import { PRIVATE_RECORD_KEYS, type PrivateRecordDatabase } from "./private-database.mjs";
 
 const REQUEST_TIMEOUT_MS = 12_000;
 
@@ -24,6 +28,26 @@ async function responseJson(response: Response): Promise<unknown> {
     return await response.json();
   } catch {
     return null;
+  }
+}
+
+export class BrowserProjectionTimesPort implements ProjectionTimesPort {
+  readonly #database: PrivateRecordDatabase;
+
+  constructor(database: PrivateRecordDatabase) {
+    this.#database = database;
+  }
+
+  read(): Promise<unknown | null> {
+    return this.#database.get(PRIVATE_RECORD_KEYS.projectionTimes);
+  }
+
+  write(times: ProjectionTimes): Promise<void> {
+    return this.#database.put(PRIVATE_RECORD_KEYS.projectionTimes, times);
+  }
+
+  clear(): Promise<void> {
+    return this.#database.delete(PRIVATE_RECORD_KEYS.projectionTimes);
   }
 }
 
@@ -44,12 +68,20 @@ export class AccountProjectionApi implements AccountProjectionApiPort {
 
   async load(
     credential: string,
+    asks: ProjectionAsk = { overlay: true, summary: true },
   ): Promise<AuthenticatedEffectResult<AccountProjectionFetch>> {
-    const [overlayResult, accountResult] = await Promise.all([
-      this.#request(this.#overlayEndpoint, credential),
-      this.#request(this.#accountEndpoint, credential),
+    let [overlayResult, accountResult] = await Promise.all([
+      asks.overlay ? this.#request(this.#overlayEndpoint, credential) : null,
+      asks.summary ? this.#request(this.#accountEndpoint, credential) : null,
     ]);
-    const responses = [overlayResult, accountResult];
+    // One request going unanswered doesn't mean Trace can't be reached, so
+    // the other settles it.
+    if (accountResult === null && overlayResult?.kind === "unavailable") {
+      accountResult = await this.#request(this.#accountEndpoint, credential);
+    } else if (overlayResult === null && accountResult?.kind === "unavailable") {
+      overlayResult = await this.#request(this.#overlayEndpoint, credential);
+    }
+    const responses = [overlayResult, accountResult].filter((result) => result !== null);
     if (
       responses.some(
         (result) =>
@@ -64,8 +96,9 @@ export class AccountProjectionApi implements AccountProjectionApiPort {
       return { kind: "unavailable" };
     }
 
-    const overlay = await this.#overlayPart(overlayResult);
-    const summary = await this.#summaryPart(accountResult);
+    const notAsked = Object.freeze({ kind: "not_asked" as const });
+    const overlay = overlayResult === null ? notAsked : await this.#overlayPart(overlayResult);
+    const summary = accountResult === null ? notAsked : await this.#summaryPart(accountResult);
     return {
       kind: "success",
       value: Object.freeze({ overlay, summary }),
