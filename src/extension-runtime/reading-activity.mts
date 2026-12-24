@@ -1,3 +1,5 @@
+import type { KeptMoment } from "../extension-core/index.mjs";
+
 export interface ReadingActivityContext {
   operationId: string;
   occurredAt: string;
@@ -8,11 +10,29 @@ export interface ReadingActivityContext {
 export const READING_ACTIVITY_CLOCK_AHEAD = "READING_ACTIVITY_CLOCK_AHEAD";
 const MAX_CLOCK_LEAD_MS = 300_000;
 
+type ReadingCommand = { readonly kind?: string; readonly kept?: KeptMoment };
+
+export function utcOffsetAt(at: Date): number {
+  // Never -0.
+  return 0 - at.getTimezoneOffset();
+}
+
+export function validUtcOffset(value: unknown): value is number {
+  return Number.isInteger(value) && Math.abs(value as number) <= 14 * 60;
+}
+
+export function keptMoment(entry: { readonly queuedAt: number; readonly utcOffset?: number }): KeptMoment {
+  return Object.freeze({
+    at: entry.queuedAt,
+    utcOffset: entry.utcOffset ?? utcOffsetAt(new Date(entry.queuedAt)),
+  });
+}
+
 export function readingActivityContext(
   now: Date,
   operationId: string,
+  offset: number = utcOffsetAt(now),
 ): ReadingActivityContext {
-  const offset = -now.getTimezoneOffset();
   const absolute = Math.abs(offset);
   const hours = String(Math.floor(absolute / 60)).padStart(2, "0");
   const minutes = String(absolute % 60).padStart(2, "0");
@@ -41,15 +61,29 @@ export class ReadingActivityCommands {
     this.#now = now;
   }
 
-  context(command: object, operationId?: string): ReadingActivityContext {
+  context(command: ReadingCommand, operationId?: string): ReadingActivityContext {
     const previous = this.#contexts.get(command);
     if (previous) return previous;
-    const context = readingActivityContext(this.#now(), operationId ?? crypto.randomUUID());
+    const context = readingActivityContext(
+      command.kept ? new Date(command.kept.at) : this.#now(),
+      operationId ?? crypto.randomUUID(),
+      command.kept?.utcOffset,
+    );
     this.#contexts.set(command, context);
     return context;
   }
 
-  reanchor(command: object, serverTime: Date): boolean {
+  /** `?kept_for=<seconds>` for a kept save. An age, not a time, so a wrong clock doesn't matter. */
+  keptFor(command: ReadingCommand): string {
+    const seconds = Math.round(this.#keptMs(command) / 1_000);
+    return seconds > 0 ? `?kept_for=${seconds}` : "";
+  }
+
+  #keptMs(command: ReadingCommand): number {
+    return command.kept ? Math.max(0, this.#now().getTime() - command.kept.at) : 0;
+  }
+
+  reanchor(command: ReadingCommand, serverTime: Date): boolean {
     const context = this.#contexts.get(command);
     if (
       !context ||
@@ -61,13 +95,17 @@ export class ReadingActivityCommands {
     this.#reanchored.add(command);
     this.#contexts.set(
       command,
-      readingActivityContext(new Date(serverTime.getTime()), context.operationId),
+      readingActivityContext(
+        new Date(serverTime.getTime() - this.#keptMs(command)),
+        context.operationId,
+        command.kept?.utcOffset,
+      ),
     );
     return true;
   }
 
   async send(
-    command: object,
+    command: ReadingCommand,
     send: () => Promise<Response | null>,
   ): Promise<Response | null> {
     const response = await send();

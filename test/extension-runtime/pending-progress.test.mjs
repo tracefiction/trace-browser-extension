@@ -137,6 +137,17 @@ test("retries back off and a new failed save starts again from the first step", 
   assert.equal(await pending.nextRetryMinutes(), PENDING_PROGRESS_RETRY_MINUTES[0]);
 });
 
+test("a kept save has the time and zone it was made in", async () => {
+  const at = Date.parse("2026-12-11T12:00:00.000Z");
+  let now = at;
+  const { pending } = queue({ now: () => now });
+  await pending.queue("account-a", progressCommand("ffn:99200022", 5));
+  now += 60 * 60 * 1_000;
+  const [{ command: due }] = await pending.due("account-a");
+  assert.deepEqual(due.kept, { at, utcOffset: 0 - new Date(at).getTimezoneOffset() });
+  assert.equal(due.payload.kept, undefined);
+});
+
 test("saves older than a week are dropped", async () => {
   let now = Date.parse("2026-12-01T12:00:00.000Z");
   const { pending } = queue({ now: () => now });
