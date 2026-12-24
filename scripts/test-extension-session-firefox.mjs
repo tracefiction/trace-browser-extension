@@ -241,7 +241,7 @@ try {
   assert.equal(installedResult.restarted.snapshot.canExecuteAuthenticated, true);
   assert.equal(accessExpired, true);
   assert.equal(issuanceCount, 1);
-  assert.equal(verificationReads, 2);
+  assert.equal(verificationReads, 1, "a reload just after a check must not ask again");
   console.log("Firefox session checks passed: connect, token expiry, reload, disconnect.");
 } finally {
   if (driver) { await driver.send("Marionette:Quit", { flags: ["eForceQuit"] }).catch(() => {}); driver.close(); }

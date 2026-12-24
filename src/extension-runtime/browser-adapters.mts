@@ -6,6 +6,8 @@ import type {
   CredentialAcquisition,
   CredentialPort,
   SessionApiPort,
+  SessionCheck,
+  SessionCheckPort,
   SessionEnvelope,
   SessionStoragePort,
   PendingStoryHandoffPort,
@@ -102,6 +104,26 @@ export class BrowserSessionStoragePort implements SessionStoragePort {
 
   clearAll(): Promise<void> {
     return this.#database.delete(PRIVATE_RECORD_KEYS.sessionEnvelope);
+  }
+}
+
+export class BrowserSessionCheckPort implements SessionCheckPort {
+  readonly #database: PrivateRecordDatabase;
+
+  constructor(database: PrivateRecordDatabase) {
+    this.#database = database;
+  }
+
+  read(): Promise<unknown | null> {
+    return this.#database.get(PRIVATE_RECORD_KEYS.sessionCheck);
+  }
+
+  write(check: SessionCheck): Promise<void> {
+    return this.#database.put(PRIVATE_RECORD_KEYS.sessionCheck, check);
+  }
+
+  clear(): Promise<void> {
+    return this.#database.delete(PRIVATE_RECORD_KEYS.sessionCheck);
   }
 }
 
