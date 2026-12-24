@@ -26,6 +26,7 @@ import {
 import { PENDING_PROGRESS_ALARM } from "../../.trace-build/extension-runtime/pending-progress.mjs";
 import {
   ACCOUNT_PROJECTION_REVISION_KEY,
+  hideReadEnabled,
   pageAccountBinding,
 } from "../../.trace-build/extension-runtime/runtime-messages.mjs";
 
@@ -1952,6 +1953,7 @@ test("popup state is a sanitised summary plus preferences", async () => {
   assert.equal(popup.firstSaveSeen, true);
   assert.equal(popup.autoTrackEnabled, false);
   assert.equal(popup.ao3SavedFiltersEnabled, false);
+  assert.equal(popup.hideReadEnabled, false);
   assert.deepEqual(popup.activeTab, {
     kind: "supported_story",
     site: "ffn",
@@ -1964,6 +1966,15 @@ test("popup state is a sanitised summary plus preferences", async () => {
     { type: "TRACE_POPUP_GET_STATE" },
     archiveSender,
   ), null);
+});
+
+test("Hide stories I've read starts on for a reader who had folding on", () => {
+  assert.equal(hideReadEnabled({}), false);
+  assert.equal(hideReadEnabled({ traceListFoldV1: { on: true, answered: true, everOn: true } }), true);
+  assert.equal(hideReadEnabled({ traceListFoldV1: { on: false, answered: true, everOn: true } }), false);
+  assert.equal(hideReadEnabled({ traceListFoldV1: { on: true }, prefHideReadEnabled: false }), false);
+  assert.equal(hideReadEnabled({ prefHideReadEnabled: true }), true);
+  for (const damaged of [null, "on", 1, []]) assert.equal(hideReadEnabled({ traceListFoldV1: damaged }), false);
 });
 
 test("popup offers Import only in the app-paired package", async () => {

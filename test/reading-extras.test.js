@@ -139,40 +139,56 @@ test("time left reads like a person would say it", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Fold rules
+// Hide stories I've read: rules
 // ---------------------------------------------------------------------------
 
-test("fold rules: offer once from three, fold only Finished and Dropped", () => {
-  const r = rules();
+test("only stories you've finished or dropped count as read", () => {
   const rows = [
-    { workKey: "ao3:1", status: "FINISHED", inLibrary: true },
-    { workKey: "ao3:2", status: "DROPPED", inLibrary: true },
-    { workKey: "ao3:3", status: "READING", inLibrary: true },
-    { workKey: "ao3:4", status: null, inLibrary: false },
-    { workKey: "ao3:5", status: "FINISHED", inLibrary: true, hidden: true },
-    { workKey: "ao3:6", status: "PAUSED", inLibrary: true },
-    { workKey: "ao3:7", status: null, inLibrary: false },
+    { id: 1, status: "FINISHED" },
+    { id: 2, status: "DROPPED" },
+    { id: 3, status: "FINISHED", newChapters: true },
+    { id: 4, status: "DROPPED", newChapters: true },
+    { id: 5, status: "READING" },
+    { id: 6, status: "CAUGHT_UP" },
+    { id: 7, status: "PAUSED" },
+    { id: 8, status: "SAVED" },
+    { id: 9, status: null },
+    { id: 10, status: "FINISHED", hidden: true },
+    { id: 11, status: "FINISHED", kept: true },
   ];
-  let plan = r.foldPlan(rows, null, {});
-  assert.equal(plan.line, null, "two isn't enough to offer");
-  assert.deepEqual([...plan.fold], []);
-  rows.push({ workKey: "ao3:8", status: "FINISHED", inLibrary: true });
-  plan = r.foldPlan(rows, null, {});
-  assert.equal(plan.line, "offer");
-  assert.equal(plan.candidates, 3);
-  assert.equal(plan.fresh, 2);
-  assert.deepEqual([...plan.fold], [], "nothing folds until you say so");
-  assert.deepEqual({ ...r.foldLineCopy(plan, 0) }, { title: "Fold what I’ve read", detail: "3 stories here you’ve finished or dropped" });
+  assert.deepEqual([...rules().readRows(rows)].map((row) => row.id), [1, 2, 4]);
+  assert.deepEqual([...rules().readRows(null)], []);
+});
 
-  plan = r.foldPlan(rows, { on: true, answered: true }, {});
-  assert.deepEqual([...plan.fold], [0, 1, 7], "Hidden rows stay as Hide left them; Reading and Paused stay full");
-  assert.equal(plan.line, "on");
-  assert.deepEqual({ ...r.foldLineCopy(plan, 3) }, { title: "Folded 3 you’ve finished or dropped", detail: "2 new to you on this page" });
-  assert.deepEqual([...r.foldPlan(rows, { on: true, answered: true }, { "ao3:2": true }).fold], [0, 7], "a story you showed stays shown");
+test("stories are hidden only on lists people look for stories in", () => {
+  const r = rules();
+  const on = (platform, address) => r.hidesReadHere(platform, new URL(address));
+  for (const path of [
+    "/works?tag_id=x", "/works/", "/works/search?work_search[query]=x", "/tags/Hurt*s*Comfort/works", "/tags/Hurt*s*Comfort",
+    "/collections/yuletide2025/works", "/collections/yuletide2025", "/collections/yuletide2025/tags/Fluff/works",
+    "/works?tag_id=x&user_id=",
+  ]) assert.equal(on("ao3", "https://archiveofourown.org" + path), true, path);
+  for (const path of [
+    "/", "/users/someone", "/users/someone/works", "/users/someone/pseuds/x/works?fandom_id=1", "/users/someone/readings",
+    "/users/someone/readings?show=to-read", "/users/someone/bookmarks", "/bookmarks", "/tags/x/bookmarks", "/series/12",
+    "/works?user_id=someone&tag_id=x", "/works?pseud_id=someone", "/collections", "/collections/x/bookmarks", "/works/1/related_works",
+  ]) assert.equal(on("ao3", "https://archiveofourown.org" + path), false, path);
+  for (const path of [
+    "/book/Pride-and-Prejudice/", "/anime/Naruto/?&srt=1", "/search/?keywords=x&type=story", "/Harry-Potter-and-Naruto-Crossovers/224/1402/",
+    "/j/0/0/0/", "/community/Some-Community/123/",
+  ]) assert.equal(on("ffn", "https://www.fanfiction.net" + path), true, path);
+  for (const path of ["/", "/u/123/someone", "/favorites/story.php", "/alert/story.php", "/~someone"]) {
+    assert.equal(on("ffn", "https://www.fanfiction.net" + path), false, path);
+  }
+  assert.equal(r.hidesReadHere("other", new URL("https://archiveofourown.org/works")), false);
+});
 
-  assert.equal(r.foldPlan(rows, { on: false, answered: true }, {}).line, null, "after Not now it isn't offered again");
-  assert.equal(r.foldPlan(rows, { on: false, answered: true, everOn: true }, {}).line, "off", "once used, the switch stays to hand");
-  assert.equal(r.foldPlan(rows.slice(0, 1), { on: true, answered: true }, {}).line, "on");
+test("the line says how many, and what the button does next", () => {
+  const copy = (...args) => ({ ...rules().readLineCopy(...args) });
+  assert.deepEqual(copy(5, false), { text: "5 stories you’ve read are hidden", action: "Show" });
+  assert.deepEqual(copy(1, false), { text: "1 story you’ve read is hidden", action: "Show" });
+  assert.deepEqual(copy(5, true), { text: "Showing 5 stories you’ve read", action: "Hide" });
+  assert.deepEqual(copy(1, true), { text: "Showing 1 story you’ve read", action: "Hide" });
 });
 
 // ---------------------------------------------------------------------------
@@ -496,7 +512,7 @@ test("before five chapters the sheet says nothing about pace", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Lists: fold what you've read (with the real list overlay)
+// Lists: hide stories you've read (with the real list overlay)
 // ---------------------------------------------------------------------------
 
 async function openListing({ html, url, entries, extra = {} }) {
@@ -511,8 +527,9 @@ async function openListing({ html, url, entries, extra = {} }) {
     libraryOverlayCache: { entries, apiBase: "https://trace.test", accountId: "acct-test", contextVersion: 1 },
   }, extra));
   const sent = [];
+  const changed = [];
   const chrome = {
-    storage: { local: storage.local, onChanged: { addListener() {} } },
+    storage: { local: storage.local, onChanged: { addListener(listener) { changed.push(listener); } } },
     runtime: {
       lastError: null,
       onMessage: { addListener() {} },
@@ -531,7 +548,8 @@ async function openListing({ html, url, entries, extra = {} }) {
   window.eval(OVERLAY_SRC);
   window.document.dispatchEvent(new window.Event("DOMContentLoaded", { bubbles: true }));
   await sleep(150);
-  return { window, document: window.document, storage, sent };
+  const change = (changes) => changed.forEach((listener) => listener(changes, "local"));
+  return { window, document: window.document, storage, sent, change };
 }
 
 const entry = (status, extra = {}) => Object.assign({
@@ -546,127 +564,184 @@ const AO3_ENTRIES = {
   "ao3:99100012": entry("PAUSED"),
 };
 
-test("AO3 list offers Fold once there are three stories you've finished or dropped", async () => {
-  const page = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: AO3_ENTRIES });
+const AO3_LIST = "https://archiveofourown.org/works?tag_id=x";
+const AO3_READ = ["work_99100010", "work_99100013", "work_99100022"];
+const HIDE_READ = { prefHideReadEnabled: true };
+const hiddenRows = (page) => Array.from(page.document.querySelectorAll("[data-trace-read-hidden]")).map((row) => row.id).sort();
+const readLine = (page) => page.document.querySelector("[data-trace-read-line]");
+const ao3Page = (options = {}) => openListing(Object.assign({ html: fixture("ao3_listing.html"), url: AO3_LIST, entries: AO3_ENTRIES }, options));
+
+test("off, a list has nothing hidden and nothing about it on the page", async () => {
+  const page = await ao3Page();
   try {
-    const line = page.document.querySelector("[data-trace-fold-line]");
-    assert.ok(line, "the offer shows");
-    assert.equal(line.getAttribute("data-trace-fold-line"), "offer");
-    assert.match(line.textContent, /Fold what I’ve read/);
-    assert.match(line.textContent, /3 stories here you’ve finished or dropped/);
-    const list = page.document.querySelector("#work_99100013").parentElement;
-    assert.equal(line.nextElementSibling, list, "the line sits above the list");
-    assert.equal(page.document.querySelectorAll("[data-trace-folded]").length, 0, "nothing folds before you say so");
-    const toggle = line.querySelector("[role='switch']");
-    assert.equal(toggle.getAttribute("aria-checked"), "false");
-    const addsBefore = page.document.querySelectorAll("[data-trace-library-overlay-wrap] button").length;
-
-    toggle.click();
-    await sleep(30);
-    assert.deepEqual(JSON.parse(JSON.stringify(page.storage.state.traceListFoldV1)), { on: true, answered: true, everOn: true });
-    const folded = Array.from(page.document.querySelectorAll("[data-trace-folded='1']")).map((row) => row.id).sort();
-    assert.deepEqual(folded, ["work_99100010", "work_99100013", "work_99100022"]);
-    const row = page.document.querySelector("#work_99100013");
-    assert.equal(row.getAttribute("data-trace-row-hidden"), "1", "folded with Hide's own row code");
-    const placeholder = row.querySelector("[data-trace-fold-row]");
-    assert.ok(placeholder);
-    assert.match(placeholder.textContent, /^Finished/);
-    assert.equal(placeholder.querySelectorAll("svg").length, 5, "your stars");
-    assert.match(placeholder.textContent, /Show$/);
-    assert.match(page.document.querySelector("#work_99100022 [data-trace-fold-row]").textContent, /· ch 3/);
-    const summary = page.document.querySelector("[data-trace-fold-line]");
-    assert.equal(summary.getAttribute("data-trace-fold-line"), "on");
-    assert.match(summary.textContent, /Folded 3 you’ve finished or dropped/);
-    assert.match(summary.textContent, /15 new to you on this page/);
-    assert.equal(page.document.querySelector("#work_99100006").getAttribute("data-trace-folded"), null, "Reading stays full");
-    assert.equal(page.document.querySelector("#work_99100012").getAttribute("data-trace-folded"), null, "Paused stays full");
-    const addsAfter = page.document.querySelectorAll("[data-trace-library-overlay-wrap] button").length;
-    assert.ok(addsAfter >= addsBefore - 3, "+ Add to Trace rows are untouched");
-    assert.ok(page.document.querySelector("#work_99100001 [data-trace-library-overlay-wrap]"), "new rows keep their controls");
-    assert.equal(page.sent.filter((m) => /HIDDEN|PREFERENCE/.test(m.type)).length, 0, "folding sends nothing");
-
-    placeholder.querySelector("[data-trace-fold-show]").click();
-    await sleep(10);
-    assert.equal(row.getAttribute("data-trace-row-hidden"), null, "Show puts the row back");
-    assert.equal(row.querySelector("[data-trace-fold-row]"), null);
-    assert.match(page.document.querySelector("[data-trace-fold-line]").textContent, /Folded 2 you’ve finished or dropped/);
-
-    page.document.querySelector("[data-trace-fold-line] [role='switch']").click();
-    await sleep(30);
-    assert.equal(page.document.querySelectorAll("[data-trace-folded]").length, 0, "off unfolds everything");
-    assert.equal(page.document.querySelector("[data-trace-fold-line]").getAttribute("data-trace-fold-line"), "off");
+    assert.deepEqual(hiddenRows(page), []);
+    assert.equal(readLine(page), null);
+    assert.doesNotMatch(page.document.body.textContent, /Fold what I’ve read|you’ve read/);
   } finally {
     page.window.close();
   }
 });
 
-test("the fold switch answers a tap anywhere in its 44 pt area", async () => {
-  const page = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: AO3_ENTRIES });
+test("on, finished and dropped stories go, with one line under AO3's count", async () => {
+  const page = await ao3Page({ extra: HIDE_READ });
   try {
-    const toggle = page.document.querySelector("[data-trace-fold-line] [role='switch']");
-    const hit = toggle.parentElement;
-    assert.match(hit.getAttribute("style"), /min-height:\s*44px/);
-    hit.dispatchEvent(new page.window.MouseEvent("click", { bubbles: true, cancelable: true }));
-    await sleep(30);
-    assert.equal(page.storage.state.traceListFoldV1.on, true);
-    assert.equal(page.document.querySelectorAll("[data-trace-folded='1']").length, 3);
+    assert.deepEqual(hiddenRows(page), AO3_READ);
+    const display = (id) => page.window.getComputedStyle(page.document.getElementById(id)).display;
+    assert.equal(display("work_99100013"), "none");
+    assert.notEqual(display("work_99100006"), "none", "Reading stays");
+    assert.notEqual(display("work_99100012"), "none", "Paused stays");
+    assert.ok(page.document.querySelector("#work_99100001 [data-trace-library-overlay-wrap]"), "new stories keep their controls");
+
+    const line = readLine(page);
+    assert.equal(line.textContent, "3 stories you’ve read are hidden · Show");
+    assert.match(line.previousElementSibling.textContent, /1 - 20 of 4,812 Works in/);
+    assert.equal(page.document.querySelectorAll("[data-trace-read-line]").length, 1);
+    assert.equal(page.document.querySelector("[role='switch']"), null);
+
+    const button = line.querySelector("button");
+    assert.equal(button.getAttribute("aria-label"), "Show stories you’ve read");
+    button.focus();
+    button.click();
+    assert.deepEqual(hiddenRows(page), []);
+    assert.notEqual(display("work_99100013"), "none");
+    assert.equal(readLine(page), line, "the line is changed, not replaced");
+    assert.equal(page.document.activeElement, button);
+    assert.equal(line.textContent, "Showing 3 stories you’ve read · Hide");
+    assert.equal(button.getAttribute("aria-label"), "Hide stories you’ve read");
+    button.click();
+    assert.deepEqual(hiddenRows(page), AO3_READ);
+
+    assert.deepEqual(page.storage.writes, [], "Show changes this page, not the setting");
+    assert.equal(page.sent.filter((m) => /HIDDEN|PREFERENCE/.test(m.type)).length, 0, "nothing is sent");
   } finally {
     page.window.close();
   }
 });
 
-test("Not now isn't asked again, and Hide keeps its own placeholder", async () => {
+test("folding on becomes this setting on, until the reader changes it", async () => {
+  const folded = { on: true, answered: true, everOn: true };
+  const cases = [
+    [{ traceListFoldV1: folded }, AO3_READ],
+    [{ traceListFoldV1: { on: false, answered: true, everOn: true } }, []],
+    [{ traceListFoldV1: folded, prefHideReadEnabled: false }, []],
+    [{ traceListFoldV1: { on: false }, prefHideReadEnabled: true }, AO3_READ],
+  ];
+  for (const [extra, expected] of cases) {
+    const page = await ao3Page({ extra });
+    try {
+      assert.deepEqual(hiddenRows(page), expected, JSON.stringify(extra));
+      assert.equal(page.document.querySelector("[data-trace-fold-line], [data-trace-fold-row]"), null);
+    } finally {
+      page.window.close();
+    }
+  }
+});
+
+test("a finished story with new chapters stays, whether Trace or the page knows about them", async () => {
+  const entries = Object.assign({}, AO3_ENTRIES, {
+    "ao3:99100013": entry("FINISHED", { catchupState: "BEHIND", newChapterCount: 2 }),
+    "ao3:99100010": entry("FINISHED", { chapters: { current: 1, total: 1 } }),
+  });
+  const dom = new JSDOM(fixture("ao3_listing.html"));
+  dom.window.document.querySelector("#work_99100010 dl.stats dd.chapters").textContent = "4/?";
+  const page = await ao3Page({ html: dom.serialize(), entries, extra: HIDE_READ });
+  try {
+    assert.deepEqual(hiddenRows(page), ["work_99100022"]);
+    assert.equal(readLine(page).textContent, "1 story you’ve read is hidden · Show");
+  } finally {
+    page.window.close();
+  }
+});
+
+test("a story hidden with Hide keeps its own line and isn't counted", async () => {
   const entries = Object.assign({}, AO3_ENTRIES, { "ao3:99100016": Object.assign(entry("FINISHED"), { browsePreference: { hidden: true } }) });
-  const page = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries });
+  const page = await ao3Page({ entries, extra: HIDE_READ });
   try {
     assert.ok(page.document.querySelector("#work_99100016 [data-trace-hidden-placeholder]"));
-    // Not now (×) is a 44 × 44 target, pulled into the gap and padding so it sits where the 32 pt one did.
-    const notNow = page.document.querySelector("[data-trace-fold-dismiss]");
-    assert.equal(notNow.style.width, "44px");
-    assert.equal(notNow.style.height, "44px");
-    assert.equal(notNow.style.marginLeft, "-6px");
-    assert.equal(notNow.style.marginRight, "-12px");
-    notNow.click();
-    await sleep(20);
-    assert.equal(page.document.querySelector("[data-trace-fold-line]"), null);
-    assert.deepEqual(JSON.parse(JSON.stringify(page.storage.state.traceListFoldV1)), { on: false, answered: true, everOn: false });
+    assert.deepEqual(hiddenRows(page), AO3_READ);
+    assert.match(readLine(page).textContent, /^3 stories/);
   } finally {
     page.window.close();
   }
-  const again = await openListing({
-    html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries,
-    extra: { traceListFoldV1: { on: false, answered: true } },
-  });
+});
+
+test("when everything on the page is read, the line is still there to say so", async () => {
+  const ids = Array.from(fixture("ao3_listing.html").matchAll(/<li id="work_(\d+)"/g)).map((m) => m[1]);
+  const page = await ao3Page({ entries: Object.fromEntries(ids.map((id) => ["ao3:" + id, entry("FINISHED")])), extra: HIDE_READ });
   try {
-    assert.equal(again.document.querySelector("[data-trace-fold-line]"), null);
+    assert.equal(hiddenRows(page).length, ids.length);
+    assert.equal(readLine(page).textContent, ids.length + " stories you’ve read are hidden · Show");
+    assert.equal(readLine(page).closest("[data-trace-read-hidden]"), null);
   } finally {
-    again.window.close();
-  }
-  const on = await openListing({
-    html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries,
-    extra: { traceListFoldV1: { on: true, answered: true, everOn: true } },
-  });
-  try {
-    const hidden = on.document.querySelector("#work_99100016");
-    assert.ok(hidden.querySelector("[data-trace-hidden-placeholder]"), "Hidden by Trace stays as it was");
-    assert.equal(hidden.querySelector("[data-trace-fold-row]"), null);
-    assert.equal(on.document.querySelectorAll("[data-trace-folded='1']").length, 3);
-  } finally {
-    on.window.close();
+    page.window.close();
   }
 });
 
-test("FanFiction.net lists fold too, and show time at your pace beside Words", async () => {
+test("someone's own page, AO3 History and a series show every story", async () => {
+  for (const path of ["/users/someone/works", "/users/someone/readings", "/series/12", "/works?user_id=someone"]) {
+    const page = await ao3Page({ url: "https://archiveofourown.org" + path, extra: HIDE_READ });
+    try {
+      assert.deepEqual(hiddenRows(page), [], path);
+      assert.equal(readLine(page), null, path);
+      assert.ok(page.document.querySelector("#work_99100013 [data-trace-library-overlay-wrap]"), path + " keeps its badges");
+    } finally {
+      page.window.close();
+    }
+  }
+});
+
+test("it works with Trace's badges turned off", async () => {
+  const entries = Object.assign({}, AO3_ENTRIES, { "ao3:99100016": Object.assign(entry("FINISHED"), { browsePreference: { hidden: true } }) });
+  const page = await ao3Page({ entries, extra: Object.assign({ prefLibraryInlayEnabled: false }, HIDE_READ) });
+  try {
+    assert.equal(page.document.querySelector("[data-trace-library-overlay-wrap]"), null, "no badges");
+    assert.deepEqual(hiddenRows(page), ["work_99100010", "work_99100013", "work_99100016", "work_99100022"]);
+    assert.equal(readLine(page).textContent, "4 stories you’ve read are hidden · Show");
+  } finally {
+    page.window.close();
+  }
+});
+
+test("changing the setting changes an open page, and a story finished there stays put", async () => {
+  const page = await ao3Page();
+  const set = async (values) => {
+    Object.assign(page.storage.state, values);
+    page.change(Object.fromEntries(Object.entries(values).map(([key, newValue]) => [key, { newValue }])));
+    await sleep(100);
+  };
+  const cacheWith = (entries) => ({ libraryOverlayCache: Object.assign({}, page.storage.state.libraryOverlayCache, { entries }) });
+  try {
+    await set({ prefHideReadEnabled: true });
+    assert.deepEqual(hiddenRows(page), AO3_READ);
+    await set(cacheWith(Object.assign({}, AO3_ENTRIES, { "ao3:99100006": entry("FINISHED") })));
+    assert.deepEqual(hiddenRows(page), AO3_READ, "the story the reader just finished here doesn't vanish");
+    readLine(page).querySelector("button").click();
+    await set({ prefHideReadEnabled: false });
+    assert.equal(readLine(page), null);
+    await set({ prefHideReadEnabled: true });
+    assert.deepEqual(hiddenRows(page), AO3_READ, "Show doesn't outlast the setting");
+    await set({ traceAuthState: { state: "signed_out" }, authToken: null, libraryOverlayCache: null });
+    assert.deepEqual(hiddenRows(page), [], "signed out, every story is back");
+    assert.equal(readLine(page), null);
+  } finally {
+    page.window.close();
+  }
+});
+
+test("FanFiction.net lists hide read stories too, and show time at your pace beside Words", async () => {
   const html = fixture("ffn_listing.html");
   const keys = Array.from(new Set(html.match(/\/s\/\d+\//g))).slice(0, 4).map((s) => "ffn:" + s.match(/\d+/)[0]);
   const entries = { [keys[0]]: entry("FINISHED"), [keys[1]]: entry("DROPPED"), [keys[2]]: entry("FINISHED"), [keys[3]]: entry("READING") };
   const samples = Array.from({ length: 6 }, (_, i) => ({ w: 3000, ms: 600_000, t: 1 + i }));
   const page = await openListing({
     html, url: "https://www.fanfiction.net/book/Pride-and-Prejudice/", entries,
-    extra: { traceListFoldV1: { on: true, answered: true, everOn: true }, traceReadingPaceV1: { samples } },
+    extra: Object.assign({ traceReadingPaceV1: { samples } }, HIDE_READ),
   });
   try {
-    assert.equal(page.document.querySelectorAll("[data-trace-folded='1']").length, 3);
+    const hidden = page.document.querySelectorAll("[data-trace-read-hidden]");
+    assert.equal(hidden.length, 3);
+    assert.equal(readLine(page).textContent, "3 stories you’ve read are hidden · Show");
+    assert.equal(readLine(page).nextElementSibling, hidden[0], "right above the first story");
     const estimate = page.document.querySelector("[data-trace-pace-estimate]");
     assert.ok(estimate, "rows show time at your pace once calibrated");
     const meta = estimate.parentElement;

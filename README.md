@@ -34,6 +34,8 @@ While you read a story, it notes where you are: the chapter, which paragraph and
 
 It counts the words in each chapter you read, and times how long you spend reading it with the page in front and moving (not idle), to learn your reading pace. Only the counts and times are kept, on your device, and nothing is sent.
 
+If you turn on **Hide stories I've read**, it hides the stories you've finished or dropped on AO3 and FanFiction.net lists. That happens in your browser, on the page you're looking at. Nothing is sent, and AO3 and FanFiction.net aren't asked for anything extra.
+
 When you save a story, Trace may tell the extension to ask when you read it. The extension keeps a note of that on your device: which story, which account and when to stop asking, a day later. It keeps no more than 50 of these. Changing the story's status, finishing it or signing out deletes the note, and one that's run out is deleted the next time the extension looks.
 
 If you save an AO3 search filter, the filter is kept in the extension so you can use it again. When you're signed in, it's also synced to your account so it shows up on your other devices.
@@ -112,7 +114,7 @@ On iPhone and iPad the Trace app hands the extension that key, so the extension 
 - `Shared (Extension)/Resources/library-overlay.js`: the Trace buttons and story sheet you see on those pages.
 - `Shared (Extension)/Resources/sync.js`: how it picks up your sign-in from the Trace website.
 - `src/extension-runtime/` and `src/extension-core/`: everything that talks to Trace's servers. Only the background script does that. The page scripts ask it for what they need.
-- `Shared (Extension)/Resources/trace-reading.js`: the reading extras that stay on your device: your place in a chapter, your reading pace, **Fold what I've read** on lists, and the rating card at the end of a story.
+- `Shared (Extension)/Resources/trace-reading.js`: the reading extras that stay on your device: your place in a chapter, your reading pace, **Hide stories I've read** on lists, and the rating card at the end of a story.
 - `Shared (Extension)/Resources/trace-open-veil.js`: when a link from Trace opens a story in a new tab, this hides that page for up to 1.2 seconds while the extension checks whether the story is already open in another tab. If it is, Trace switches to that tab and closes the new one, so you don't see a page flash up and disappear.
 
 `Shared (Extension)/Resources/background.js`, `popup-config.js` and `content-config.js` are generated, but committed because Safari uses them as they are. Don't edit them by hand. Run `npm run build:safari` and commit what it writes. `npm test` fails if they're out of date.

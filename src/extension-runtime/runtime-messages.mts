@@ -173,6 +173,7 @@ export interface PopupStateResponse {
   readonly capacity: PublicCapacityRecovery | null;
   readonly autoTrackEnabled: boolean;
   readonly libraryInlayEnabled: boolean;
+  readonly hideReadEnabled: boolean;
   readonly ao3SavedFiltersEnabled: boolean;
   readonly metadataImproveEnabled: boolean;
   readonly activeWork: PublicWorkState | null;
@@ -201,12 +202,24 @@ const MAX_PROJECTION_WORK_KEYS = 250;
 export const POPUP_PREFERENCE_KEYS = Object.freeze([
   "prefAutoTrackEnabled",
   "prefLibraryInlayEnabled",
+  "prefHideReadEnabled",
+  "traceListFoldV1",
   "prefAo3SavedFiltersEnabled",
   "prefMetadataImproveEnabled",
 ] as const);
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Hide stories I've read replaced "Fold what I've read". A reader who had
+ * folding on keeps it on until they change the new setting.
+ */
+export function hideReadEnabled(preferences: Readonly<Record<string, unknown>>): boolean {
+  if (typeof preferences.prefHideReadEnabled === "boolean") return preferences.prefHideReadEnabled;
+  const folding = preferences.traceListFoldV1;
+  return isRecord(folding) && folding.on === true;
 }
 
 export function isSessionAction(value: unknown): value is SessionAction {

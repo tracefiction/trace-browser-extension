@@ -1703,7 +1703,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   const without = createPopupHarness(KEEP_A_COPY_CONNECTED);
   await flush();
   assert.equal(without.document.getElementById("popup-keep-a-copy-row").hidden, true);
-  assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 4 on");
+  assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
 
   const h = createPopupHarness({
     ...KEEP_A_COPY_CONNECTED,
@@ -1716,7 +1716,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(row.querySelector("strong").textContent, "Keep a Copy");
   assert.equal(input.checked, false);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace");
-  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
   assert.equal(h.messages.some((message) => message.type === "KEEP_A_COPY_VIEW"), false);
   assert.equal(h.permissionRequests.length, 0, "opening the popup asks for nothing");
 
@@ -1725,7 +1725,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(h.store.prefKeepACopyEnabled, true);
   assert.equal(h.store.keepACopyWantedAt, null);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "3 of 4 stories · last copy 14:02");
-  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 5 on");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 6 on");
 });
 
 test("Keep a Copy asks Firefox only for downloads", async () => {
@@ -1757,7 +1757,7 @@ test("Keep a Copy stays off when the browser's question is declined", async () =
     assert.equal(h.store.keepACopyWantedAt, null);
     assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent,
       "Keep a Copy needs your browser’s permission to save downloads. Turn it on again to allow it.");
-    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
   }
 });
 
@@ -1881,7 +1881,7 @@ test("Keep a Copy is hidden until the server turns it on, and on Firefox for And
   });
   await flush();
   assert.equal(serverOff.document.getElementById("popup-keep-a-copy-row").hidden, true);
-  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 4 on");
+  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
 
   const android = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, platformOs: "android", keepACopy: view });
   await flush();
@@ -1952,7 +1952,7 @@ test("connected popup shows summary, preferences and import", async () => {
   assert.equal(preferences.open, false);
   assert.equal(
     h.document.getElementById("popup-preferences-count").textContent,
-    "2 of 4 on",
+    "2 of 5 on",
   );
   assert.equal(h.document.getElementById("pref-auto-track").checked, false);
   assert.equal(h.document.getElementById("pref-library-inlay").checked, true);
@@ -3216,6 +3216,7 @@ test("popup shows controls and saves toggle changes", async () => {
   const localSection = h.document.getElementById("popup-local-settings");
   const auto = h.document.getElementById("pref-auto-track");
   const inlay = h.document.getElementById("pref-library-inlay");
+  const hideRead = h.document.getElementById("pref-hide-read");
   const savedFilters = h.document.getElementById("pref-ao3-saved-filters");
   const metadata = h.document.getElementById("pref-metadata-improve");
 
@@ -3226,6 +3227,8 @@ test("popup shows controls and saves toggle changes", async () => {
   assert.match(localSection.textContent, /Saved filters on AO3/i);
   assert.equal(auto.checked, false);
   assert.equal(inlay.checked, true);
+  assert.equal(hideRead.checked, false, "off until the reader turns it on");
+  assert.match(hideRead.closest("label").textContent, /Hide stories I’ve read\s+Leaves finished and dropped stories out of AO3 and FanFiction\.net lists/);
   assert.equal(savedFilters.checked, false);
   assert.equal(metadata.checked, true);
 
@@ -3233,6 +3236,8 @@ test("popup shows controls and saves toggle changes", async () => {
   auto.dispatchEvent(new h.window.Event("change", { bubbles: true }));
   inlay.checked = false;
   inlay.dispatchEvent(new h.window.Event("change", { bubbles: true }));
+  hideRead.checked = true;
+  hideRead.dispatchEvent(new h.window.Event("change", { bubbles: true }));
   savedFilters.checked = true;
   savedFilters.dispatchEvent(new h.window.Event("change", { bubbles: true }));
   metadata.checked = false;
@@ -3240,6 +3245,7 @@ test("popup shows controls and saves toggle changes", async () => {
 
   assert.equal(h.store.prefAutoTrackEnabled, true);
   assert.equal(h.store.prefLibraryInlayEnabled, false);
+  assert.equal(h.store.prefHideReadEnabled, true);
   assert.equal(h.store.prefAo3SavedFiltersEnabled, true);
   assert.equal(h.store.prefMetadataImproveEnabled, false);
 });

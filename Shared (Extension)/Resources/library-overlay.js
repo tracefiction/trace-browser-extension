@@ -29,10 +29,12 @@
   const ACCOUNT_PROJECTION_GET_MESSAGE = "TRACE_ACCOUNT_PROJECTION_GET";
   const ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
   const MAX_PROJECTION_WORK_KEYS = 250;
+  const HIDE_READ_KEYS = ["prefHideReadEnabled", "traceListFoldV1"];
   const TRACE_ACCOUNT_ID_KEY = "traceAccountId";
   const TRACE_API_BASE_STORAGE_KEY = "traceApiBase";
   var currentTraceAuthState = null;
   var confirmedQuickAddEntries = new Map();
+  var addedOnThisPage = new Set();
   var listingActionSurfaceOpener = null;
   var listingActionSurfaceTrigger = null;
   var listingViewportFrame = null;
@@ -4898,28 +4900,35 @@ function traceRefreshPageTokens() {
     };
   }
 
-  // "Fold what I've read" and time at your pace live in trace-reading.js.
-  // It folds rows with the same code as Hide. Lists work the same without it.
-  function applyReadingListExtras(rows) {
+  // Hide stories I've read replaced "Fold what I've read". A reader who had
+  // folding on keeps it on until they change the new setting.
+  function hideReadOn(preferences) {
+    if (!preferences) return false;
+    if (typeof preferences.prefHideReadEnabled === "boolean") return preferences.prefHideReadEnabled;
+    return !!(preferences.traceListFoldV1 && preferences.traceListFoldV1.on === true);
+  }
+
+  // Hiding stories you've read and time at your pace live in trace-reading.js.
+  // Lists work the same without it.
+  function applyReadingListExtras(rows, hideRead, estimates) {
     var reading = globalThis.TraceReading;
-    if (!reading || typeof reading.applyListFold !== "function") return;
+    if (!reading || typeof reading.applyList !== "function") return;
     try {
-      reading.applyListFold(rows, {
-        collapse: collapseListingRow,
-        restore: restoreListingRow,
+      reading.applyList(rows, {
+        hideRead: hideRead === true,
+        estimates: estimates !== false,
         status: entryDisplayStatusValue,
-        rating: entryRatingValue,
       });
     } catch {
     }
   }
 
-  function decorate(entries, workPreferences, showQuickAdd) {
-    const anchors = document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]');
-    const decoratedKeys = new Set();
-    const decoratedRows = new WeakSet();
-    const readingRows = [];
-    for (const a of anchors) {
+  // Each story on the page once: its link, its row, and which story it is.
+  function listedWorks() {
+    const works = [];
+    const keys = new Set();
+    const rows = new WeakSet();
+    for (const a of document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]')) {
       if (a.hasAttribute(ATTR)) continue;
       const href = a.getAttribute("href");
       if (!href) continue;
@@ -4932,21 +4941,56 @@ function traceRefreshPageTokens() {
       const info = keyFromAbsoluteUrl(absUrl);
       if (!info) continue;
       if (!isDecoratableWorkLink(absUrl, info)) continue;
-      if (decoratedKeys.has(info.key)) continue;
+      if (keys.has(info.key)) continue;
+      const row = listingRowForAnchor(info.platform, a);
+      if (row) {
+        if (rows.has(row)) continue;
+        rows.add(row);
+      }
+      keys.add(info.key);
+      works.push({ anchor: a, info: info, row: row });
+    }
+    return works;
+  }
 
+  function readingRow(work, entry) {
+    var published = work.info.platform === "ao3" ? ao3PublishedChaptersNearAnchor(work.anchor) : null;
+    var known = entry && entry.chapters && entry.chapters.total;
+    return {
+      row: work.row,
+      entry: entry,
+      workKey: work.info.key,
+      platform: work.info.platform,
+      // Trace may not have heard yet, but the row in front of the reader has.
+      newChapters: entryShowsNewChapters(entry) ||
+        (typeof known === "number" && published !== null && published > known),
+      changedHere: addedOnThisPage.has(work.info.key),
+    };
+  }
+
+  // For lists without Trace's badges: only what hiding read stories needs.
+  // Hide has no line of its own there, so a hidden story counts like any other.
+  function readingRowsWithoutBadges(entries) {
+    return listedWorks().filter(function (work) { return work.row; }).map(function (work) {
+      var entry = normalizeOverlayEntry(entries[work.info.key]);
+      if (entry) entry.hidden = false;
+      return readingRow(work, entry);
+    });
+  }
+
+  function decorate(entries, workPreferences, showQuickAdd, hideRead) {
+    const readingRows = [];
+    for (const work of listedWorks()) {
+      const a = work.anchor;
+      const info = work.info;
+      const listingRow = work.row;
       const entry = normalizeOverlayEntry(
         entries[info.key],
         workPreferences[info.key],
       );
 
       var placement = listingPlacementForAnchor(info, a);
-      var listingRow = listingRowForAnchor(info.platform, a);
-      if (listingRow) {
-        if (decoratedRows.has(listingRow)) continue;
-        decoratedRows.add(listingRow);
-        removeExistingTraceWrapsInRow(listingRow);
-      }
-      decoratedKeys.add(info.key);
+      if (listingRow) removeExistingTraceWrapsInRow(listingRow);
       if (entry && entry.hidden && listingRow) {
         placement = {
           kind: "hidden-placeholder",
@@ -4987,17 +5031,9 @@ function traceRefreshPageTokens() {
       if (entry && entry.hidden && listingRow) {
         collapseListingRow(listingRow, wrap);
       }
-      if (listingRow) {
-        readingRows.push({
-          row: listingRow,
-          entry: entry,
-          workKey: info.key,
-          platform: info.platform,
-          title: (a.textContent || "").trim(),
-        });
-      }
+      if (listingRow) readingRows.push(readingRow(work, entry));
     }
-    applyReadingListExtras(readingRows);
+    applyReadingListExtras(readingRows, hideRead);
   }
 
   function visibleWorkKeys() {
@@ -5104,11 +5140,13 @@ function traceRefreshPageTokens() {
       return;
     }
     renderConnectNotice(res && res.traceAuthState, hasAuth);
+    var entries = entriesWithConfirmedQuickAdds((cache && cache.entries) || {});
+    var hideRead = hideReadOn(res);
     if (res && res.prefLibraryInlayEnabled === false) {
       clearBadges();
+      applyReadingListExtras(hideRead ? readingRowsWithoutBadges(entries) : [], hideRead, false);
       return;
     }
-    var entries = entriesWithConfirmedQuickAdds((cache && cache.entries) || {});
     var workPreferences = (cache && cache.workPreferences) || {};
     var showQuickAdd =
       authStateAllowsActions(res && res.traceAuthState, hasAuth) &&
@@ -5122,9 +5160,10 @@ function traceRefreshPageTokens() {
       !showQuickAdd
     ) {
       if (openSurfaceKey) closeListingActionSurface();
+      applyReadingListExtras([], false, false);
       return;
     }
-    decorate(entries, workPreferences, showQuickAdd);
+    decorate(entries, workPreferences, showQuickAdd, hideRead);
     if (openSurfaceKey && !reopenActionSurface(openSurfaceKey, true)) {
       closeListingActionSurface();
     }
@@ -5132,6 +5171,7 @@ function traceRefreshPageTokens() {
   }
 
   function rememberConfirmedQuickAdd(workKey, entry) {
+    addedOnThisPage.add(workKey);
     confirmedQuickAddEntries.delete(workKey);
     confirmedQuickAddEntries.set(workKey, entry);
     while (confirmedQuickAddEntries.size > MAX_PROJECTION_WORK_KEYS) {
@@ -5182,7 +5222,7 @@ function traceRefreshPageTokens() {
     renderPageOnlyAccess();
     try {
       if (KERNEL_SESSION_ACTIVE) {
-        ext.storage.local.get(["prefLibraryInlayEnabled"], function (preferences) {
+        ext.storage.local.get(["prefLibraryInlayEnabled", ...HIDE_READ_KEYS], function (preferences) {
           if (ext.runtime.lastError) return;
           ext.runtime.sendMessage(
             {
@@ -5206,8 +5246,7 @@ function traceRefreshPageTokens() {
                 );
               }
               renderProjection({
-                prefLibraryInlayEnabled:
-                  preferences && preferences.prefLibraryInlayEnabled,
+                ...preferences,
                 traceAuthState: snapshot,
                 authToken: snapshot.state === "connected" ? "kernel-session" : null,
               }, response.projection);
@@ -5220,6 +5259,7 @@ function traceRefreshPageTokens() {
         [
           "libraryOverlayCache",
           "prefLibraryInlayEnabled",
+          ...HIDE_READ_KEYS,
           "authToken",
           "traceAuthState",
           TRACE_ACCOUNT_ID_KEY,
@@ -5281,6 +5321,7 @@ function traceRefreshPageTokens() {
             !changes.libraryOverlayCache &&
             !changes[ACCOUNT_PROJECTION_REVISION_KEY] &&
             !changes.prefLibraryInlayEnabled &&
+            !changes.prefHideReadEnabled &&
             !changes.traceAuthState &&
             !changes.authToken &&
             !changes[TRACE_ACCOUNT_ID_KEY] &&

@@ -4,6 +4,8 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- **Hide stories I've read** is a new setting in the popup. Turn it on and stories you've finished or dropped don't show in AO3 and FanFiction.net lists. A small line says how many are hidden on the page, with **Show** to bring them back there. A finished story with new chapters still shows. It's off until you turn it on, and nothing is sent. It doesn't hide anything on people's own pages, in your AO3 History or bookmarks, or in a series.
+- It replaces **Fold what I've read**, which is gone from lists. If you had folding on, the new setting is on.
 - If Trace can't be reached when you finish a story or read a chapter, it's now dated when you read it, once it's sent. If you read several chapters of a story before then, only the furthest is sent, dated when you read that one. Trace keeps it for up to a week.
 - Marking a story you've just added **Finished** or **Dropped** asks **When did you read it?** in the story sheet and the list sheet. If you read it before, Trace doesn't count today's visit as reading. It can ask for up to a day after you add the story, until you change its status or sign out. If the story was already Finished or Dropped on another device, it tells you instead of saying your answer was saved.
 - A story you brought in from your AO3 History and haven't sorted now says **No status yet** in lists, on the story page and in the popup, and its sheet says **Last opened on AO3 3 weeks ago**. Before, it said **Saved** and **Opened chapter 1**, as if you'd told Trace that.
