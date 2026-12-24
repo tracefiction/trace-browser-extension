@@ -7297,6 +7297,18 @@ function appendStoryRatingControls(body, view, workKey) {
   body.appendChild(wrap);
 }
 
+// Reading a complete story to its last chapter finishes it; one still going
+// is Caught up. The page can know better than Trace, unless the reader has
+// said themselves whether the story is complete.
+function storyMarkReadStatus(entry, chapter) {
+  var item = storySheetCurrentItem();
+  var published = finishQualifyPostedChapterCount(item);
+  if (published != null && published > chapter) return "CAUGHT_UP";
+  var complete = entry.workStatus === "complete" ||
+    (entry.workStatusProvenance !== "override" && published === chapter && finishQualifySourceWorkState(item) === "complete");
+  return complete ? "FINISHED" : "CAUGHT_UP";
+}
+
 function appendStoryCatchupAction(body, view, workKey) {
   var entry = view.entry || {};
   if (!view.hasAuth || !view.canMutate || !entry.entryId) return;
@@ -7324,6 +7336,12 @@ function appendStoryCatchupAction(body, view, workKey) {
     event.preventDefault();
     event.stopPropagation();
     if (storySheetMutationBlocked(button)) return;
+    var status = storyMarkReadStatus(entry, patch.chapters.current);
+    if (storyAsksWhenRead(workKey, entry, status)) {
+      // Just added: Finished asks when it was read, then goes to the last chapter too.
+      button.closest("[data-trace-story-sheet]").querySelector("[" + TRACE_STATUS_CHOICE_ATTR + "='" + status + "']").click();
+      return;
+    }
     setStorySheetControlPending(button, true, "Saving reading progress.");
     button.disabled = true;
     button.textContent = "Saving…";
@@ -7333,7 +7351,7 @@ function appendStoryCatchupAction(body, view, workKey) {
         payload: {
           workKey: workKey,
           entryId: entry.entryId,
-          patch: { status: "CAUGHT_UP", progress: patch.progress },
+          patch: { status: status, progress: patch.progress },
         },
       },
       function (response) {
@@ -7344,7 +7362,7 @@ function appendStoryCatchupAction(body, view, workKey) {
           return;
         }
         setStorySheetControlPending(button, false, "Reading progress saved.");
-        applyOptimisticLibraryEntryPatch(workKey, entry, { status: "CAUGHT_UP", progress: patch.progress }, patch.chapters);
+        applyOptimisticLibraryEntryPatch(workKey, entry, { status: status, progress: patch.progress }, patch.chapters);
         renderQuickAddButton(workKey);
       },
     );

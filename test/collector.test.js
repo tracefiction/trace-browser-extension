@@ -11069,6 +11069,36 @@ test("P7: the sheet links to the saved chapter and says Mark read for the catch-
   behindHarness.dom.window.close();
 });
 
+test("Mark read on the story page finishes a complete story and catches up on one still going", async () => {
+  const page = (posted) => `<!doctype html><html><body><h2 class='title heading'>Mark Read Work</h2><h3 class='byline heading'><a rel='author' href='/users/demo/pseuds/demo'>demo</a></h3><dl class='work meta group'><dt class='chapters'>Chapters:</dt><dd class='chapters'>${posted}</dd></dl><div id='chapters'><div class='chapter' id='chapter-1'><p>Test chapter.</p></div></div></body></html>`;
+  for (const [name, posted, workStatus, workStatusProvenance, status] of [
+    ["Trace knows it's complete", "14/14", "complete", "source", "FINISHED"],
+    ["the page says so before Trace does", "14/14", "wip", "source", "FINISHED"],
+    ["the reader said it isn't complete", "14/14", "wip", "override", "CAUGHT_UP"],
+    ["still going", "14/20", "wip", "source", "CAUGHT_UP"],
+    ["the page has a chapter past the one marked", "15/15", "complete", "source", "CAUGHT_UP"],
+  ]) {
+    const h = storySheetRowsHarness({
+      html: page(posted),
+      entries: {
+        "ao3:99877891": {
+          entryId: "entry-mark-read", status: "READING", readerStatus: "READING",
+          chapters: { current: 6, total: 14 }, catchupState: "BEHIND", newChapterCount: 8, workStatus, workStatusProvenance,
+        },
+      },
+    });
+    h.handle().click();
+    await delay(20);
+    h.sheet().querySelector("[data-trace-catchup-action] button").click();
+    const sent = plainJson(h.sent.filter((message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY").at(-1));
+    assert.deepEqual(sent.payload.patch, { status, progress: { unit: "CHAPTER", value: 14, total: 14 } }, name);
+    await delay(20);
+    assert.equal(h.sheet().querySelector("[data-trace-status-choice][aria-checked='true']").getAttribute("data-trace-status-choice"), status, name);
+    assert.equal(h.sheet().querySelector("[data-trace-catchup-action]"), null, name);
+    h.dom.window.close();
+  }
+});
+
 test("P10: a failed chapter save keeps a Library story's status", () => {
   const { dom, hooks } = storySheetRowsHarness();
   const inLibrary = { status: "READING", readerStatus: "READING", entryId: "e", chapters: { current: 9, total: 20 } };

@@ -3643,6 +3643,25 @@ async function pickPopupStatus(h, label) {
   return menu;
 }
 
+test("popup shows the last chapter after Finished", async () => {
+  const h = askingPopup(false);
+  h.popupState.activeWork.entry.chapters = { current: 12, total: 80 };
+  for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+  h.document.getElementById("popup-earned-status-control").click();
+  [...h.document.querySelectorAll("#popup-earned-status-menu button")]
+    .find((item) => item.textContent.replace("✓", "") === "Finished").click();
+  // What Trace has saved by the time the popup asks again.
+  const { entry } = h.popupState.activeWork;
+  h.popupState.activeWork = { status: "saved", entry: { ...entry,
+    status: "COMPLETED", canonicalReaderStatus: "FINISHED", chapters: { current: 80, total: 80 } } };
+  for (let attempt = 0; attempt < 12; attempt += 1) await flush();
+
+  const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.entry.chapters)), { current: 12, total: 80 });
+  assert.equal(h.document.getElementById("popup-earned-status-control").getAttribute("aria-label"), "Reading status: Finished");
+  assert.equal(h.document.getElementById("popup-earned-progress").textContent, "Chapter 80 of 80");
+});
+
 test("popup menu asks when it was read before Finished", async () => {
   const h = askingPopup(true);
   const menu = await pickPopupStatus(h, "Finished");

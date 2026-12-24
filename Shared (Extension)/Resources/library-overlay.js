@@ -2080,6 +2080,7 @@ function traceRefreshPageTokens() {
         workMark: normalizeWorkMark(raw.workMark),
         privateContext: normalizePrivateContext(raw.privateContext),
         workStatus: normalizeWorkStatus(raw.workStatus),
+        workStatusProvenance: typeof raw.workStatusProvenance === "string" ? raw.workStatusProvenance : undefined,
         catchupState: normalizeCatchupState(raw.catchupState),
         newChapterCount: normalizeNewChapterCount(raw.newChapterCount),
         rating: normalizeRating(raw.rating),
@@ -2139,28 +2140,41 @@ function traceRefreshPageTokens() {
     return null;
   }
 
-  function ffnPublishedChaptersNearAnchor(anchor) {
+  function ffnRowDetails(anchor) {
     var row = listingRowForAnchor("ffn", anchor) || anchor.parentElement;
-    if (!row) return null;
+    if (!row) return "";
     // div.gray: FanFiction.net's phone lists.
     var metaNode = row.querySelector(
       ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray, div.gray",
     );
-    var meta = metaNode ? metaNode.textContent || "" : "";
-    var m = meta.replace(/\s+/g, " ").match(/Chapters:\s*(\d+)/i);
+    return metaNode ? (metaNode.textContent || "").replace(/\s+/g, " ").trim() : "";
+  }
+
+  function ffnPublishedChaptersNearAnchor(anchor) {
+    var m = ffnRowDetails(anchor).match(/Chapters:\s*(\d+)/i);
     if (!m) return null;
     var n = parseInt(m[1], 10);
     return Number.isFinite(n) ? n : null;
   }
 
+  function publishedChaptersNearAnchor(platform, anchor) {
+    if (platform === "ao3") return ao3PublishedChaptersNearAnchor(anchor);
+    if (platform === "ffn") return ffnPublishedChaptersNearAnchor(anchor);
+    return null;
+  }
+
+  function rowSaysComplete(platform, anchor) {
+    if (platform === "ffn") {
+      // Phone lists end ", complete"; the others " - Complete".
+      return /Status:\s*Complete\b|\s-\sComplete\b|,\s*complete$/i.test(ffnRowDetails(anchor));
+    }
+    var item = platform === "ao3" ? scrapeAO3ListingRow(anchor) : null;
+    return !!item && item.s === "complete";
+  }
+
   function siteChaptersAheadDelta(platform, anchor, entry) {
     if (!entry || !entry.chapters) return null;
-    var pub =
-      platform === "ao3"
-        ? ao3PublishedChaptersNearAnchor(anchor)
-        : platform === "ffn"
-          ? ffnPublishedChaptersNearAnchor(anchor)
-          : null;
+    var pub = publishedChaptersNearAnchor(platform, anchor);
     if (pub == null) return null;
     var cur = entry.chapters.current;
     var tot = entry.chapters.total;
@@ -2382,7 +2396,8 @@ function traceRefreshPageTokens() {
   function catchupLabel(entry) {
     var newChapters = newChaptersDisplay(entry, false);
     if (newChapters) return newChapters;
-    if (entryCatchupState(entry) === "UP") return "Caught up";
+    // Beside a Finished story, "Caught up" reads as a second status.
+    if (entryCatchupState(entry) === "UP" && entryDisplayStatusValue(entry) !== "FINISHED") return "Caught up";
     return null;
   }
 
@@ -2408,6 +2423,26 @@ function traceRefreshPageTokens() {
       progress: { unit: "CHAPTER", value: target, total: total },
       chapters: { current: target, total: total },
     };
+  }
+
+  // Reading a complete story to its last chapter finishes it; one still going
+  // is Caught up. The row can know better than Trace, unless the reader has
+  // said themselves whether the story is complete.
+  function markReadStatus(entry, chapter, platform, anchor) {
+    var published = publishedChaptersNearAnchor(platform, anchor);
+    if (published != null && published > chapter) return "CAUGHT_UP";
+    var complete = entry.workStatus === "complete" ||
+      (entry.workStatusProvenance !== "override" && published === chapter && rowSaysComplete(platform, anchor));
+    return complete ? "FINISHED" : "CAUGHT_UP";
+  }
+
+  // The place Trace saved with a status: Finished moves it to the last chapter.
+  function takeSavedPlace(entry, response) {
+    var saved = normalizeOverlayEntry(response && response.command && response.command.entry);
+    if (!saved || !saved.entryId || saved.entryId !== entry.entryId) return;
+    entry.chapters = saved.chapters;
+    entry.catchupState = saved.catchupState;
+    entry.newChapterCount = saved.newChapterCount;
   }
 
   function readerStatusProgressPatch(entry, nextStatus) {
@@ -2590,7 +2625,7 @@ function traceRefreshPageTokens() {
     surface.appendChild(wrap);
   }
 
-  function appendCatchupAction(surface, entry, workKey, rerender, refreshSurface) {
+  function appendCatchupAction(surface, entry, workKey, rerender, refreshSurface, platform, anchor) {
     if (!entry || !entry.entryId) return;
     var patch = catchupProgressPatch(entry);
     if (!patch) return;
@@ -2609,6 +2644,12 @@ function traceRefreshPageTokens() {
       event.preventDefault();
       event.stopPropagation();
       if (listingMutationBlocked(button)) return;
+      var status = markReadStatus(entry, patch.chapters.current, platform, anchor);
+      if (asksWhenRead(entry, workKey, status)) {
+        // Just added: Finished asks when it was read, then goes to the last chapter too.
+        button.closest("[" + ACTION_SURFACE_ATTR + "]").querySelector("[data-trace-status-choice='" + status + "']").click();
+        return;
+      }
       setListingControlPending(button, true, "Saving reading progress.");
       button.disabled = true;
       button.textContent = "Saving…";
@@ -2618,7 +2659,7 @@ function traceRefreshPageTokens() {
           payload: {
             workKey: workKey,
             entryId: entry.entryId,
-            patch: { status: "CAUGHT_UP", progress: patch.progress },
+            patch: { status: status, progress: patch.progress },
           },
         },
         function (response) {
@@ -2629,9 +2670,9 @@ function traceRefreshPageTokens() {
             return;
           }
           entry.chapters = patch.chapters;
-          entry.status = legacyReaderStatus("CAUGHT_UP");
-          entry.readerStatus = legacyReaderStatus("CAUGHT_UP");
-          entry.canonicalReaderStatus = "CAUGHT_UP";
+          entry.status = legacyReaderStatus(status);
+          entry.readerStatus = legacyReaderStatus(status);
+          entry.canonicalReaderStatus = status;
           entry.catchupState = "UP";
           entry.newChapterCount = 0;
           setListingControlPending(button, false, "Reading progress saved.");
@@ -3258,7 +3299,7 @@ function traceRefreshPageTokens() {
     side.className = "pct";
     side.style.cssText = "font:" + (entryShowsNewChapters(entry) ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entryShowsNewChapters(entry) ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
     var catchup = catchupLabel(entry);
-    side.textContent = catchup || (percent == null ? "" : percent + "%");
+    side.textContent = catchup || (percent == null || status === "FINISHED" ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
     if (placed || opened) position.appendChild(top);
     if (read) {
@@ -3642,6 +3683,7 @@ function traceRefreshPageTokens() {
         if (statusPatch && statusPatch.chapters) {
           entry.chapters = statusPatch.chapters;
         }
+        takeSavedPlace(entry, response);
         if (readEarlier) delete entry.lastReadAt;
         delete listingAskWhenRead[workKey];
         delete entry.__traceStatusPending;
@@ -3921,10 +3963,10 @@ function traceRefreshPageTokens() {
     }
     var position = status ? surfacePositionBlock(entry) : null;
     if (position) {
-      appendCatchupAction(position, entry, workKey, rerender, refreshSurface);
+      appendCatchupAction(position, entry, workKey, rerender, refreshSurface, platform, anchor);
       body.appendChild(position);
     } else {
-      appendCatchupAction(body, entry, workKey, rerender, refreshSurface);
+      appendCatchupAction(body, entry, workKey, rerender, refreshSurface, platform, anchor);
     }
     appendWorkMarkSurface(body, entry);
     appendPrivateContextRows(body, entry, workKey);

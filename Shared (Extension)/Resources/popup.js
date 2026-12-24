@@ -4679,7 +4679,10 @@ async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
       }
     }, popupStatusRetryable);
     if (!response || !response.ok) throw new Error(response?.error || "update_failed");
-    const chapters = entry.chapters ? { ...entry.chapters } : null;
+    // Finished goes to the last chapter, so show the place Trace saved.
+    const saved = nextStatus === "FINISHED" ? await latestPopupWork(entry.entryId) : null;
+    const place = saved?.entry?.chapters || entry.chapters;
+    const chapters = place ? { ...place } : null;
     if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
         chapters && (!Number.isInteger(chapters.current) || chapters.current <= 0)) chapters.current = 1;
     const { askWhenRead: _asked, askWhenReadUntil: _until, ...work } = state.activeWork;
