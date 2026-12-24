@@ -1021,6 +1021,110 @@ test("library-overlay renders WIP new-chapter context", async () => {
   );
 });
 
+async function markReadListing(entry, row, options = {}) {
+  const ffn = options.ffn === true;
+  const workKey = ffn ? "ffn:99812347" : "ao3:99812347";
+  const entryId = "00000000-0000-4000-8000-000000012347";
+  const messages = [];
+  const projection = {
+    entries: { [workKey]: { status: "READING", readerStatus: "READING", canonicalReaderStatus: "READING", entryId, catchupState: "BEHIND", ...entry } },
+    workPreferences: {},
+    syncVersion: "2026-12-24T09:00:00.000Z",
+    capacity: null,
+    ...(options.askWhenRead ? { askWhenRead: { [workKey]: Date.now() + 60_000 } } : {}),
+  };
+  const window = await renderOverlayListing({
+    ...(ffn ? { url: "https://www.fanfiction.net/book/Pride-and-Prejudice/" } : {}),
+    html: ffn
+      ? `<!doctype html><html><body><div class='z-list'><a class='stitle' href='/s/99812347/1/Persuasions'>Persuasions</a><div class='z-indent z-padtop'>Summary<div class='z-padtop2 xgray'>${row}</div></div></div></body></html>`
+      : `<!doctype html><html><body><ol><li class='work blurb group' id='work_99812347'><h4 class='heading'><a href='/works/99812347'>Persuasions</a></h4><ul class='required-tags'><li><span class='iswip'><span class='text'>${row.complete ? "Complete Work" : "Work in Progress"}</span></span></li></ul><dl class='stats'><dt class='chapters'>Chapters:</dt><dd class='chapters'>${row.chapters}</dd></dl></li></ol></body></html>`,
+    sessionMode: "kernel",
+    sendMessage(msg, cb) {
+      messages.push(msg);
+      if (typeof cb !== "function") return;
+      if (msg.type === "TRACE_ACCOUNT_PROJECTION_GET") {
+        cb({ ok: true, snapshot: { state: "connected", reason: "none", canExecuteAuthenticated: true }, projection });
+        return;
+      }
+      cb(options.reply || { ok: true });
+    },
+  });
+  const wrap = () => window.document.querySelector("[data-trace-library-overlay-wrap]").textContent;
+  return { window, messages, entryId, workKey, wrap, surface: () => window.document.querySelector("[data-trace-action-surface]") };
+}
+
+test("Mark read finishes a complete story and catches up on one still going", async () => {
+  const at = (current, total, count, workStatus, workStatusProvenance = "source") =>
+    ({ chapters: { current, total }, newChapterCount: count, workStatus, workStatusProvenance });
+  const done = { chapters: "80/80", complete: true };
+  for (const [name, entry, row, status, options] of [
+    ["Trace knows it's complete", at(12, 80, 68, "complete"), done, "FINISHED"],
+    ["AO3's row says so before Trace does", at(12, 80, 68, "wip"), done, "FINISHED"],
+    ["Trace can't say, AO3's row can", at(12, 80, 68, "unknown", "unknown"), done, "FINISHED"],
+    ["the reader said it isn't complete", at(12, 80, 68, "wip", "override"), done, "CAUGHT_UP"],
+    ["still going", at(12, 90, 68, "wip"), { chapters: "80/90", complete: false }, "CAUGHT_UP"],
+    ["the row has a chapter past the one marked", at(12, 79, 67, "complete"), done, "CAUGHT_UP"],
+    ["FanFiction.net's row says Complete", at(12, 80, 68, "wip"), "Rated: T - English - Chapters: 80 - Words: 90,000 - Jane B. - Complete", "FINISHED", { ffn: true }],
+    ["FanFiction.net's row doesn't", at(12, 80, 68, "wip"), "Rated: T - English - Chapters: 80 - Words: 90,000 - Jane B.", "CAUGHT_UP", { ffn: true }],
+    ["a character isn't a complete story", at(12, 80, 68, "wip"), "Rated: T - English - Chapters: 80 - Words: 90,000 - Complete Stranger", "CAUGHT_UP", { ffn: true }],
+    ["a phone row, with Trace's reading time last", at(12, 80, 68, "wip"), "T, English, chapters: 80, words: 90k+, complete<span data-trace-pace-estimate='1'> · ≈ 6 h for you</span>", "FINISHED", { ffn: true }],
+  ]) {
+    const h = await markReadListing(entry, row, options);
+    openTraceLens(h.window);
+    h.surface().querySelector("[data-trace-catchup-action] button").click();
+    const target = 12 + entry.newChapterCount;
+    assert.deepEqual(plainJson(h.messages.at(-1)), {
+      type: "TRACE_PATCH_LIBRARY_ENTRY",
+      payload: {
+        workKey: h.workKey,
+        entryId: h.entryId,
+        patch: { status, progress: { unit: "CHAPTER", value: target, total: entry.chapters.total } },
+      },
+    }, name);
+    assert.equal(h.surface().querySelector("[data-trace-status-selected='1']").getAttribute("data-trace-status-choice"), status, name);
+    assert.match(h.wrap(), status === "FINISHED" ? /Finished\s*80\/80/ : /Caught up/, name);
+    h.window.close();
+  }
+});
+
+test("Mark read asks when a story just added was read before finishing it", async () => {
+  const h = await markReadListing(
+    { chapters: { current: 5, total: 80 }, newChapterCount: 75, workStatus: "complete" },
+    { chapters: "80/80", complete: true },
+    { askWhenRead: true },
+  );
+  openTraceLens(h.window);
+  h.surface().querySelector("[data-trace-catchup-action] button").click();
+  assert.ok(h.surface().querySelector("[data-trace-when-read='FINISHED']"));
+  assert.equal(h.messages.some((message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY"), false);
+  h.surface().querySelector("[data-trace-when-read-choice='before']").click();
+  const sent = plainJson(h.messages.at(-1));
+  assert.equal(sent.type, "TRACE_SET_READER_STATUS");
+  assert.equal(sent.payload.status, "FINISHED");
+  assert.ok(sent.payload.readEarlier.beforeYear);
+});
+
+test("Finished shows the last chapter once Trace has saved it, with nothing left to mark read", async () => {
+  const entryId = "00000000-0000-4000-8000-000000012347";
+  const start = { chapters: { current: 12, total: 80 }, newChapterCount: 68, workStatus: "complete" };
+  const saved = { status: "COMPLETED", readerStatus: "COMPLETED", canonicalReaderStatus: "FINISHED", entryId, chapters: { current: 80, total: 80 }, workStatus: "complete", catchupState: "UP", newChapterCount: 0 };
+  const reply = { ok: true, command: { kind: "confirmed", commandKind: "entry_patch", workKey: "ao3:99812347", entryId, entry: saved } };
+  const h = await markReadListing(start, { chapters: "80/80", complete: true }, { reply });
+  openTraceLens(h.window);
+  h.surface().querySelector("[data-trace-status-choice='FINISHED']").click();
+  assert.match(h.wrap(), /Finished\s*80\/80/);
+  assert.doesNotMatch(h.wrap(), /new/);
+  assert.equal(h.surface().querySelector("[data-trace-action-position] .top").textContent, "Chapter 80 of 80");
+  assert.equal(h.surface().querySelector("[data-trace-catchup-action]"), null);
+
+  // Another story's entry changes nothing here.
+  const other = await markReadListing(start, { chapters: "80/80", complete: true },
+    { reply: { ok: true, command: { ...reply.command, entry: { ...saved, entryId: "00000000-0000-4000-8000-000000000999" } } } });
+  openTraceLens(other.window);
+  other.surface().querySelector("[data-trace-status-choice='FINISHED']").click();
+  assert.match(other.wrap(), /Finished\s*12\/80/);
+});
+
 test("library-overlay falls back when work fields are missing", async () => {
   const window = await renderOverlayListing({
     html:

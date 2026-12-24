@@ -3,6 +3,9 @@ const ext = USES_BROWSER_PROMISE_API ? browser : chrome;
 const STATUS_KEY = "traceAuthState";
 const PREF_AUTO_TRACK_KEY = "prefAutoTrackEnabled";
 const PREF_LIBRARY_INLAY_KEY = "prefLibraryInlayEnabled";
+const PREF_HIDE_READ_KEY = "prefHideReadEnabled";
+// "Fold what I've read", which Hide stories I've read replaced.
+const OLD_FOLD_KEY = "traceListFoldV1";
 const PREF_AO3_SAVED_FILTERS_KEY = "prefAo3SavedFiltersEnabled";
 const PREF_METADATA_IMPROVE_KEY = "prefMetadataImproveEnabled";
 const PREF_KEEP_A_COPY_KEY = "prefKeepACopyEnabled";
@@ -644,12 +647,13 @@ function applyLocalUi(ao3SavedFilters) {
   updatePreferenceSummary();
 }
 
-function applyProUi(pro, autoTrack, libraryInlay, metadataImprove) {
+function applyProUi(pro, autoTrack, libraryInlay, hideRead, metadataImprove) {
   const section = document.getElementById("popup-pro-settings");
   const autoEl = document.getElementById("pref-auto-track");
   const inlayEl = document.getElementById("pref-library-inlay");
+  const hideReadEl = document.getElementById("pref-hide-read");
   const metadataEl = document.getElementById("pref-metadata-improve");
-  if (!section || !autoEl || !inlayEl || !metadataEl) return;
+  if (!section || !autoEl || !inlayEl || !hideReadEl || !metadataEl) return;
   if ((popupModel.authState || {}).state === "connected") {
     section.classList.remove("hidden");
   } else {
@@ -657,6 +661,7 @@ function applyProUi(pro, autoTrack, libraryInlay, metadataImprove) {
   }
   autoEl.checked = Boolean(autoTrack);
   inlayEl.checked = Boolean(libraryInlay);
+  hideReadEl.checked = Boolean(hideRead);
   metadataEl.checked = metadataImprove !== false;
   updatePreferenceSummary();
   renderKeepACopy();
@@ -871,6 +876,7 @@ function fetchPopupState() {
       s.pro,
       s.autoTrackEnabled,
       s.libraryInlayEnabled,
+      s.hideReadEnabled,
       s.metadataImproveEnabled,
     );
   });
@@ -882,6 +888,8 @@ function applyProUiFromStorage() {
       TRACE_USER_PRO_KEY,
       PREF_AUTO_TRACK_KEY,
       PREF_LIBRARY_INLAY_KEY,
+      PREF_HIDE_READ_KEY,
+      OLD_FOLD_KEY,
       PREF_AO3_SAVED_FILTERS_KEY,
       PREF_METADATA_IMPROVE_KEY,
     ],
@@ -893,6 +901,7 @@ function applyProUiFromStorage() {
         pro,
         r[PREF_AUTO_TRACK_KEY] !== false,
         r[PREF_LIBRARY_INLAY_KEY] !== false,
+        typeof r[PREF_HIDE_READ_KEY] === "boolean" ? r[PREF_HIDE_READ_KEY] : r[OLD_FOLD_KEY]?.on === true,
         r[PREF_METADATA_IMPROVE_KEY] !== false,
       );
     },
@@ -4502,6 +4511,7 @@ function requestKernelPopupState() {
       state.pro,
       state.autoTrackEnabled,
       state.libraryInlayEnabled,
+      state.hideReadEnabled,
       state.metadataImproveEnabled,
     );
     const localSettings = document.getElementById("popup-local-settings");
@@ -4669,7 +4679,10 @@ async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
       }
     }, popupStatusRetryable);
     if (!response || !response.ok) throw new Error(response?.error || "update_failed");
-    const chapters = entry.chapters ? { ...entry.chapters } : null;
+    // Finished goes to the last chapter, so show the place Trace saved.
+    const saved = nextStatus === "FINISHED" ? await latestPopupWork(entry.entryId) : null;
+    const place = saved?.entry?.chapters || entry.chapters;
+    const chapters = place ? { ...place } : null;
     if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
         chapters && (!Number.isInteger(chapters.current) || chapters.current <= 0)) chapters.current = 1;
     const { askWhenRead: _asked, askWhenReadUntil: _until, ...work } = state.activeWork;
@@ -5143,6 +5156,7 @@ function bindPreferenceControls() {
   const controls = [
     ["pref-auto-track", PREF_AUTO_TRACK_KEY],
     ["pref-library-inlay", PREF_LIBRARY_INLAY_KEY],
+    ["pref-hide-read", PREF_HIDE_READ_KEY],
     ["pref-ao3-saved-filters", PREF_AO3_SAVED_FILTERS_KEY],
     ["pref-metadata-improve", PREF_METADATA_IMPROVE_KEY],
   ];
@@ -5464,6 +5478,7 @@ ext.storage.onChanged.addListener((changes, area) => {
     changes[TRACE_USER_PRO_KEY] ||
     changes[PREF_AUTO_TRACK_KEY] ||
     changes[PREF_LIBRARY_INLAY_KEY] ||
+    changes[PREF_HIDE_READ_KEY] ||
     changes[PREF_AO3_SAVED_FILTERS_KEY] ||
     changes[PREF_METADATA_IMPROVE_KEY]
   ) {

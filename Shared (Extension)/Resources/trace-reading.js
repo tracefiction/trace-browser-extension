@@ -1,5 +1,5 @@
 // Reading extras that stay on this device: your exact place in a chapter,
-// your reading pace, folding stories you've read on lists, and the card under
+// your reading pace, hiding stories you've read on lists, and the card under
 // the last line of a story. Nothing here is sent anywhere, and no story text
 // is kept: a place is a chapter, a paragraph number and fractions, and pace is
 // word counts and times.
@@ -19,7 +19,6 @@
   var KEYS = {
     places: 'traceReadingPlacesV1',
     pace: 'traceReadingPaceV1',
-    fold: 'traceListFoldV1',
     endCard: 'traceEndCardV1'
   };
 
@@ -294,58 +293,39 @@
   }
 
   // ---------------------------------------------------------------------
-  // Fold what you've read: pure rules
+  // Hide stories I've read: pure rules
   // ---------------------------------------------------------------------
 
-  var FOLD_STATUSES = { FINISHED: 'Finished', DROPPED: 'Dropped' };
-  var FOLD_OFFER_FROM = 3;
+  var AO3_FINDING_LIST = /^(?:\/collections\/[^/]+)?(?:\/works(?:\/search)?|\/tags\/[^/]+(?:\/works)?)$|^\/collections\/[^/]+$/;
+  var FFN_FINDING_LIST = /^\/(?:anime|book|cartoon|comic|game|misc|play|movie|tv|crossovers|search|j|community)(?:\/|$)|^\/[^/]+-crossovers(?:\/|$)/i;
 
-  function cleanFoldPref(raw) {
-    return {
-      on: !!(raw && raw.on === true),
-      answered: !!(raw && raw.answered === true),
-      everOn: !!(raw && (raw.everOn === true || raw.on === true))
-    };
+  // Only lists people look for stories in. On someone's own page, in AO3
+  // History or in a series, a missing story would look like a mistake.
+  function hidesReadHere(platform, loc) {
+    var path = String((loc && loc.pathname) || '').replace(/\/+$/, '');
+    if (platform === 'ffn') return FFN_FINDING_LIST.test(path);
+    if (platform !== 'ao3' || !AO3_FINDING_LIST.test(path)) return false;
+    // AO3 filters one author's works at /works?user_id=…
+    return !/[?&](?:user_id|pseud_id)=[^&]/.test(String((loc && loc.search) || ''));
   }
 
-  function foldsStatus(status) {
-    return Object.prototype.hasOwnProperty.call(FOLD_STATUSES, status);
+  // A finished story with new chapters has something left to read.
+  function isRead(row) {
+    return !!row && (row.status === 'DROPPED' || (row.status === 'FINISHED' && !row.newChapters));
   }
 
-  // rows: [{ workKey, status, hidden, inLibrary }]
-  function foldPlan(rows, rawPref, shownKeys) {
-    var pref = cleanFoldPref(rawPref);
-    var shown = shownKeys || {};
-    var candidates = 0;
-    var fresh = 0;
-    var fold = [];
-    (rows || []).forEach(function (row, index) {
-      if (!row) return;
-      if (!row.inLibrary && !row.hidden) { fresh += 1; return; }
-      if (row.hidden || !foldsStatus(row.status)) return;
-      candidates += 1;
-      if (pref.on && !shown[row.workKey]) fold.push(index);
-    });
-    var line = null;
-    if (pref.on && candidates > 0) line = 'on';
-    else if (!pref.on && !pref.answered && candidates >= FOLD_OFFER_FROM) line = 'offer';
-    else if (!pref.on && pref.everOn && candidates > 0) line = 'off';
-    return { fold: fold, candidates: candidates, fresh: fresh, line: line };
+  // rows: [{ status, newChapters, hidden, kept }]. hidden: the reader hid it
+  // with Hide, which has its own line. kept: they changed it on this page, so
+  // it doesn't vanish under them.
+  function readRows(rows) {
+    return (rows || []).filter(function (row) { return isRead(row) && !row.hidden && !row.kept; });
   }
 
-  function storiesWord(n) { return n === 1 ? 'story' : 'stories'; }
-
-  function foldLineCopy(plan, foldedNow) {
-    if (plan.line === 'on') {
-      return {
-        title: 'Folded ' + foldedNow + ' you’ve finished or dropped',
-        detail: plan.fresh > 0 ? plan.fresh + ' new to you on this page' : 'None new to you on this page'
-      };
-    }
-    return {
-      title: 'Fold what I’ve read',
-      detail: plan.candidates + ' ' + storiesWord(plan.candidates) + ' here you’ve finished or dropped'
-    };
+  function readLineCopy(count, showing) {
+    var stories = count + (count === 1 ? ' story' : ' stories') + ' you’ve read';
+    return showing
+      ? { text: 'Showing ' + stories, action: 'Hide' }
+      : { text: stories + (count === 1 ? ' is hidden' : ' are hidden'), action: 'Show' };
   }
 
   // ---------------------------------------------------------------------
@@ -774,8 +754,7 @@
     var style = doc.createElement('style');
     style.id = 'trace-reading-motion';
     style.textContent = '@keyframes traceFinishArrive{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}'
-      + '[' + BAR_ATTR + '] :focus-visible,[data-trace-end-card] :focus-visible,[data-trace-fold-line] :focus-visible,'
-      + '[data-trace-fold-row] :focus-visible{outline:3px solid ' + tok('teal') + '!important;outline-offset:2px!important}';
+      + '[' + BAR_ATTR + '] :focus-visible,[data-trace-end-card] :focus-visible{outline:3px solid ' + tok('teal') + '!important;outline-offset:2px!important}';
     (doc.head || doc.documentElement).appendChild(style);
   }
 
@@ -1283,125 +1262,95 @@
   }
 
   // ---------------------------------------------------------------------
-  // Lists: fold what you've read, and time at your pace
+  // Lists: hide stories you've read, and time at your pace
   // ---------------------------------------------------------------------
 
-  var listState = { generation: 0, shown: {}, pref: null };
-  var OVERLAY_ATTR = 'data-trace-library-overlay';
+  var READ_ROW_ATTR = 'data-trace-read-hidden';
+  var READ_LINE_ATTR = 'data-trace-read-line';
+  // showing: the reader pressed Show, until the page is loaded again.
+  // unread: stories this page has already shown with an unread status.
+  var listState = { generation: 0, showing: false, unread: {} };
 
-  function loadFoldPref() {
-    if (listState.pref) return Promise.resolve(listState.pref);
-    return storageGet(KEYS.fold).then(function (raw) {
-      listState.pref = cleanFoldPref(raw);
-      return listState.pref;
-    });
-  }
-
-  function saveFoldPref(pref) {
-    listState.pref = cleanFoldPref(pref);
-    return storageSet(KEYS.fold, listState.pref);
-  }
-
-  function statusDot(status) {
-    return el('span', 'display:inline-block;flex:0 0 auto;width:8px;height:8px;border-radius:999px;background:'
-      + tok(status === 'DROPPED' ? 'status-dropped' : 'status-finished') + ';');
-  }
-
-  function foldedRowEl(info, onShow) {
-    var box = el('span', 'display:flex;align-items:center;gap:8px;width:100%;min-height:44px;font:400 ' + px(15) + '/1.3 ' + FONT
-      + ';border-bottom:1px solid ' + tok('rule') + ';');
-    box.setAttribute(OVERLAY_ATTR, '1');
-    box.setAttribute('data-trace-fold-row', info.status);
-    box.setAttribute('role', 'group');
-    var label = FOLD_STATUSES[info.status];
-    box.setAttribute('aria-label', 'Folded by Trace: ' + (info.title || 'story') + ', ' + label);
-    box.appendChild(statusDot(info.status));
-    box.appendChild(el('span', 'flex:0 0 auto;font:500 ' + px(15) + '/1.3 ' + FONT + ';color:' + tok('ink') + ';', label));
-    if (info.rating > 0) {
-      var stars = el('span', 'display:inline-flex;flex:0 0 auto;gap:1px;color:' + tok('authored') + ';');
-      stars.setAttribute('aria-label', 'Rated ' + info.rating + ' of 5');
-      stars.setAttribute('role', 'img');
-      for (var i = 0; i < info.rating; i++) stars.appendChild(starSvg(true, 13));
-      box.appendChild(stars);
-    }
-    var title = el('span', 'display:flex;flex:1;min-width:0;gap:4px;color:' + tok('secondary') + ';');
-    title.appendChild(el('span', 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;', info.title || ''));
-    if (info.status === 'DROPPED' && info.chapter >= 1) {
-      title.appendChild(el('span', 'flex:0 0 auto;white-space:nowrap;color:inherit;', '· ch ' + info.chapter));
-    }
-    box.appendChild(title);
-    var show = el('button', 'flex:0 0 auto;min-height:44px;padding:0 2px 0 8px;background:transparent;cursor:pointer;color:'
-      + tok('teal') + ';font:500 ' + px(15) + '/1.2 ' + FONT + ';', 'Show');
-    show.type = 'button';
-    show.setAttribute('data-trace-fold-show', '1');
-    show.setAttribute('aria-label', 'Show ' + (info.title || 'this story'));
-    show.addEventListener('click', function (event) {
-      event.preventDefault();
-      event.stopPropagation();
-      onShow();
-    });
-    box.appendChild(show);
-    return box;
-  }
-
-  function switchEl(on, label, onToggle) {
-    var button = el('button', 'position:relative;flex:0 0 auto;width:51px;height:31px;border-radius:999px;cursor:pointer;'
-      + 'background:' + (on ? tok('teal') : tok('rule')) + ';transition:background .2s ease;');
-    button.type = 'button';
-    button.setAttribute('role', 'switch');
-    button.setAttribute('aria-checked', on ? 'true' : 'false');
-    button.setAttribute('aria-label', label);
-    button.setAttribute('data-trace-fold-switch', on ? 'on' : 'off');
-    var knob = el('span', 'position:absolute;top:2px;left:' + (on ? '22px' : '2px') + ';width:27px;height:27px;border-radius:999px;'
-      + 'background:#FFFFFF;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .2s ease;');
-    button.appendChild(knob);
-    // The visible switch is 31 pt; the tap area around it is 44 pt.
-    var hit = el('span', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:51px;min-height:44px;cursor:pointer;');
-    hit.appendChild(button);
-    // On the wrapper, so a tap anywhere in the 44 pt area counts.
-    hit.addEventListener('click', function (event) {
-      event.preventDefault();
-      event.stopPropagation();
-      onToggle(!on);
-    });
-    return hit;
-  }
-
-  function foldLineEl(plan, foldedNow, handlers) {
-    var copy = foldLineCopy(plan, foldedNow);
-    var line = el('span', 'display:flex;align-items:center;gap:12px;width:100%;margin:10px 0 12px;padding:8px 12px 8px 14px;'
-      + 'border-radius:14px;background:' + tok('record-well') + ';box-shadow:inset 0 0 0 1px ' + tok('record-well-edge') + ';');
-    line.setAttribute(OVERLAY_ATTR, '1');
-    line.setAttribute('data-trace-fold-line', plan.line);
-    line.setAttribute('role', 'group');
-    line.setAttribute('aria-label', 'Trace: fold what you’ve read');
-    var text = el('span', 'display:block;flex:1;min-width:0;');
-    text.appendChild(el('span', 'display:block;font:600 ' + px(15) + '/1.3 ' + FONT + ';color:' + tok('ink') + ';', copy.title));
-    text.appendChild(el('span', 'display:block;font:400 ' + px(13) + '/1.35 ' + FONT + ';color:' + tok('secondary') + ';', copy.detail));
-    line.appendChild(text);
-    line.appendChild(switchEl(plan.line === 'on', 'Fold what I’ve read', handlers.toggle));
-    if (plan.line === 'offer') {
-      // A 44 pt target in the room of the old 32 pt one: 6 pt into the gap
-      // before it and 12 pt into the line's padding, so the × doesn't move.
-      var close = el('button', 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:44px;height:44px;margin:0 -12px 0 -6px;cursor:pointer;background:transparent;color:' + tok('tertiary') + ';');
-      close.type = 'button';
-      close.setAttribute('aria-label', 'Not now');
-      close.setAttribute('data-trace-fold-dismiss', '1');
-      close.appendChild(closeGlyph());
-      close.addEventListener('click', function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        handlers.dismiss();
-      });
-      line.appendChild(close);
-    }
-    return line;
+  // A rule instead of an inline style, so it never mixes with the styles Hide
+  // saves and puts back on the same row.
+  function ensureReadStyle() {
+    if (doc.getElementById('trace-read-style')) return;
+    var style = doc.createElement('style');
+    style.id = 'trace-read-style';
+    // The button is as small as its word. Around it is a 44 px target, set
+    // lower than the word to stay clear of the links in AO3's heading.
+    style.textContent = '[' + READ_ROW_ATTR + ']{display:none!important}'
+      + '[' + READ_LINE_ATTR + '] button::after{content:"";position:absolute;inset:-9px -8px -18px}'
+      + '[' + READ_LINE_ATTR + '] :focus-visible{outline:3px solid ' + tok('teal') + '!important;outline-offset:2px!important}';
+    (doc.head || doc.documentElement).appendChild(style);
   }
 
   function listContainerFor(row) {
-    if (!row) return null;
     if (row.parentElement && /^(OL|UL)$/.test(row.parentElement.tagName)) return row.parentElement;
     return row;
+  }
+
+  // Under AO3's count of works ("1 - 20 of 4,812 Works in …"), or else right
+  // above the first story.
+  function placeReadLine(line, row, platform) {
+    if (platform === 'ao3') {
+      var headings = doc.querySelectorAll('#main h2.heading, #main h3.heading');
+      for (var i = 0; i < headings.length; i++) {
+        var heading = headings[i];
+        if (/\d\s+(?:Works?|Found)\b/i.test(heading.textContent || '')
+          && (heading.compareDocumentPosition(row) & 4)) {
+          heading.parentNode.insertBefore(line, heading.nextSibling);
+          return;
+        }
+      }
+    }
+    var container = listContainerFor(row);
+    container.parentNode.insertBefore(line, container);
+  }
+
+  function readLineEl(onToggle) {
+    var line = el('div', 'margin:4px 0 10px;font:400 ' + px(14) + '/1.4 ' + FONT + ';color:' + tok('secondary') + ';');
+    line.setAttribute(READ_LINE_ATTR, '1');
+    line.appendChild(el('span', 'font:inherit;color:inherit;'));
+    line.appendChild(doc.createTextNode(' · '));
+    var button = el('button', 'position:relative;background:transparent;cursor:pointer;color:' + tok('teal') + ';font:500 ' + px(14) + '/1.4 ' + FONT + ';');
+    button.type = 'button';
+    button.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggle();
+    });
+    line.appendChild(button);
+    return line;
+  }
+
+  // Hides or shows this page's read stories and keeps the line about them. The
+  // line is changed in place, so a redraw doesn't take the keyboard's focus.
+  function drawReadRows(read) {
+    var line = doc.querySelector('[' + READ_LINE_ATTR + ']');
+    var hide = listState.showing ? [] : read.map(function (info) { return info.row; });
+    Array.prototype.forEach.call(doc.querySelectorAll('[' + READ_ROW_ATTR + ']'), function (row) {
+      if (hide.indexOf(row) < 0) row.removeAttribute(READ_ROW_ATTR);
+    });
+    if (!read.length) {
+      if (line && line.parentNode) line.parentNode.removeChild(line);
+      return;
+    }
+    ensureReadStyle();
+    hide.forEach(function (row) { row.setAttribute(READ_ROW_ATTR, '1'); });
+    if (!line) {
+      line = readLineEl(function () {
+        listState.showing = !listState.showing;
+        drawReadRows(line.traceRead);
+        announce(line.textContent.split(' · ')[0] + '.');
+      });
+      placeReadLine(line, read[0].row, read[0].platform);
+    }
+    line.traceRead = read;
+    var copy = readLineCopy(read.length, listState.showing);
+    line.firstChild.textContent = copy.text;
+    line.lastChild.textContent = copy.action;
+    line.lastChild.setAttribute('aria-label', copy.action + ' stories you’ve read');
   }
 
   function rowWords(row, platform) {
@@ -1442,85 +1391,32 @@
     });
   }
 
-  // Puts back every row this file folded, and takes away its lines.
-  function unfoldAll(tools) {
-    Array.prototype.forEach.call(doc.querySelectorAll('[data-trace-folded]'), function (row) {
-      tools.restore(row);
-      row.removeAttribute('data-trace-folded');
-    });
-    Array.prototype.forEach.call(doc.querySelectorAll('[data-trace-fold-row], [data-trace-fold-line]'), function (node) {
-      if (node.parentNode) node.parentNode.removeChild(node);
-    });
-  }
-
-  // From the list overlay after it marks a page. rows: [{ row, entry, workKey,
-  // platform, title }]; tools: the overlay's own fold and unfold for rows, and
-  // how it reads an entry's status and rating.
-  function applyListFold(rows, tools) {
-    if (!Array.isArray(rows) || !tools || typeof tools.collapse !== 'function' || typeof tools.restore !== 'function') return;
+  // From the list overlay each time it draws a page. rows: [{ row, entry,
+  // workKey, platform, newChapters, changedHere }]. options: hideRead, the
+  // reader's setting; estimates, whether to add time at your pace; and status,
+  // how the overlay reads an entry's status.
+  function applyList(rows, options) {
+    if (!Array.isArray(rows)) return;
+    var opts = options || {};
     var generation = ++listState.generation;
     var infos = rows.filter(function (r) { return r && r.row; }).map(function (r) {
       var entry = r.entry || null;
-      var status = entry ? canonicalStatus(typeof tools.status === 'function' ? tools.status(entry) : entryCanonicalStatus(entry)) : null;
-      var rating = entry ? Number(typeof tools.rating === 'function' ? tools.rating(entry) : entry.rating) || 0 : 0;
-      return {
-        row: r.row, workKey: r.workKey, platform: r.platform, title: r.title || '',
-        status: status, hidden: !!(entry && entry.hidden), inLibrary: !!status,
-        rating: Math.max(0, Math.min(5, Math.floor(rating))),
-        chapter: entry && entry.chapters ? Number(entry.chapters.current) || 0 : 0
+      var info = {
+        row: r.row, platform: r.platform, newChapters: r.newChapters === true,
+        status: entry ? canonicalStatus(typeof opts.status === 'function' ? opts.status(entry) : entryCanonicalStatus(entry)) : null,
+        hidden: !!(entry && entry.hidden)
       };
+      if (info.status && !isRead(info)) listState.unread[r.workKey] = true;
+      info.kept = r.changedHere === true || listState.unread[r.workKey] === true;
+      return info;
     });
-    Promise.all([loadFoldPref(), cachedPace ? Promise.resolve(cachedPace) : loadPace()]).then(function (loaded) {
-      if (generation !== listState.generation) return;
-      var pref = loaded[0];
-      unfoldAll(tools);
-      addPaceEstimates(infos, paceWordsPerMinute(loaded[1]));
-      var plan = foldPlan(infos, pref, listState.shown);
-      var folded = 0;
-      plan.fold.forEach(function (index) {
-        var info = infos[index];
-        if (!info.row.isConnected || info.row.getAttribute('data-trace-row-hidden') === '1') return;
-        var placeholder = foldedRowEl(info, function () {
-          listState.shown[info.workKey] = true;
-          tools.restore(info.row);
-          info.row.removeAttribute('data-trace-folded');
-          if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
-          refreshLine();
-          announce('Showing ' + (info.title || 'the story') + '.');
-        });
-        tools.collapse(info.row, placeholder);
-        info.row.setAttribute('data-trace-folded', '1');
-        folded += 1;
-      });
-      if (!plan.line) return;
-      var first = null;
-      for (var i = 0; i < infos.length; i++) if (infos[i].row.isConnected) { first = infos[i].row; break; }
-      var container = listContainerFor(first);
-      if (!container || !container.parentNode) return;
-      var line = null;
-      function refreshLine() {
-        if (!line || !line.isConnected) return;
-        var count = doc.querySelectorAll('[data-trace-folded="1"]').length;
-        var next = foldLineEl(plan, count, handlers);
-        line.parentNode.replaceChild(next, line);
-        line = next;
-      }
-      var handlers = {
-        toggle: function (on) {
-          var current = listState.pref || cleanFoldPref(null);
-          saveFoldPref({ on: on, answered: true, everOn: current.everOn || on }).then(function () {
-            applyListFold(rows, tools);
-            announce(on ? 'Stories you’ve finished or dropped are folded.' : 'Stories you’ve read are shown in full.');
-          });
-        },
-        dismiss: function () {
-          saveFoldPref({ on: false, answered: true, everOn: (listState.pref || {}).everOn === true }).then(function () {
-            if (line && line.parentNode) line.parentNode.removeChild(line);
-          });
-        }
-      };
-      line = foldLineEl(plan, folded, handlers);
-      container.parentNode.insertBefore(line, container);
+    if (opts.hideRead !== true) listState.showing = false;
+    drawReadRows(opts.hideRead === true
+      ? readRows(infos).filter(function (info) { return hidesReadHere(info.platform, root.location); })
+      : []);
+    if (opts.estimates === false) return;
+    (cachedPace ? Promise.resolve(cachedPace) : loadPace()).then(function (pace) {
+      if (generation === listState.generation) addPaceEstimates(infos, paceWordsPerMinute(pace));
     });
   }
 
@@ -1538,7 +1434,7 @@
     storyView: storyView,
     decorateSheetPosition: decorateSheetPosition,
     attachEndCard: attachEndCard,
-    applyListFold: applyListFold,
+    applyList: applyList,
     _rules: {
       KEYS: KEYS,
       PLACE_CAP: PLACE_CAP,
@@ -1556,8 +1452,9 @@
       storyWordsLeft: storyWordsLeft,
       timeLeftLine: timeLeftLine,
       parseCount: parseCount,
-      foldPlan: foldPlan,
-      foldLineCopy: foldLineCopy,
+      hidesReadHere: hidesReadHere,
+      readRows: readRows,
+      readLineCopy: readLineCopy,
       endCardAsksRating: endCardAsksRating,
       seriesNextFrom: seriesNextFrom,
       seriesNextStatusLine: seriesNextStatusLine,
