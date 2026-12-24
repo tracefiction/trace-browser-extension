@@ -1737,8 +1737,12 @@ function traceRefreshPageTokens() {
     };
   }
 
-  function extractTextSummaryFromFfnListingRow(row) {
-    if (!row) return null;
+  function extractTextSummaryFromFfnListingRow(listedRow) {
+    if (!listedRow) return null;
+    var row = listedRow.cloneNode(true);
+    row.querySelectorAll("[" + WRAP_ATTR + "], .z-indent .xgray, .zindent .xgray").forEach(function (el) {
+      el.remove();
+    });
     var desktopSummaryNode = row.querySelector(".z-indent, .zindent");
     if (desktopSummaryNode) {
       var desktopSummary = (desktopSummaryNode.textContent || "")
@@ -1787,15 +1791,21 @@ function traceRefreshPageTokens() {
     };
   }
 
-  var AO3_SAVE_ROW_SELECTOR = 'li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb';
+  var SAVE_ROW_SELECTORS = {
+    ao3: 'li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb',
+    ffn: ".z-list, div.bs.brb",
+  };
 
-  // AO3: read only the tapped row with the collector's own reader, which keeps
-  // series and History visit data. A full-page collect() walks every row and
-  // made a list Add feel slow on iPhone.
-  function readAO3ListingRowItem(anchor, workKey) {
-    var readRow = globalThis.__traceReadAo3ListingRow;
+  // Read only the tapped row with the collector's own reader, which reads more
+  // than the scrapers here do. A full-page collect() walks every row and made a
+  // list Add feel slow on iPhone. The collector runs in its own scope, so it
+  // publishes each reader by name.
+  function readListingRowItem(platform, anchor, workKey) {
+    var readRow = platform === "ffn"
+      ? globalThis.__traceReadFfnListingRow
+      : globalThis.__traceReadAo3ListingRow;
     var workId = workKey ? String(workKey).split(":")[1] : null;
-    var row = anchor && anchor.closest ? anchor.closest(AO3_SAVE_ROW_SELECTOR) : null;
+    var row = anchor && anchor.closest ? anchor.closest(SAVE_ROW_SELECTORS[platform]) : null;
     if (!row || !workId || typeof readRow !== "function") return null;
     try {
       var item = readRow(row, workId);
@@ -1807,30 +1817,11 @@ function traceRefreshPageTokens() {
 
   function scrapeListingItem(platform, anchor, workKey) {
     if (platform === "ao3") {
-      return readAO3ListingRowItem(anchor, workKey) || scrapeAO3ListingRow(anchor);
+      return readListingRowItem(platform, anchor, workKey) || scrapeAO3ListingRow(anchor);
     }
-    var href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : null;
-    if (href) {
-      try {
-        var absUrl = new URL(href, document.baseURI).href;
-        var targetInfo = keyFromAbsoluteUrl(absUrl);
-        if (targetInfo && typeof globalThis.collect === "function") {
-          var collected = globalThis.collect();
-          var items = collected && Array.isArray(collected.items) ? collected.items : [];
-          for (var i = 0; i < items.length; i++) {
-            var item = items[i];
-            if (!item || !item.u) continue;
-            var info = keyFromAbsoluteUrl(item.u);
-            if (info && info.key === targetInfo.key) {
-              return item;
-            }
-          }
-        }
-      } catch (_) {
-      }
+    if (platform === "ffn") {
+      return readListingRowItem(platform, anchor, workKey) || scrapeFFNListingRow(anchor);
     }
-    if (platform === "ao3") return scrapeAO3ListingRow(anchor);
-    if (platform === "ffn") return scrapeFFNListingRow(anchor);
     return null;
   }
 
