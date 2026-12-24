@@ -2139,12 +2139,10 @@ function traceRefreshPageTokens() {
       ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray, div.gray",
     );
     if (!metaNode) return "";
-    // Trace's own reading time goes at the end of this line.
-    var line = metaNode.cloneNode(true);
-    line.querySelectorAll("[data-trace-pace-estimate]").forEach(function (el) {
-      el.remove();
-    });
-    return (line.textContent || "").replace(/\s+/g, " ").trim();
+    // Without the reading time Trace adds, which can land after "complete".
+    var site = metaNode.cloneNode(true);
+    site.querySelectorAll("[data-trace-pace-estimate]").forEach(function (el) { el.remove(); });
+    return (site.textContent || "").replace(/\s+/g, " ").trim();
   }
 
   function ffnPublishedChaptersNearAnchor(anchor) {
@@ -2162,8 +2160,9 @@ function traceRefreshPageTokens() {
 
   function rowSaysComplete(platform, anchor) {
     if (platform === "ffn") {
-      // Phone lists end ", complete"; the others " - Complete".
-      return /Status:\s*Complete\b|\s-\sComplete\b|,\s*complete$/i.test(ffnRowDetails(anchor));
+      // Phone lists end ", complete"; the others " - Complete". A character can
+      // be a "Complete Stranger", so it has to stand on its own.
+      return /(?:\s-|,|Status:)\s*complete(?=$|,|\s-\s)/i.test(ffnRowDetails(anchor));
     }
     var item = platform === "ao3" ? scrapeAO3ListingRow(anchor) : null;
     return !!item && item.s === "complete";
