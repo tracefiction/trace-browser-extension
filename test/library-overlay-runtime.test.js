@@ -1066,6 +1066,8 @@ test("Mark read finishes a complete story and catches up on one still going", as
     ["the row has a chapter past the one marked", at(12, 79, 67, "complete"), done, "CAUGHT_UP"],
     ["FanFiction.net's row says Complete", at(12, 80, 68, "wip"), "Rated: T - English - Chapters: 80 - Words: 90,000 - Jane B. - Complete", "FINISHED", { ffn: true }],
     ["FanFiction.net's row doesn't", at(12, 80, 68, "wip"), "Rated: T - English - Chapters: 80 - Words: 90,000 - Jane B.", "CAUGHT_UP", { ffn: true }],
+    ["a character isn't a complete story", at(12, 80, 68, "wip"), "Rated: T - English - Chapters: 80 - Words: 90,000 - Complete Stranger", "CAUGHT_UP", { ffn: true }],
+    ["a phone row, with Trace's reading time last", at(12, 80, 68, "wip"), "T, English, chapters: 80, words: 90k+, complete<span data-trace-pace-estimate='1'> · ≈ 6 h for you</span>", "FINISHED", { ffn: true }],
   ]) {
     const h = await markReadListing(entry, row, options);
     openTraceLens(h.window);
