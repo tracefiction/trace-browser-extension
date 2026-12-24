@@ -11103,6 +11103,22 @@ test("a FanFiction.net row leaves out Trace's badge and reading time", () => {
   }
 });
 
+test("a FanFiction.net row with a Complete Stranger in it isn't complete", () => {
+  for (const [ending, complete] of [["Complete Stranger", null], ["Complete Stranger - Complete", "complete"]]) {
+    const dom = new JSDOM(`<!doctype html><html><body><div class="z-list">
+      <a class="stitle" href="/s/99754321/1/Story">Story</a> by <a href="/u/99800001/tester">tester</a>
+      <div class="z-indent">A summary.<div class="z-padtop2 xgray">Rated: T - English - Mystery - Words: 900 - Published: 9/13/2020 - ${ending}</div></div>
+    </div></body></html>`, {
+      url: "https://www.fanfiction.net/book/Example/",
+      contentType: "text/html",
+      runScripts: "outside-only",
+    });
+    const { readFFNListingRow } = createCollectorBindings(dom);
+    const item = readFFNListingRow(dom.window.document.querySelector(".z-list"), "99754321");
+    assert.equal(item.cmp, complete, ending);
+  }
+});
+
 test("a FanFiction.net row's own fandoms win over the page's", () => {
   const rowFor = (id, line) => `
     <div class="z-list zhover zpointer">

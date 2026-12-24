@@ -3663,9 +3663,7 @@ function parseFFNMeta(meta, metaHtml) {
   const gen = extractFFNDesktopGenre(meta);
   if (gen) out.gen = gen;
 
-  if (/Status:\s*Complete\b/i.test(meta) || /\s-\sComplete\b/i.test(meta)) {
-    out.cmp = "complete";
-  }
+  if (ffnCompletionFromFacts(ffnPlainFacts(meta), / -(?= |$)/)) out.cmp = "complete";
 
   const xu = extractFFNXutimes(metaHtml || "");
   if (xu.upd) {
