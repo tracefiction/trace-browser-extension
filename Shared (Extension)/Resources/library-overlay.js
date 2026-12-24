@@ -2140,10 +2140,11 @@ function traceRefreshPageTokens() {
   }
 
   function ffnPublishedChaptersNearAnchor(anchor) {
-    var row = anchor.closest(".z-list") || anchor.parentElement;
+    var row = listingRowForAnchor("ffn", anchor) || anchor.parentElement;
     if (!row) return null;
+    // div.gray: FanFiction.net's phone lists.
     var metaNode = row.querySelector(
-      ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray",
+      ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray, div.gray",
     );
     var meta = metaNode ? metaNode.textContent || "" : "";
     var m = meta.replace(/\s+/g, " ").match(/Chapters:\s*(\d+)/i);
@@ -2169,6 +2170,21 @@ function traceRefreshPageTokens() {
     );
     if (!(pub > cap)) return null;
     return pub - cap;
+  }
+
+  // Trace may not have heard about a new chapter yet, but the row in front of
+  // the reader shows it. If they've read every chapter Trace knows of, any past
+  // their place is new. Otherwise it takes more than the total Trace has, which
+  // on AO3 is the planned one (90 for "41/90").
+  function rowShowsNewChapters(platform, anchor, entry) {
+    if (!entry || !entry.chapters) return false;
+    if (entryCatchupState(entry) === "UP") {
+      return siteChaptersAheadDelta(platform, anchor, {
+        chapters: { current: entry.chapters.current },
+      }) > 0;
+    }
+    return typeof entry.chapters.total === "number" &&
+      siteChaptersAheadDelta(platform, anchor, entry) > 0;
   }
 
   // Collection and challenge listings link stories as
@@ -4954,16 +4970,13 @@ function traceRefreshPageTokens() {
   }
 
   function readingRow(work, entry) {
-    var published = work.info.platform === "ao3" ? ao3PublishedChaptersNearAnchor(work.anchor) : null;
-    var known = entry && entry.chapters && entry.chapters.total;
     return {
       row: work.row,
       entry: entry,
       workKey: work.info.key,
       platform: work.info.platform,
-      // Trace may not have heard yet, but the row in front of the reader has.
       newChapters: entryShowsNewChapters(entry) ||
-        (typeof known === "number" && published !== null && published > known),
+        rowShowsNewChapters(work.info.platform, work.anchor, entry),
       changedHere: addedOnThisPage.has(work.info.key),
     };
   }

@@ -653,6 +653,42 @@ test("a finished story with new chapters stays, whether Trace or the page knows 
   }
 });
 
+test("a finished AO3 story stays when the page has chapters past the reader's last one", async () => {
+  // The row says 41/90. Trace's total is the 90 planned.
+  const finishedAt = (current, more) => ({ "ao3:99100013": entry("FINISHED", Object.assign({ chapters: { current, total: 90 } }, more)) });
+  for (const [entries, expected] of [
+    [finishedAt(38, { catchupState: "UP" }), []],
+    [finishedAt(41, { catchupState: "UP" }), ["work_99100013"]],
+    [finishedAt(38), ["work_99100013"]], // Trace doesn't know how many were posted
+  ]) {
+    const page = await ao3Page({ entries, extra: HIDE_READ });
+    try {
+      assert.deepEqual(hiddenRows(page), expected, JSON.stringify(entries));
+    } finally {
+      page.window.close();
+    }
+  }
+});
+
+test("FanFiction.net rows are checked for new chapters too, on a computer and a phone", async () => {
+  for (const [name, url, id, chapters] of [
+    ["ffn_listing.html", "https://www.fanfiction.net/book/Pride-and-Prejudice/", null, 41],
+    ["ffn_listing_mobile.html", "https://m.fanfiction.net/book/Sherlock-Holmes/", "99200006", 31],
+  ]) {
+    const html = fixture(name);
+    const key = "ffn:" + (id || html.match(/\/s\/(\d+)\//)[1]);
+    for (const [read, hidden] of [[chapters, 1], [chapters - 1, 0]]) {
+      const entries = { [key]: entry("FINISHED", { chapters: { current: read, total: read }, catchupState: "UP", newChapterCount: 0 }) };
+      const page = await openListing({ html, url, entries, extra: HIDE_READ });
+      try {
+        assert.equal(page.document.querySelectorAll("[data-trace-read-hidden]").length, hidden, name + " read to " + read);
+      } finally {
+        page.window.close();
+      }
+    }
+  }
+});
+
 test("a story hidden with Hide keeps its own line and isn't counted", async () => {
   const entries = Object.assign({}, AO3_ENTRIES, { "ao3:99100016": Object.assign(entry("FINISHED"), { browsePreference: { hidden: true } }) });
   const page = await ao3Page({ entries, extra: HIDE_READ });
