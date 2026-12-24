@@ -2340,6 +2340,132 @@ test("collectFFNStory mobile delegates to collectFFNStoryMobile", () => {
   assert.deepEqual(plainJson(item.rels), ["Sherlock H./Dr. John W."]);
 });
 
+const FFN_STORY_ID = "99200022";
+const FFN_DESKTOP_FACTS = /<span class="xgray xcontrast_txt"[\s\S]*?id: 99200022\s*<\/span>/;
+const FFN_PHONE_FACTS = /Rated: T, English, Mystery[\s\S]*?(?=<hr)/;
+
+function ffnDesktopPage(facts, { summary, title } = {}) {
+  let html = loadFixture("ffn_story.html");
+  assert.match(html, FFN_DESKTOP_FACTS);
+  if (facts !== undefined) html = html.replace(FFN_DESKTOP_FACTS, () => facts);
+  if (summary !== undefined) html = html.replace(/Holmes wakes on the same Tuesday[^<]*/, () => summary);
+  if (title !== undefined) {
+    html = html.replace('<b class="xcontrast_txt">The Adventure of the Repeated Tuesday</b>', () => `<b class="xcontrast_txt">${title}</b>`);
+  }
+  return html;
+}
+
+function ffnPhonePage(facts, { chapter, story, title } = {}) {
+  let html = loadFixture("ffn_story_mobile.html");
+  assert.match(html, FFN_PHONE_FACTS);
+  if (facts !== undefined) html = html.replace(FFN_PHONE_FACTS, () => facts);
+  if (chapter !== undefined) html = html.replace("Chapter 1: The First Tuesday<br>", () => `Chapter 1: ${chapter}<br>`);
+  if (title !== undefined) html = html.replace("<b>The Adventure of the Repeated Tuesday</b>", () => `<b>${title}</b>`);
+  if (story !== undefined) html = html.replace("To Sherlock Holmes she is always", () => `${story} To Sherlock Holmes she is always`);
+  return html;
+}
+
+function ffnCompletionOf(html, { phone = false } = {}) {
+  const dom = new JSDOM(html, {
+    url: `https://${phone ? "m" : "www"}.fanfiction.net/s/${FFN_STORY_ID}/1/The-Adventure-of-the-Repeated-Tuesday`,
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  const { collectFFNStory } = createCollectorBindings(dom);
+  return collectFFNStory().cmp;
+}
+
+const FFN_FACTS_START = "Rated: Fiction T - English - Mystery/Friendship - Sherlock H., Dr. John W. - Chapters: 31 - Words: 142,880";
+const ffnFactsSpan = (facts) => `<span class="xgray xcontrast_txt">${facts}</span>`;
+
+test("a complete FFN story is read from its facts line however it's laid out", () => {
+  const desktop = {
+    "status before the dates": ffnFactsSpan(`${FFN_FACTS_START} - Status: Complete - Updated: Mar 2, 2024 - Published: Sep 12, 2023 - id: 99200022`),
+    "status last": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - id: 99200022 - Status: Complete`),
+    "no updated date or counts": ffnFactsSpan("Rated: Fiction K+ - English - Words: 900 - Published: Sep 12, 2023 - Status: Complete - id: 99200022"),
+    "no status label": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - Complete - id: 99200022`),
+    "non-breaking spaces": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - Status:&nbsp;Complete&nbsp;- id: 99200022`),
+    "other dashes": ffnFactsSpan(`${FFN_FACTS_START} &#8210; Published: Sep 12, 2023 &#8722; Complete &#8213; id: 99200022`),
+    "an invisible character": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - Status: &#8203;Complete - id: 99200022`),
+    "a name with a dash": ffnFactsSpan("Rated: Fiction T - English - Mystery - The Irregulars - Wiggins, Sherlock H. - Chapters: 31 - Words: 142,880 - Published: Sep 12, 2023 - Status: Complete - id: 99200022"),
+    "no gray class": `<span>${FFN_FACTS_START} - Published: Sep 12, 2023 - Complete - id: 99200022</span>`,
+    "a gray line before it": `<span class="xgray">Crossover</span> <div>${FFN_FACTS_START} - Published: Sep 12, 2023 - Complete - id: 99200022</div>`,
+    "tags inside it": ffnFactsSpan(`<b>Rated:</b> <a href="#">Fiction T</a> - English - Words: <i>900</i> - Published: Sep 12, 2023 - Status: <span>Complete</span> - id: 99200022`),
+  };
+  for (const [name, facts] of Object.entries(desktop)) {
+    assert.equal(ffnCompletionOf(ffnDesktopPage(facts)), "complete", name);
+  }
+
+  const start = "Rated: T, English, Mystery &amp; Friendship, Sherlock H., Dr. John W., Chapters: 31, Words: 142k+";
+  const phone = {
+    "a labelled status": `${start}, Published: Sep 12, 2023, Status: Complete`,
+    "no status label": `${start}, Published: <span data-xutime="1694510591">Sep 12, 2023</span>, Complete`,
+    "no status label in the middle": `${start}, Complete, Published: Sep 12, 2023`,
+    "a labelled status with only a space around it": `${start}, Published: Sep 12, 2023 Status: Complete Updated: Mar 2, 2024`,
+    "after a dash": `${start} &#8212; Complete`,
+    "in an element of its own": `<span class="gray">${start}, <span>Complete</span></span>`,
+  };
+  for (const [name, facts] of Object.entries(phone)) {
+    assert.equal(ffnCompletionOf(ffnPhonePage(facts), { phone: true }), "complete", name);
+  }
+});
+
+test("punctuation after FFN's Status: Complete doesn't hide it", () => {
+  for (const status of ["Status: Complete.", "Status: Complete (12)", "| Status: Complete |"]) {
+    const facts = ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - ${status} - id: 99200022`);
+    assert.equal(ffnCompletionOf(ffnDesktopPage(facts)), "complete", status);
+  }
+});
+
+test("only FFN's facts line can call a story complete", () => {
+  const facts = ffnFactsSpan(`${FFN_FACTS_START} - Updated: Mar 2, 2024 - Published: Sep 12, 2023 - id: 99200022`);
+  for (const summary of [
+    "Status: Complete. Holmes wakes on the same Tuesday, again and again.",
+    "Holmes wakes on the same Tuesday - Complete - with a sequel on the way.",
+    "Rated: M for one chapter. Words: 5k so far. Status: Complete, nearly.",
+  ]) {
+    assert.notEqual(ffnCompletionOf(ffnDesktopPage(facts, { summary })), "complete", summary);
+  }
+  assert.notEqual(ffnCompletionOf(ffnDesktopPage(facts, { title: "The Set - Complete" })), "complete");
+  assert.notEqual(ffnCompletionOf(ffnDesktopPage(facts).replace("</body>",
+    `<div class="z-list">Another story by grimpen_mire<div class="z-padtop2 xgray">${FFN_FACTS_START} - Complete</div></div></body>`)), "complete");
+  for (const summary of [
+    "Status: Complete. The facts line isn't on this page.",
+    "Rated: M for one chapter. Words: 5k so far. Status: Complete.",
+    "Rated: M - Words: 5,000 - Status: Complete - id: 99200022",
+  ]) {
+    assert.equal(ffnCompletionOf(ffnDesktopPage("", { summary })), null, summary);
+  }
+  assert.equal(ffnCompletionOf(ffnDesktopPage("", { title: "Rated: T - Words: 5 - Complete" })), null);
+  for (const line of [
+    "Rated: Fiction T - English - Mystery - Sherlock H., Complete Stranger - Words: 900 - Published: Sep 12, 2023 - id: 99200022",
+    "Rated: Fiction T - English - Mystery - Complete Stranger - Words: 900 - Published: Sep 12, 2023 - id: 99200022",
+    "Rated: Fiction T - English - Mystery - Sherlock H., Complete, Wiggins - Words: 900 - Published: Sep 12, 2023 - id: 99200022",
+  ]) {
+    assert.notEqual(ffnCompletionOf(ffnDesktopPage(ffnFactsSpan(line))), "complete", line);
+  }
+
+  for (const page of [
+    ffnPhonePage("Rated: T, English, Mystery, Sherlock H., Complete Stranger, Words: 900"),
+    ffnPhonePage("Rated: T, English, Mystery, Sherlock H., Complete Stranger - Words: 900"),
+    ffnPhonePage(undefined, { title: "Rated: T, Words: 5, Complete" }),
+    ffnPhonePage("", { title: "Rated: T, Words: 5, Complete" }),
+    ffnPhonePage("", { chapter: "Rated: T, Words: 5, Complete" }),
+    ffnPhonePage(undefined, { chapter: "The Set - Complete" }),
+    ffnPhonePage(undefined, { chapter: "Status: Complete" }),
+    ffnPhonePage("Rated: T, English, Words: 142k+, Published: Sep 12, 2023<br>The Set - Complete"),
+    ffnPhonePage(undefined, { story: "Rated: T, English, Words: 5, Status: Complete." }),
+    ffnPhonePage(undefined, { story: "Status: Complete." }).replace('id="content"', 'id="moved"'),
+  ]) {
+    assert.equal(ffnCompletionOf(page, { phone: true }), null);
+  }
+});
+
+test("FFN's phone page doesn't say when a story is complete", () => {
+  assert.equal(ffnCompletionOf(ffnDesktopPage()), "complete");
+  assert.equal(ffnCompletionOf(ffnPhonePage(), { phone: true }), null, "the same story, whose phone page leaves it out");
+});
+
 test("FFN mobile Add saves without opening the sheet", () => {
   const dom = domFromFixture(
     "ffn_story_mobile.html",
