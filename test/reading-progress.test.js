@@ -73,7 +73,7 @@ function entryFor(status, chapters, extra = {}) {
   );
 }
 
-function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, kernel = false, incognito = false, binding, session = {}, redirected = false }) {
+function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, entryAfterPick, kernel = false, incognito = false, binding, session = {}, redirected = false }) {
   const dom = new JSDOM(html, { url, contentType: "text/html", runScripts: "outside-only" });
   const { window } = dom;
   for (const [key, value] of Object.entries(session)) window.sessionStorage.setItem(key, value);
@@ -137,6 +137,7 @@ function openStory({ url, html, entry, store = {}, autoTrackReply, finishReply, 
           return;
         }
         if (message.type === "TRACE_SET_READER_STATUS") {
+          if (entryAfterPick) storage.libraryOverlayCache.entries[WORK_KEY] = entryAfterPick(message.payload);
           callback({ ok: true, entryId: ENTRY_ID, status: message.payload.status });
           return;
         }
@@ -397,7 +398,7 @@ test("Entire Work tracking stays off with Automatic progress off", () => {
 
 // P6: jumps ahead wait for reading.
 
-function chapterPage(current, { posted = 20, complete = false, entry, store, finishReply, kernel, incognito, binding, look, query = "", session, redirected } = {}) {
+function chapterPage(current, { posted = 20, complete = false, entry, store, autoTrackReply, finishReply, entryAfterPick, kernel, incognito, binding, look, query = "", session, redirected } = {}) {
   return openStory({
     kernel,
     incognito,
@@ -408,7 +409,9 @@ function chapterPage(current, { posted = 20, complete = false, entry, store, fin
     html: ao3Html({ posted, total: complete ? posted : null, complete, rendered: [current], current }),
     entry,
     store,
+    autoTrackReply,
     finishReply,
+    entryAfterPick,
   });
 }
 
@@ -549,6 +552,7 @@ test("reading to the end of chapter 1 counts the story as Reading", () => {
     entryId: ENTRY_ID,
     status: "READING",
     progress: { unit: "CHAPTER", value: 1, total: 3 },
+    onlyFromStart: true,
   });
   assert.match(page.handle().textContent, /Reading\s*1\/3/);
 
@@ -565,6 +569,80 @@ test("chapter 1's end leaves a story already Reading alone", () => {
   page.touchText();
   page.advance(5_000);
   assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 0);
+});
+
+const unsorted = (extra = {}) => entryFor("SAVED", { current: 0, total: 3 }, { statusMark: "unset", ...extra });
+
+function readToEnd(page) {
+  page.scrollTo(2_400);
+  page.touchText();
+  page.advance(5_000);
+}
+
+function pickOnSheet(page, status) {
+  page.handle().click();
+  page.document.querySelector(`[data-trace-story-sheet] [data-trace-status-choice='${status}']`).click();
+}
+
+test("chapter 1's end counts after Reading was picked without a chapter", () => {
+  for (const [name, entryAfterPick] of [
+    ["at chapter 0", () => entryFor("READING", { current: 0, total: 3 })],
+    ["with no chapter", () => entryFor("READING", undefined, { catchupState: "UNKNOWN", newChapterCount: 0 })],
+  ]) {
+    const page = chapterPage(1, { posted: 3, entry: unsorted(), autoTrackReply: () => unsorted(), entryAfterPick });
+    pickOnSheet(page, "READING");
+    const updates = page.ofType("TRACE_SET_READER_STATUS");
+    assert.equal(updates.length, 1, name);
+    assert.equal("progress" in updates[0].payload, false, name);
+    assert.equal(page.handle().textContent, "Reading", name);
+
+    readToEnd(page);
+    const [, atEnd, ...more] = page.ofType("TRACE_SET_READER_STATUS");
+    assert.deepEqual(plainJson(atEnd?.payload ?? null), {
+      workKey: WORK_KEY,
+      entryId: ENTRY_ID,
+      status: "READING",
+      progress: { unit: "CHAPTER", value: 1, total: 3 },
+      onlyFromStart: true,
+    }, name);
+    assert.equal(more.length, 0, name);
+  }
+});
+
+test("chapter 1's end after a pick leaves other statuses and later chapters alone", () => {
+  for (const [status, chapters] of [
+    ["DROPPED", undefined], ["PAUSED", undefined], ["FINISHED", undefined], ["READING", { current: 2, total: 3 }],
+  ]) {
+    const page = chapterPage(1, {
+      posted: 3, entry: unsorted(), autoTrackReply: () => unsorted(),
+      entryAfterPick: () => entryFor(status, chapters, { catchupState: "UNKNOWN" }),
+    });
+    pickOnSheet(page, status);
+    readToEnd(page);
+    assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 1, status);
+  }
+});
+
+test("chapter 1's end after picking Reading waits for Automatic progress", () => {
+  const page = chapterPage(1, {
+    posted: 3,
+    entry: unsorted(),
+    entryAfterPick: () => entryFor("READING", { current: 0, total: 3 }),
+    store: { prefAutoTrackEnabled: false },
+  });
+  pickOnSheet(page, "READING");
+  readToEnd(page);
+  assert.equal(page.ofType("TRACE_SET_READER_STATUS").length, 1);
+});
+
+test("a status picked in the popup shows on the story page", () => {
+  const page = chapterPage(1, {
+    posted: 3, entry: unsorted(), autoTrackReply: () => unsorted(),
+    entryAfterPick: () => entryFor("READING", undefined, { catchupState: "UNKNOWN" }),
+  });
+  assert.equal(page.handle().textContent, "No status yet");
+  page.receive({ type: "TRACE_POPUP_SET_READER_STATUS", status: "READING", entry: { entryId: ENTRY_ID, status: "SAVED" } });
+  assert.equal(page.handle().textContent, "Reading");
 });
 
 test("a one-chapter story's end is the finish's job, not chapter 1's", () => {
@@ -728,6 +806,35 @@ test("the sheet says when a Saved story was opened, never Not started", () => {
   assert.equal(position.querySelector("[data-trace-story-last-read]"), null, "the when is said once");
 });
 
+test("the sheet says when a story with no status yet was last opened on AO3", () => {
+  const threeWeeksAgo = new Date();
+  threeWeeksAgo.setHours(12, 0, 0, 0);
+  threeWeeksAgo.setDate(threeWeeksAgo.getDate() - 21);
+  for (const [extra, place] of [
+    [{ lastReadAt: threeWeeksAgo.toISOString() }, "Last opened on AO3 3 weeks ago"],
+    [{}, "Opened on AO3"],
+  ]) {
+    const page = chapterPage(1, {
+      posted: 3,
+      entry: entryFor("SAVED", { current: 0, total: 3 }, { statusMark: "unset", ...extra }),
+      store: { prefAutoTrackEnabled: false },
+    });
+    assert.match(page.handle().textContent, /^No status yet$/);
+    assert.equal(page.handle().getAttribute("aria-label"), "Trace: No status yet");
+    const position = sheetPosition(page);
+    assert.equal(position.querySelector(".chap").textContent, place);
+    assert.doesNotMatch(position.textContent, /chapter 1|Not started/i);
+    const choices = [...page.document.querySelectorAll("[data-trace-story-sheet] [data-trace-status-choices] [role='radio']")];
+    assert.equal(choices.length, 6);
+    assert.equal(choices.some((choice) => choice.getAttribute("aria-checked") === "true"), false);
+    assert.deepEqual(choices.map((choice) => choice.tabIndex), [0, -1, -1, -1, -1, -1]);
+    choices[1].click();
+    const [sent] = page.ofType("TRACE_SET_READER_STATUS");
+    assert.equal(sent.payload.status, "READING");
+    assert.equal("progress" in sent.payload, false, "no chapter was given");
+  }
+});
+
 test("the sheet shows Last read for a Saved story with a chapter", () => {
   const page = chapterPage(1, {
     posted: 12,
@@ -746,6 +853,25 @@ test("the sheet keeps Not started for a story Trace never saw opened", () => {
     store: { prefAutoTrackEnabled: false },
   });
   assert.equal(sheetPosition(page).querySelector(".chap").textContent, "Not started");
+});
+
+test("the sheet claims no place when Trace doesn't know the chapter", () => {
+  const at = (status, chapters, extra) => {
+    const page = chapterPage(1, {
+      posted: 3, entry: entryFor(status, chapters, extra), store: { prefAutoTrackEnabled: false },
+    });
+    assert.doesNotMatch(page.handle().textContent, /\d/, status);
+    page.handle().click();
+    const sheet = page.document.querySelector("[data-trace-story-sheet]");
+    assert.doesNotMatch(sheet.textContent, /Not started|Chapter [01]\b|\d%/, status);
+    return sheet.querySelector("[data-trace-story-position]");
+  };
+  for (const status of ["READING", "PAUSED", "DROPPED", "CAUGHT_UP", "FINISHED"]) {
+    assert.equal(at(status, undefined, { catchupState: "UNKNOWN", newChapterCount: 0 }), null, status);
+    assert.equal(at(status, { current: 0, total: 3 }), null, status);
+    const read = at(status, undefined, { catchupState: "UNKNOWN", lastReadAt: new Date().toISOString() });
+    assert.equal(read.textContent, "Last read today", status);
+  }
 });
 
 async function listSheetFor(entry) {
@@ -817,4 +943,14 @@ test("the list sheet claims no place for a Saved story never opened", async () =
   const surface = await listSheetFor(entryFor("SAVED", { current: 0, total: 3 }));
   assert.equal(surface.querySelector("[data-trace-action-position]"), null);
   assert.doesNotMatch(surface.textContent, /Chapter 0/);
+});
+
+test("the list sheet claims no place for a story at chapter 0", async () => {
+  for (const status of ["READING", "PAUSED", "DROPPED"]) {
+    const surface = await listSheetFor(entryFor(status, { current: 0, total: 3 }));
+    assert.equal(surface.querySelector("[data-trace-action-position]"), null, status);
+    assert.doesNotMatch(surface.textContent, /Chapter [01]\b/, status);
+    const read = await listSheetFor(entryFor(status, undefined, { lastReadAt: new Date().toISOString() }));
+    assert.equal(read.querySelector("[data-trace-action-position]")?.textContent, "Last read today", status);
+  }
 });

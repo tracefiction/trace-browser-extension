@@ -100,7 +100,7 @@ test('a failed token save revokes the new token', async () => {
   assert.equal(await database.get(PRIVATE_RECORD_KEYS.sessionCredentials), null);
 });
 
-test('desktop AO3 History goes to review for the signed-in account', async () => {
+for (const os of ['mac', 'android']) test(`AO3 History goes to review for the signed-in account on ${os}`, async () => {
   const { WebHistoryHandoff } = await import('../../.trace-build/extension-runtime/web-history-handoff.mjs');
   const { historyParts } = await import('../../.trace-build/extension-runtime/native-history-handoff.mjs');
   const handoffID = '00000000-0000-4000-8000-0000000000aa';
@@ -109,13 +109,14 @@ test('desktop AO3 History goes to review for the signed-in account', async () =>
   await db.put(PRIVATE_RECORD_KEYS.sessionCredentials, { version: 1, entries: { current: token } });
   const web = new WebHistoryHandoff({ webOrigin: 'https://www.tracefiction.com', randomID: () => handoffID });
   const controller = installSessionRuntime({ mode: 'kernel', browserDeviceSessions: true, databaseFactory, privateDatabase: db,
-    runtime: { onMessage: { addListener() {} }, getPlatformInfo: async () => ({ os: 'mac' }) },
+    runtime: { onMessage: { addListener() {} }, getPlatformInfo: async () => ({ os }) },
     tabs: { query: async () => [], sendMessage: async () => null, create: async () => ({}) },
     storageArea: { get: async () => ({}), set: async () => {}, remove: async () => {} }, storageMode: 'promise',
     alarms: { clear: async () => true }, apiBase: 'https://api.tracefiction.com', webOrigin: 'https://www.tracefiction.com', randomId: () => 'id',
     webHistoryHandoff: web,
     fetch: async (url, init) => init.headers.Authorization === `Bearer ${token}` ? new Response(JSON.stringify({ account_id: 'a' })) : new Response('', { status: 401 }) });
   await controller.start();
+  assert.equal(await controller.historyReviewOnWeb(), true);
   const works = [{ id: '99800001', title: 'Sample work', authors: [], fandoms: [], tags: [], summary: '', words: 10, chapters: '1/1',
     lastVisited: '2026-10-01', visits: 1, later: false }];
   const offer = await controller.handOffHistory(() => historyParts(works, '2026-10-27T12:00:00.000Z'));

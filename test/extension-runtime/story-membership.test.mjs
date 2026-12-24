@@ -55,6 +55,9 @@ test("present carries the entry status and absent stays absent", async () => {
     kind: "success",
     value: { kind: "present", entry: { status: "PLANNING", readerStatus: "PLANNING", canonicalReaderStatus: "SAVED" } },
   });
+  const marked = present();
+  marked.data.entry.statusMark = "unset";
+  assert.equal((await apiAnswering(() => json(marked)).api.read("credential", WORK_KEY)).value.entry.statusMark, "unset");
   const missing = apiAnswering(() => json(absent()));
   assert.deepEqual(await missing.api.read("credential", WORK_KEY), { kind: "success", value: { kind: "absent" } });
 });

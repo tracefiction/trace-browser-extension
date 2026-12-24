@@ -44,10 +44,8 @@ export function historyImportItem(work: HistoryWork): Record<string, unknown> {
   if (work.updated) item.upd = work.updated;
   if (work.sinceVisit) item.ver = work.sinceVisit;
   if (work.later) item.ml = true;
-  else {
-    if (work.lastVisited !== null) item.lv = work.lastVisited;
-    if (work.visits !== null) item.vc = work.visits;
-  }
+  else if (work.lastVisited !== null) item.lv = work.lastVisited;
+  if (work.visits !== null) item.vc = work.visits;
   return item;
 }
 

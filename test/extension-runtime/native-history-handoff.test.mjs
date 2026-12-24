@@ -31,9 +31,11 @@ test("History work becomes an Import item with its fields", () => {
   });
   const wip = historyImportItem(work(99800002, { chapters: "4/?", authors: [], summary: "", words: null }));
   assert.deepEqual([wip.chPub, wip.cht, wip.s, "a" in wip, "sm" in wip, "w" in wip], [4, "?", "wip", false, false, false]);
-  const later = historyImportItem(work(99800003, { later: true, lastVisited: null, visits: null }));
+  const later = historyImportItem(work(99800003, { later: true, lastVisited: "2026-10-08", visits: 2 }));
   assert.equal(later.ml, true);
-  assert.equal("lv" in later || "vc" in later, false, "a work marked for later carries no visit");
+  assert.equal("lv" in later, false, "a work marked for later carries no day");
+  assert.equal(later.vc, 2);
+  assert.equal("vc" in historyImportItem(work(99800003, { later: true, lastVisited: null, visits: null })), false);
 });
 
 test("newer History fields map to listing keys", () => {

@@ -6,6 +6,10 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 - If Trace can't be reached when you finish a story or read a chapter, it's now dated when you read it, once it's sent. If you read several chapters of a story before then, only the furthest is sent, dated when you read that one. Trace keeps it for up to a week.
 - Marking a story you've just added **Finished** or **Dropped** asks **When did you read it?** in the story sheet and the list sheet. If you read it before, Trace doesn't count today's visit as reading. It can ask for up to a day after you add the story, until you change its status or sign out. If the story was already Finished or Dropped on another device, it tells you instead of saying your answer was saved.
+- A story you brought in from your AO3 History and haven't sorted now says **No status yet** in lists, on the story page and in the popup, and its sheet says **Last opened on AO3 3 weeks ago**. Before, it said **Saved** and **Opened chapter 1**, as if you'd told Trace that.
+- When Trace doesn't know which chapter you're on, lists and the story page leave it out. Before, they could say **Chapter 1**, **0/20** or **Not started**.
+- In Firefox for Android, **Continue in Trace** now opens your AO3 History in Trace. Before, Trace read every page and then couldn't pass it on.
+- The AO3 History import now passes on how many times AO3 says you've opened a story that's Marked for Later. It leaves out the date, because AO3 changes that when you mark the story.
 
 ## 1.0.14
 

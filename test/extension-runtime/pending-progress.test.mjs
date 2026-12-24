@@ -77,6 +77,15 @@ test("one save waits per account and story, the one furthest through it", async 
   assert.equal(await pending.waiting("account-b", "ffn:200"), false);
 });
 
+test("a waiting save is past a chapter only when it's for a later one", async () => {
+  const { pending } = queue();
+  await pending.queue("account-a", progressCommand("ffn:99200022", 1));
+  assert.equal(await pending.waitingPast("account-a", "ffn:99200022", 1), false);
+  await pending.queue("account-a", progressCommand("ffn:99200022", 2));
+  assert.equal(await pending.waitingPast("account-a", "ffn:99200022", 1), true);
+  assert.equal(await pending.waitingPast("account-b", "ffn:99200022", 1), false);
+});
+
 test("manual saves and progress without a chapter aren't kept", async () => {
   const { pending } = queue();
   assert.equal(await pending.queue("account-a", { ...progressCommand("ffn:100", 3), intent: "ensure_saved" }), false);

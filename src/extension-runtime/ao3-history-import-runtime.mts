@@ -62,6 +62,9 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
   const toolbar = /Safari\//.test(agent) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg\//.test(agent)
     ? "Safari’s toolbar"
     : "your browser’s toolbar";
+  // Firefox for Android keeps extensions in its menu.
+  const openTrace = () => /Android/.test(agent) ? "open Trace from your browser’s menu"
+    : `${web ? "click" : "tap"} the Trace button in ${toolbar}`;
   // The same page-luminance tokens as every other Trace panel on AO3 (see
   // traceHostPageTokens in collector.js), so a dark phone on AO3's white skin
   // still gets a light bar. The fill keeps the bar's own vermilion action.
@@ -229,7 +232,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       if (reply && reply.view) lastView = reply.view;
       const works = (lastView as { works?: unknown } | null)?.works;
       render(lastView, reply && reply.ok === true ? null
-        : web ? `To add ${works === 1 ? "it" : "them"}, click the Trace button in ${toolbar}.` : `To review them, tap the Trace button in ${toolbar}.`);
+        : web ? `To add ${works === 1 ? "it" : "them"}, ${openTrace()}.` : `To review them, ${openTrace()}.`);
     });
   }
   function render(view: unknown, problem: string | null = null): void {
@@ -267,10 +270,10 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       closable = false;
     } else if (v.status === "paused") {
       title = "Paused";
-      line = !web ? `${plural(works, "story", "stories")} kept. To continue, tap the Trace button in ${toolbar}.`
-        : v.reason === "page_limit" ? `Trace stopped at its page limit. To add what it found, click the Trace button in ${toolbar}.`
+      line = !web ? `${plural(works, "story", "stories")} kept. To continue, ${openTrace()}.`
+        : v.reason === "page_limit" ? `Trace stopped at its page limit. To add what it found, ${openTrace()}.`
         : v.reason === "history_empty" ? "Your AO3 History is empty or turned off."
-        : (works ? `Trace has found ${plural(works, "story", "stories")} so far. ` : "") + `To carry on, click the Trace button in ${toolbar}.`;
+        : (works ? `Trace has found ${plural(works, "story", "stories")} so far. ` : "") + `To carry on, ${openTrace()}.`;
       buttonAction = null;
     } else if (sent) {
       title = web ? "Ready in Trace" : "History sent to Trace";

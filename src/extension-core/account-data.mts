@@ -23,6 +23,7 @@ const CANONICAL_STATUSES = Object.freeze([
   "FINISHED",
   "DROPPED",
 ] as const);
+const STATUS_MARKS = Object.freeze(["unset", "unknown"] as const);
 const WORK_STATUSES = Object.freeze([
   "complete",
   "wip",
@@ -35,6 +36,7 @@ const CATCHUP_STATES = Object.freeze(["UP", "BEHIND", "UNKNOWN"] as const);
 
 type LegacyStatus = (typeof LEGACY_STATUSES)[number];
 type CanonicalStatus = (typeof CANONICAL_STATUSES)[number];
+export type StatusMark = (typeof STATUS_MARKS)[number];
 type WorkStatus = (typeof WORK_STATUSES)[number];
 type WorkStatusProvenance = (typeof WORK_STATUS_PROVENANCE)[number];
 type CatchupState = (typeof CATCHUP_STATES)[number];
@@ -54,6 +56,8 @@ export interface LibraryOverlayEntry {
   readonly chapters?: Readonly<{ current: number; total: number | null }>;
   readonly readerStatus?: LegacyStatus;
   readonly canonicalReaderStatus?: CanonicalStatus;
+  /** Set while a story from an AO3 History has no status yet. Its status reads as Saved. */
+  readonly statusMark?: StatusMark;
   readonly entryId?: string;
   readonly browsePreference?: Readonly<{ hidden: boolean }>;
   readonly workMark?: Readonly<{
@@ -67,6 +71,8 @@ export interface LibraryOverlayEntry {
   readonly workStatusProvenance?: WorkStatusProvenance;
   readonly catchupState?: CatchupState;
   readonly newChapterCount?: number;
+  /** How many chapters are out, sent when Trace doesn't know the reader's place. */
+  readonly chaptersPublished?: number;
   readonly lastReadAt?: string;
   readonly rating?: number;
   readonly privateContext?: Readonly<{
@@ -120,6 +126,10 @@ function isSafeInteger(value: unknown, minimum = 0): value is number {
 
 function enumValue<T extends string>(values: readonly T[], value: unknown): T | null {
   return typeof value === "string" && values.includes(value as T) ? value as T : null;
+}
+
+export function statusMark(value: unknown): StatusMark | null {
+  return enumValue(STATUS_MARKS, value);
 }
 
 function isIsoTimestamp(value: unknown): value is string {
@@ -280,6 +290,7 @@ function copyEntry(value: unknown): LibraryOverlayEntry | null {
     chapters?: NonNullable<LibraryOverlayEntry["chapters"]>;
     readerStatus?: LegacyStatus;
     canonicalReaderStatus?: CanonicalStatus;
+    statusMark?: StatusMark;
     entryId?: string;
     browsePreference?: NonNullable<LibraryOverlayEntry["browsePreference"]>;
     workMark?: NonNullable<LibraryOverlayEntry["workMark"]>;
@@ -287,6 +298,7 @@ function copyEntry(value: unknown): LibraryOverlayEntry | null {
     workStatusProvenance?: WorkStatusProvenance;
     catchupState?: CatchupState;
     newChapterCount?: number;
+    chaptersPublished?: number;
     lastReadAt?: string;
     rating?: number;
     privateContext?: NonNullable<LibraryOverlayEntry["privateContext"]>;
@@ -307,6 +319,8 @@ function copyEntry(value: unknown): LibraryOverlayEntry | null {
     if (canonical === null) return null;
     result.canonicalReaderStatus = canonical;
   }
+  const mark = statusMark(value.statusMark);
+  if (mark !== null) result.statusMark = mark;
   if (Object.hasOwn(value, "entryId")) {
     if (typeof value.entryId !== "string" || !UUID_PATTERN.test(value.entryId)) return null;
     result.entryId = value.entryId;
@@ -340,6 +354,7 @@ function copyEntry(value: unknown): LibraryOverlayEntry | null {
     if (!isSafeInteger(value.newChapterCount)) return null;
     result.newChapterCount = value.newChapterCount;
   }
+  if (isSafeInteger(value.chaptersPublished, 1)) result.chaptersPublished = value.chaptersPublished;
   if (Object.hasOwn(value, "lastReadAt") && isIsoTimestamp(value.lastReadAt)) {
     result.lastReadAt = value.lastReadAt;
   }

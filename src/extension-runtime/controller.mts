@@ -268,6 +268,11 @@ const DEFAULT_RETRY_CLOCK: RetryClock = Object.freeze({
   },
 });
 
+type NativePlatform = "ios" | "desktop" | "android" | "unknown";
+
+// Trace has no Android app, so an Android reader adds their History on the website, as on a computer.
+const reviewsHistoryOnWeb = (platform: NativePlatform) => platform === "desktop" || platform === "android";
+
 type RuntimeSender = Parameters<Parameters<RuntimePort["onMessage"]["addListener"]>[0]>[1];
 
 function isSupportedArchiveSender(sender: RuntimeSender | undefined): boolean {
@@ -348,7 +353,7 @@ export class SessionRuntimeController {
   #retryAttempt = 0;
   #retryGeneration = 0;
   #retryTimer: unknown | null = null;
-  #platform: Promise<"ios" | "desktop" | "unknown"> | null = null;
+  #platform: Promise<NativePlatform> | null = null;
   #nativeAuthorityPreparation: Promise<NativeAuthorityPreparation> | null = null;
   #accountTransitionTail: Promise<void> = Promise.resolve();
   #savedFilterSyncInFlight: Promise<SavedFilterSyncResult> | null = null;
@@ -1210,6 +1215,7 @@ export class SessionRuntimeController {
       if (message.type === SESSION_MESSAGE_TYPES.setReaderStatus) {
         const command = libraryMutationCommandFromMessage(message, sender);
         if (command === null) return null;
+        if (await this.#laterReadingWaiting(command)) return this.#libraryCommandResponse({ kind: "failed", reason: "stale" });
         await this.#dropWaitingSaveForManualChange(command);
         return this.#libraryCommandResponse(await this.#executeLibraryMutation(command));
       }
@@ -1249,7 +1255,12 @@ export class SessionRuntimeController {
             action,
           );
     }
-    if (libraryCommand !== null) await this.#dropWaitingSaveForManualChange(libraryCommand);
+    if (libraryCommand !== null) {
+      if (await this.#laterReadingWaiting(libraryCommand)) {
+        return this.#libraryCommandResponse({ kind: "failed", reason: "stale" }, action);
+      }
+      await this.#dropWaitingSaveForManualChange(libraryCommand);
+    }
     if (finishCommand !== null && this.#pageBindingIsStale(message.binding)) {
       return this.#finishQualificationResponse(
         { kind: "failed", reason: "stale" },
@@ -1649,6 +1660,16 @@ export class SessionRuntimeController {
     return accountData.overlay.entries;
   }
 
+  /** Chapter 1's end mustn't push out a later chapter or a finish that's still waiting to be sent. */
+  async #laterReadingWaiting(command: LibraryMutationCommand): Promise<boolean> {
+    if (command.kind !== "entry_patch" || command.onlyFromStart !== true) return false;
+    const scope = this.#service.publicationScope();
+    if (scope === null) return false;
+    const chapter = command.patch.progress?.value ?? 0;
+    return await this.#pendingProgress.waitingPast(scope.accountId, command.workKey, chapter).catch(() => true) ||
+      await this.#pendingFinish.waiting(scope.accountId, command.workKey).catch(() => true);
+  }
+
   /** A manual change of a story's progress or status drops its waiting automatic save. */
   async #dropWaitingSaveForManualChange(command: LibraryMutationCommand): Promise<void> {
     if (command.kind !== "entry_patch") return;
@@ -1888,7 +1909,7 @@ export class SessionRuntimeController {
     const unavailable = Object.freeze({ ok: false, error: "history_handoff_unavailable" } as const);
     const platform = await this.#nativePlatform();
     const web = this.#webHistory;
-    if (platform === "desktop" && web !== null) {
+    if (reviewsHistoryOnWeb(platform) && web !== null) {
       const site = new URL(this.#webOrigin);
       if (!declaresHostPattern(this.#runtime, `${site.protocol}//${site.hostname}/*`)) return unavailable;
       if (this.snapshot().state !== "connected") return Object.freeze({ ok: false, error: "not_authenticated" } as const);
@@ -1925,7 +1946,7 @@ export class SessionRuntimeController {
   async historyReviewOnWeb(): Promise<boolean> {
     await this.start();
     const site = new URL(this.#webOrigin);
-    return this.#webHistory !== null && await this.#nativePlatform() === "desktop" &&
+    return this.#webHistory !== null && reviewsHistoryOnWeb(await this.#nativePlatform()) &&
       declaresHostPattern(this.#runtime, `${site.protocol}//${site.hostname}/*`);
   }
 
@@ -2738,7 +2759,7 @@ export class SessionRuntimeController {
     return await this.#nativePlatform() === "ios";
   }
 
-  #nativePlatform(): Promise<"ios" | "desktop" | "unknown"> {
+  #nativePlatform(): Promise<NativePlatform> {
     this.#platform ??= (async () => {
       if (/iPhone|iPad|iPod/i.test(globalThis.navigator?.userAgent ?? "")) return "ios";
       if (typeof this.#runtime.getPlatformInfo !== "function") return "unknown";
@@ -2757,6 +2778,7 @@ export class SessionRuntimeController {
         }
         if (isRecord(value) && value.os === "ios") return "ios";
         if (isRecord(value) && ["mac", "win", "linux", "openbsd", "cros"].includes(value.os as string)) return "desktop";
+        if (isRecord(value) && value.os === "android") return "android";
         return "unknown";
       } catch {
         return "unknown";

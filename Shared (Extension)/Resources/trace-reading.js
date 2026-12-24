@@ -413,7 +413,7 @@
     var status = entryCanonicalStatus(entry);
     if (status === 'FINISHED') return null;
     if (!status) return 'Not in your Library yet';
-    var line = 'In your Library · ' + STATUS_LABEL[status];
+    var line = 'In your Library · ' + (status === 'SAVED' && entry.statusMark ? 'No status yet' : STATUS_LABEL[status]);
     var ch = entry.chapters && Number(entry.chapters.current);
     if ((status === 'READING' || status === 'PAUSED') && ch >= 1) line += ' · Ch ' + ch;
     return line;
