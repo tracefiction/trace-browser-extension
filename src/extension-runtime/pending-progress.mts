@@ -12,6 +12,7 @@ import {
   type RuntimePort,
 } from "./browser-platform.mjs";
 import { PRIVATE_RECORD_KEYS, type PrivateRecordDatabase } from "./private-database.mjs";
+import { keptMoment, utcOffsetAt, validUtcOffset } from "./reading-activity.mjs";
 
 /**
  * Automatic progress saves that failed because Trace couldn't be reached.
@@ -77,6 +78,8 @@ interface PendingProgressEntry {
   readonly payload: Readonly<Record<string, unknown>>;
   readonly progress: Readonly<{ current: number; total: number | null }>;
   readonly queuedAt: number;
+  /** Minutes the reader's zone was ahead of UTC then; missing in records from before it was noted. */
+  readonly utcOffset?: number;
   /** The Library's story when the save was kept; undefined in records from before it was noted. */
   readonly library?: PendingProgressLibraryState;
 }
@@ -95,7 +98,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function validEntry(value: unknown, now: number): PendingProgressEntry | null {
   if (!isRecord(value) || !isRecord(value.payload) || !isRecord(value.progress)) return null;
-  const { accountId, workKey, hostKind, queuedAt } = value;
+  const { accountId, workKey, hostKind, queuedAt, utcOffset } = value;
   const current = value.progress.current;
   const total = value.progress.total;
   if (
@@ -117,6 +120,7 @@ function validEntry(value: unknown, now: number): PendingProgressEntry | null {
     payload: value.payload,
     progress: Object.freeze({ current: current as number, total: total as number | null }),
     queuedAt,
+    ...(validUtcOffset(utcOffset) ? { utcOffset } : {}),
     ...(library === undefined ? {} : { library }),
   });
 }
@@ -162,6 +166,7 @@ function commandFor(entry: PendingProgressEntry): StoryTrackCommand {
     workKey: entry.workKey,
     payload: entry.payload,
     progress: entry.progress,
+    kept: keptMoment(entry),
   });
 }
 
@@ -225,6 +230,7 @@ export class PendingProgressQueue {
         payload,
         progress: { current: progress.current, total: progress.total },
         queuedAt: now,
+        utcOffset: utcOffsetAt(new Date(now)),
         // A save already waiting keeps what the Library held before it.
         library: existing?.library !== undefined ? existing.library : library,
       }, now);

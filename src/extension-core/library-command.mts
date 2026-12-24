@@ -10,7 +10,7 @@ import type {
   AuthenticatedEffectResult,
   AuthenticatedExecutionResult,
 } from "./session-service.mjs";
-import type { StoryHostKind } from "./story-command.mjs";
+import type { KeptMoment, StoryHostKind } from "./story-command.mjs";
 
 export type CanonicalReaderStatus =
   | "SAVED"
@@ -73,6 +73,7 @@ export type FinishQualificationCommand =
       state: "resolved";
       workStatus: "complete" | "wip" | "hiatus" | "abandoned";
       resolutionSource: "source" | "reader";
+      kept?: KeptMoment;
     }>;
 
 export type FinishQualificationOperation =

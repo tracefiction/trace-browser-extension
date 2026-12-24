@@ -28,6 +28,9 @@ export type StoryPresence =
   | { readonly kind: "found"; readonly confirmation: ConfirmedStorySave }
   | { readonly kind: "unknown" };
 
+/** When a save kept for later was made: the time, and the minutes the reader's zone was ahead of UTC then. */
+export type KeptMoment = Readonly<{ at: number; utcOffset: number }>;
+
 export interface StoryTrackCommand {
   readonly mode?: StorySaveMode;
   readonly intent: StoryTrackIntent;
@@ -40,6 +43,7 @@ export interface StoryTrackCommand {
   }>;
   readonly handoffId?: string;
   readonly ffnAuthorId?: string;
+  readonly kept?: KeptMoment;
 }
 
 export interface ConfirmedStorySave {

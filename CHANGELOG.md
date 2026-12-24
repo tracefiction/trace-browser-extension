@@ -31,6 +31,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 - When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
 - In Chrome and Edge, the store and your list of extensions now show Trace as **Trace: Fanfiction Reading Tracker for AO3 and FanFiction.net**. The toolbar button still says **Trace**.
+- If Trace can't be reached when you finish a story or read a chapter, it's now dated when you read it, once it's sent. If you read several chapters of a story before then, only the furthest is sent, dated when you read that one. Trace keeps it for up to a week.
 
 ## 1.0.13
 
