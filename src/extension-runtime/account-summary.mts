@@ -54,7 +54,8 @@ export class AccountProjectionApi implements AccountProjectionApiPort {
       responses.some(
         (result) =>
           result.kind === "response" &&
-          (result.response.status === 401 || result.response.status === 403),
+          // 410: the account was deleted.
+          [401, 403, 410].includes(result.response.status),
       )
     ) {
       return { kind: "auth_rejected" };

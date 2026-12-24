@@ -106,7 +106,7 @@ export class OverlayLookupApi {
     } finally {
       globalThis.clearTimeout(timer);
     }
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (response.status === 404) return { kind: "success", value: { kind: "route_missing" } };
     if (response.status === 429) return { kind: "success", value: { kind: "rate_limited" } };
     if (!response.ok) return { kind: "success", value: { kind: "unavailable" } };

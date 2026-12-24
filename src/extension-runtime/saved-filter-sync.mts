@@ -71,7 +71,7 @@ export class SavedFilterSyncApi implements SavedFilterSyncApiPort {
       globalThis.clearTimeout(timer);
       if (this.#activeAbort === abort) this.#activeAbort = null;
     }
-    if (response.status === 401 || response.status === 403) {
+    if ([401, 403, 410].includes(response.status)) {
       return { kind: "auth_rejected" };
     }
     if (response.status === 400) {

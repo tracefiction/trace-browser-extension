@@ -49,6 +49,10 @@ export interface AccountProjectionRepositoryPort {
 export interface AccountProjectionSessionPort {
   displayScope(): AccountScope | null;
   publicationScope(): AccountScope | null;
+  /** Trace has just answered this account's key. */
+  noteAccepted?(scope: AccountScope): void;
+  /** Checks an account taken up again that Trace hasn't answered for yet. */
+  confirm?(): Promise<void>;
   executeAuthenticated<T>(
     effect: (credential: string) => Promise<AuthenticatedEffectResult<T>>,
   ): Promise<AuthenticatedExecutionResult<T>>;
@@ -106,6 +110,11 @@ export class AccountProjectionService {
     return this.#ports.repository.read();
   }
 
+  /** Settles once no read is on its way. */
+  async settled(): Promise<void> {
+    await this.#inflight?.promise.catch(() => undefined);
+  }
+
   invalidate(): void {
     this.#invalidationGeneration += 1;
     this.#lastRefresh = null;
@@ -156,6 +165,18 @@ export class AccountProjectionService {
     if (fetched.kind !== "published") return { kind: "unavailable" };
     if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) {
       return { kind: "stale" };
+    }
+
+    const answered = fetched.value.summary;
+    const otherAccount = answered.kind === "value" && answered.value.accountId !== scope.accountId;
+    if (otherAccount || (fetched.value.overlay.kind !== "value" && answered.kind !== "value")) {
+      // Nothing here says the key is still good for this account.
+      await this.#ports.session.confirm?.();
+      if (!sameAccountScope(this.#ports.session.publicationScope(), scope)) {
+        return { kind: "unavailable" };
+      }
+    } else {
+      this.#ports.session.noteAccepted?.(scope);
     }
 
     let overlay: "published" | "stale" | "invalid" | "unavailable";

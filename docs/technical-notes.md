@@ -14,6 +14,18 @@ The popup gets whether you're connected, a few counts and yes-or-no summaries, w
 
 Replies to AO3 and FanFiction.net pages carry a short token that changes whenever the account session changes. It doesn't name the account, and it's only compared with the last one. When a page sees it change, it drops what it had noticed about reaching the end of a story, any finish it was about to send and anything not yet confirmed, then reads the current account before it writes anything. A finish carries the token it was gathered under, and the background turns it down once another account session is current. When the account changes, the extension tells open pages to read it again.
 
+## When it asks Trace about your account
+
+Browsers stop the background script after a short while and wake it again for all sorts of things, most of which have nothing to do with Trace. Waking doesn't ask Trace anything. When Trace accepts the extension's key, the background keeps when that was, next to the key, for that key and account session only.
+
+- A page, a save or a change to your Library asks Trace something itself, with the same key. If the last check is less than a day old there's no separate check first: if Trace turns the key down, the answer to that request says so and the extension stops using it.
+- After a wake, whatever only repeats whether you're connected, like the status Trace's website gets, needs a check from the last 30 seconds, and asks if there isn't one. Once Trace has answered this background, it isn't asked again just for that. A save that's refused without asking Trace, because your Library is full, needs the same check.
+- Keep a Copy reading the Library kept in the extension needs a check from the last 5 minutes.
+
+If Trace turns the key down, the first request to hear it gets a new one, if there is one, and everything else the page sent waits for it.
+
+Signing in or out, a different account and a refused key each drop what was kept. So does a time that's in the future, because the clock was moved.
+
 ## Saving and changing stories
 
 A save only accepts a limited story-page payload, and the story in it must match the top-level AO3 or FanFiction.net page the browser says sent it. Your Trace key stays in the background code that calls Trace's API.
@@ -52,7 +64,7 @@ Trace's website can only ask the extension for its status and to save a first st
 
 ## What's stored where
 
-- The extension's IndexedDB: your session, the extension's key, its copy of your library, automatic progress saves and Finished answers waiting to be sent, which stories to ask "When did you read it?" about (the account, the story, its library entry and when to stop asking; a day from the save, 50 at most), and Keep a Copy's queue.
+- The extension's IndexedDB: your session, the extension's key, when Trace last accepted it, its copy of your library, automatic progress saves and Finished answers waiting to be sent, which stories to ask "When did you read it?" about (the account, the story, its library entry and when to stop asking; a day from the save, 50 at most), and Keep a Copy's queue.
 - Extension local storage: the AO3 work numbers Keep a Copy last got from Trace for your Keep a Copy filter, preferences that aren't private, records of whether the scripts on AO3 and FanFiction.net are set up and working (with addresses, titles and account details stripped out), and how long the API check below is still good for.
 - Extension storage also holds a waiting connect request, which is only an expiry time.
 - A tab's `sessionStorage`: on iPhone and iPad, the story key and times for a "saved" note, so a page that's replaced can finish showing it.

@@ -104,7 +104,7 @@ export class StoryCommandApi implements StoryCommandApiPort {
     if (response === null) {
       return timedOut.value ? { kind: "success", value: { kind: "unavailable" } } : null;
     }
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (!response.ok) return null;
     const body = await this.#json(response);
     const data = isRecord(body) && body.success === true && isRecord(body.data) ? body.data : null;
@@ -129,7 +129,7 @@ export class StoryCommandApi implements StoryCommandApiPort {
       cache: "no-store",
     });
     if (response === null) return { kind: "success", value: { kind: "unavailable" } };
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (!response.ok) return { kind: "success", value: { kind: "unavailable" } };
 
     const body = await this.#json(response);
@@ -180,7 +180,7 @@ export class StoryCommandApi implements StoryCommandApiPort {
         body: JSON.stringify({ ...command.payload, readingActivity: this.#readingCommands.context(command) }),
       }));
     if (response === null) return { kind: "success", value: { kind: "uncertain" } };
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (response.status === 400) {
       return { kind: "success", value: { kind: "rejected", reason: "invalid_request" } };
     }

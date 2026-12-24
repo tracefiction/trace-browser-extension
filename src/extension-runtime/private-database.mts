@@ -6,6 +6,7 @@ export const PRIVATE_RECORD_KEYS = Object.freeze({
   browserInstallationId: "browser-installation-id",
   sessionEnvelope: "session-envelope",
   sessionCredentials: "session-credentials",
+  sessionCheck: "session-check",
   accountData: "account-data",
   pendingProgress: "pending-progress",
   pendingFinish: "pending-finish",
