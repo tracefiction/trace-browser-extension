@@ -4,6 +4,7 @@ import {
   SESSION_ENVELOPE_VERSION,
   parseSessionEnvelope,
   reduceSession,
+  sameAccountScope,
   toSessionSnapshot,
   type AccountScope,
   type ParsedEnvelope,
@@ -83,11 +84,34 @@ export interface DiagnosticsPort {
   record(event: DiagnosticEvent): void;
 }
 
+/** Keeps when Trace last accepted the session's key, across background restarts. */
+export interface SessionCheckPort {
+  read(): Promise<unknown | null>;
+  write(check: SessionCheck): Promise<void>;
+  clear(): Promise<void>;
+}
+
 export interface SessionServicePorts {
   readonly storage: SessionStoragePort;
+  readonly checks?: SessionCheckPort;
+  readonly clock?: { now(): number };
   readonly credentials: CredentialPort;
   readonly api: SessionApiPort;
   readonly diagnostics: DiagnosticsPort;
+}
+
+export interface SessionCheck {
+  readonly version: 1;
+  readonly accountId: string;
+  readonly epoch: number;
+  readonly credentialRef: string;
+  readonly at: number;
+}
+
+/** Whether something done at `at` is less than `maxAgeMs` old. A time in the future never is. */
+export function isRecent(at: number, now: number, maxAgeMs: number): boolean {
+  const age = now - at;
+  return age >= 0 && age < maxAgeMs;
 }
 
 interface PersistedVerificationPlan {
@@ -211,6 +235,13 @@ export class SessionService {
   #initialization: Promise<PersistedVerificationPlan | null> | null = null;
   #start: Promise<SessionSnapshot> | null = null;
   #providerSynchronization: Promise<SessionActionResult> | null = null;
+  // Connected on the strength of an earlier check: Trace hasn't answered this
+  // background yet.
+  #resumedAt: number | null = null;
+  #resumeLost = false;
+  #confirmation: Promise<void> | null = null;
+  #refreshing: Promise<SessionActionResult> | null = null;
+  #checkTail: Promise<void> = Promise.resolve();
 
   constructor(ports: SessionServicePorts) {
     this.#ports = ports;
@@ -232,9 +263,56 @@ export class SessionService {
     return this.#copyScope(this.#model.displayScope);
   }
 
-  start(): Promise<SessionSnapshot> {
-    this.#start ??= this.#startOnce();
-    return this.#start.then(() => this.snapshot());
+  /**
+   * Starts the session. With `maxCheckAgeMs`, an account Trace accepted less
+   * than that long ago is taken up again without asking; a later call that
+   * needs a more recent check asks then.
+   */
+  async start(maxCheckAgeMs = 0): Promise<SessionSnapshot> {
+    this.#start ??= this.#startOnce(maxCheckAgeMs);
+    await this.#start;
+    await this.confirm(maxCheckAgeMs);
+    await this.refreshed();
+    return this.snapshot();
+  }
+
+  /** Settles once a refused key has been replaced or given up. */
+  async refreshed(): Promise<void> {
+    await this.#refreshing?.catch(() => undefined);
+  }
+
+  /** Whether the session was taken up again and Trace hasn't been asked since. */
+  isResumed(): boolean {
+    return this.#resumedAt !== null;
+  }
+
+  /** Whether a session taken up again then couldn't reach Trace. Answers once. */
+  takeResumeLost(): boolean {
+    const lost = this.#resumeLost;
+    this.#resumeLost = false;
+    return lost;
+  }
+
+  /** Asks Trace about a session taken up again, unless its check is recent enough. */
+  async confirm(maxCheckAgeMs = 0): Promise<void> {
+    if (this.#resumedAt === null || isRecent(this.#resumedAt, this.#now(), maxCheckAgeMs)) return;
+    this.#confirmation ??= this.#confirmOnce().finally(() => {
+      this.#confirmation = null;
+    });
+    await this.#confirmation;
+  }
+
+  /** Trace has just answered the session's key, so the check is as good as new. */
+  noteAccepted(scope: AccountScope): void {
+    const capability = this.#capability;
+    if (
+      capability === null ||
+      capability.accountId !== scope.accountId ||
+      capability.epoch !== scope.epoch ||
+      !this.#isCurrentCapability(capability)
+    ) return;
+    this.#resumedAt = null;
+    this.#keepCheck();
   }
 
   async connect(): Promise<SessionActionResult> {
@@ -417,6 +495,7 @@ export class SessionService {
 
   async #synchronizeProviderCredentialOnce(): Promise<SessionActionResult> {
     await this.#ensureInitialized();
+    await this.refreshed();
     const capability = await this.#withLock(async () => this.#capability);
     if (capability === null) {
       return this.#model.state === "signed_out"
@@ -525,6 +604,7 @@ export class SessionService {
     effect: (credential: string) => Promise<AuthenticatedEffectResult<T>>,
   ): Promise<AuthenticatedExecutionResult<T>> {
     await this.#ensureInitialized();
+    if (this.#refreshing !== null) await this.refreshed();
     const capability = await this.#withLock(async () => this.#capability);
     if (capability === null) return { kind: "unavailable" };
 
@@ -548,24 +628,20 @@ export class SessionService {
     if (result.kind === "unavailable") {
       return this.#withLock(async () => {
         if (!this.#isCurrentCapability(capability)) return { kind: "stale" };
-        this.#capability = null;
-        const scope: AccountScope = {
-          accountId: capability.accountId,
-          epoch: capability.epoch,
-        };
-        this.#transition({
-          type: "degraded",
-          epoch: capability.epoch,
-          displayScope: scope,
-          reason: "verification_unavailable",
-        });
+        this.#degradeCapability(capability);
         return { kind: "unavailable" };
       });
     }
 
     const refresh = await this.#refreshFromCapability(capability, "rejection");
     if (refresh.kind === "stale" || refresh.kind === "ignored") {
-      return { kind: "auth_rejected", recovery: "stale" };
+      // Another request had the same key refused first and may have replaced it.
+      await this.refreshed();
+      const replaced = this.publicationScope();
+      return {
+        kind: "auth_rejected",
+        recovery: sameAccountScope(replaced, capability) ? "connected" : "stale",
+      };
     }
     return {
       kind: "auth_rejected",
@@ -573,10 +649,114 @@ export class SessionService {
     };
   }
 
-  async #startOnce(): Promise<SessionSnapshot> {
+  #degradeCapability(capability: ExecutionCapability): void {
+    const resumed = this.#resumedAt !== null;
+    this.#capability = null;
+    this.#transition({
+      type: "degraded",
+      epoch: capability.epoch,
+      displayScope: { accountId: capability.accountId, epoch: capability.epoch },
+      reason: "verification_unavailable",
+    });
+    if (resumed) this.#resumeLost = true;
+  }
+
+  async #startOnce(maxCheckAgeMs: number): Promise<SessionSnapshot> {
     const plan = await this.#ensureInitialized();
-    if (plan !== null) await this.#verifyPersisted(plan);
+    if (plan !== null && !(await this.#resume(plan, maxCheckAgeMs))) {
+      await this.#verifyPersisted(plan);
+    }
     return this.snapshot();
+  }
+
+  async #resume(plan: PersistedVerificationPlan, maxCheckAgeMs: number): Promise<boolean> {
+    const accountId = plan.expectedAccountId;
+    if (accountId === null || maxCheckAgeMs <= 0 || this.#ports.checks === undefined) return false;
+    let credential: string | null;
+    let at: number;
+    try {
+      const check = await this.#ports.checks.read();
+      if (
+        !isRecord(check) ||
+        check.version !== 1 ||
+        check.accountId !== accountId ||
+        check.epoch !== plan.epoch ||
+        check.credentialRef !== plan.credentialRef ||
+        typeof check.at !== "number" ||
+        !isRecent(check.at, this.#now(), maxCheckAgeMs)
+      ) return false;
+      at = check.at;
+      credential = await this.#ports.credentials.load(plan.credentialRef);
+    } catch {
+      return false;
+    }
+    if (!isNonEmpty(credential)) return false;
+    const accepted = credential;
+    return this.#withLock(async () => {
+      // Something else moved the session on meanwhile: there's nothing to check.
+      if (!this.#isCurrentEpoch(plan.epoch) || this.#model.state !== "verifying") return true;
+      this.#capability = createCapability(accountId, plan.epoch, accepted);
+      this.#transition({ type: "connected", scope: { accountId, epoch: plan.epoch } });
+      this.#resumedAt = at;
+      return true;
+    });
+  }
+
+  async #confirmOnce(): Promise<void> {
+    const capability = await this.#withLock(async () => this.#capability);
+    if (capability === null || this.#resumedAt === null) return;
+    let verification: VerificationResult;
+    try {
+      verification = normalizeVerification(
+        await this.#ports.api.verifyCredential(capability.credential),
+      );
+    } catch {
+      verification = { kind: "unavailable" };
+    }
+    if (verification.kind === "rejected") {
+      await this.#refreshFromCapability(capability, "rejection");
+      return;
+    }
+    const conflict = await this.#withLock(async () => {
+      if (!this.#isCurrentCapability(capability)) return null;
+      if (verification.kind === "unavailable") {
+        this.#record("verification_failed");
+        this.#degradeCapability(capability);
+        return null;
+      }
+      if (verification.kind === "account_unavailable") return "account_unavailable" as const;
+      if (verification.kind === "invalid_response") return "invalid_account_response" as const;
+      if (verification.accountId !== capability.accountId) return "identity_conflict" as const;
+      this.noteAccepted(capability);
+      return null;
+    });
+    if (conflict !== null) await this.#clearCredentialReference(capability.epoch, conflict);
+  }
+
+  #now(): number {
+    return this.#ports.clock?.now() ?? Date.now();
+  }
+
+  #keepCheck(): void {
+    const { accountId, credentialRef, epoch } = this.#envelope;
+    if (accountId === null || credentialRef === null) return;
+    const check: SessionCheck = Object.freeze({
+      version: 1,
+      accountId,
+      epoch,
+      credentialRef,
+      at: this.#now(),
+    });
+    this.#changeCheck((checks) => checks.write(check));
+  }
+
+  // In order, so an old check can't land after the session it was for has gone.
+  #changeCheck(change: (checks: SessionCheckPort) => Promise<void>): void {
+    const checks = this.#ports.checks;
+    if (checks === undefined) return;
+    this.#checkTail = this.#checkTail.then(() => change(checks)).catch(() => {
+      this.#record("storage_write_failed");
+    });
   }
 
   #ensureInitialized(): Promise<PersistedVerificationPlan | null> {
@@ -761,24 +941,32 @@ export class SessionService {
     capability: ExecutionCapability,
     reason: RefreshPlan["reason"],
   ): Promise<SessionActionResult> {
-    const plan = await this.#withLock(async (): Promise<RefreshPlan | null> => {
-      if (!this.#isCurrentCapability(capability)) return null;
-      if (this.#envelope.credentialRef === null) return null;
+    // The app's key may be being taken up already. Asking for it twice would drop one of the two.
+    while (this.#providerSynchronization !== null) {
+      await this.#providerSynchronization.catch(() => undefined);
+    }
+    let refresh: Promise<SessionActionResult> | null = null;
+    await this.#withLock(async () => {
+      if (!this.#isCurrentCapability(capability)) return;
+      if (this.#envelope.credentialRef === null) return;
       this.#capability = null;
       this.#transition({
         type: "verifying",
         epoch: capability.epoch,
         accountId: capability.accountId,
       });
-      return {
+      const operation = this.#performRefresh({
         epoch: capability.epoch,
         expectedAccountId: capability.accountId,
         oldCredentialRef: this.#envelope.credentialRef,
         reason,
-      };
+      }).finally(() => {
+        if (this.#refreshing === operation) this.#refreshing = null;
+      });
+      this.#refreshing = operation;
+      refresh = operation;
     });
-    if (plan === null) return { kind: "stale" };
-    return this.#performRefresh(plan);
+    return refresh ?? { kind: "stale" };
   }
 
   async #performRefresh(plan: RefreshPlan): Promise<SessionActionResult> {
@@ -916,6 +1104,7 @@ export class SessionService {
       if (!persisted) return { kind: "storage_error" };
       this.#capability = createCapability(accountId, epoch, credential);
       this.#transition({ type: "connected", scope: { accountId, epoch } });
+      this.#keepCheck();
       if (cleanupReference !== null && cleanupReference !== credentialRef) {
         this.#scheduleCredentialDelete(cleanupReference);
       }
@@ -954,6 +1143,7 @@ export class SessionService {
           epoch: expectedCapability.epoch,
         },
       });
+      this.#keepCheck();
       if (oldReference !== null && oldReference !== credentialRef) {
         this.#scheduleCredentialDelete(oldReference);
       }
@@ -1047,6 +1237,7 @@ export class SessionService {
       if (!this.#isCurrentEpoch(epoch)) return { kind: "stale" };
       const oldReference = this.#envelope.credentialRef;
       this.#capability = null;
+      this.#changeCheck((checks) => checks.clear());
       const persisted = await this.#persist(
         connectedEnvelope(epoch, null, this.#envelope.accountId),
       );
@@ -1092,6 +1283,7 @@ export class SessionService {
       const epoch = this.#reserveNextEpoch();
       this.#capability = null;
       this.#activeAcquisitionEpoch = null;
+      this.#changeCheck((checks) => checks.clear());
       try {
         this.#ports.credentials.cancelAcquisition?.();
       } catch {
@@ -1187,6 +1379,7 @@ export class SessionService {
 
   #transition(event: SessionEvent): void {
     this.#model = reduceSession(this.#model, event);
+    this.#resumedAt = null;
     this.#record("session_state_changed");
   }
 

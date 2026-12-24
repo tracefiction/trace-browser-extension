@@ -90,7 +90,7 @@ export class KeepACopyFiltersApi {
     });
     if (answer === null) return { kind: "success", value: { kind: "unavailable" } };
     const { response, body } = answer;
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (response.status === 304) return { kind: "success", value: { kind: "unchanged" } };
     if (response.status === 404) return { kind: "success", value: { kind: "off" } };
     const works = response.ok && isRecord(body) ? readRuleWorks(body.data) : null;
@@ -108,7 +108,7 @@ export class KeepACopyFiltersApi {
     });
     if (answer === null) return { kind: "success", value: "unavailable" };
     const { response, body } = answer;
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (response.ok) return { kind: "success", value: "sent" };
     // Trace's switch is off, or the reader turned reading off.
     if (response.status === 404 || (response.status === 409 && isRecord(body) && body.code === "AO3_SUBSCRIPTIONS_OFF")) {

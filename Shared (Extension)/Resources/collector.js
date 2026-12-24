@@ -2657,10 +2657,6 @@ function parseFFNMetaMobile(text, html) {
     if (m) out.upd = m[1].trim();
   }
 
-  if (/Status:\s*Complete\b/i.test(meta) || /\s-\sComplete\b/i.test(meta)) {
-    out.cmp = "complete";
-  }
-
   if (looksLikeFFNCommaSeparatedMeta(meta)) {
     out.chars = commaStyle.chars;
     out.rels = commaStyle.rels;
@@ -2915,7 +2911,7 @@ function collectFFNStoryMobile() {
     fav: p.fav ?? null,
     fol: p.fol ?? null,
     gen: normalizeGenre(p.gen) ?? null,
-    cmp: p.cmp ?? extractFFNCompletionFromContext(root) ?? null,
+    cmp: ffnCompletionFromFacts(readFFNPhoneFacts(), /,| -(?= |$)/),
     fms: fandom ? [fandom] : [],
     chars: p.chars ?? [],
     rels: p.rels ?? [],
@@ -3261,10 +3257,80 @@ function extractFFNDesktopStorySummary(profileTop, title) {
   return best;
 }
 
-function extractFFNCompletionFromContext(container) {
-  if (!container) return null;
-  if (/Status:\s*Complete\b/i.test(container.textContent || "")) return "complete";
+function ffnPlainFacts(text) {
+  return String(text || "")
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// The text from a "Rated:" label to the next break or block, or null when it
+// isn't FanFiction.net's own line about a story.
+function ffnFactsLine(label, root) {
+  let text = label.nodeValue.slice(label.nodeValue.search(/\bRated\s*:/i));
+  let node = label;
+  while (node !== root) {
+    if (!node.nextSibling) {
+      node = node.parentNode;
+      if (!node || TRACE_TEXT_BLOCK_TAGS.test(node.tagName || "")) break;
+      continue;
+    }
+    node = node.nextSibling;
+    if (node.nodeType === 3) text += node.nodeValue || "";
+    else if (node.nodeType === 1) {
+      if (node.tagName === "BR" || TRACE_TEXT_BLOCK_TAGS.test(node.tagName)) break;
+      text += node.textContent || "";
+    }
+  }
+  const line = ffnPlainFacts(text);
+  return /^Rated ?: ?(?:Fiction ?)?(?:K\+?|T|MA?)(?![A-Za-z+])/i.test(line) &&
+    /\b(?:Chapters|Words|Reviews|Favs|Follows|Updated|Published|id): ?\w/i.test(line)
+    ? line
+    : null;
+}
+
+function ffnFactsLabels(root) {
+  const labels = [];
+  const walker = document.createTreeWalker(root, 4);
+  while (walker.nextNode()) {
+    if (/\bRated\s*:/i.test(walker.currentNode.nodeValue || "")) labels.push(walker.currentNode);
+  }
+  return labels;
+}
+
+// On a desktop page the line comes last in #profile_top, after the title and
+// summary, which are the author's own words.
+function readFFNDesktopFacts(profileTop) {
+  const root = stripTraceUiFromClone(profileTop);
+  if (!root) return null;
+  for (const label of ffnFactsLabels(root).reverse()) {
+    if (label.parentElement.closest("b.xcontrast_txt, div.xcontrast_txt:not(.xgray)")) continue;
+    const line = ffnFactsLine(label, root);
+    if (line) return { line, label, root };
+  }
   return null;
+}
+
+// On a phone page it's between the first two rules in #content: the title is
+// above them, and the chapter's title and the story below.
+function readFFNPhoneFacts() {
+  const root = one(document, "#content");
+  if (!root) return null;
+  const rules = qsa(root, "hr");
+  for (const label of ffnFactsLabels(root)) {
+    const above = rules.filter((rule) => rule.compareDocumentPosition(label) & 4).length;
+    const line = above === 1 ? ffnFactsLine(label, root) : null;
+    if (line) return line;
+  }
+  return null;
+}
+
+// Complete has to stand on its own: a character can be a "Complete Stranger".
+function ffnCompletionFromFacts(line, separator) {
+  if (!line) return null;
+  if (/(?:^|[ ,])Status ?: ?Complete(?= ?(?:$|[,.;(|]|- )| [A-Za-z]+:)/i.test(line)) return "complete";
+  return line.split(separator).some((part) => /^ ?Complete ?$/i.test(part)) ? "complete" : null;
 }
 
 function extractFFNFandomFromStoryBreadcrumb() {
@@ -3597,9 +3663,7 @@ function parseFFNMeta(meta, metaHtml) {
   const gen = extractFFNDesktopGenre(meta);
   if (gen) out.gen = gen;
 
-  if (/Status:\s*Complete\b/i.test(meta) || /\s-\sComplete\b/i.test(meta)) {
-    out.cmp = "complete";
-  }
+  if (ffnCompletionFromFacts(ffnPlainFacts(meta), / -(?= |$)/)) out.cmp = "complete";
 
   const xu = extractFFNXutimes(metaHtml || "");
   if (xu.upd) {
@@ -3648,6 +3712,7 @@ function collectFFNStory() {
     txt(one(document, 'a[href*="/u/"]')) ||
     null;
   const profileTop = one(document, "#profile_top");
+  const facts = readFFNDesktopFacts(profileTop);
   const summary =
     extractFFNDesktopStorySummary(profileTop, title) ||
     txtWithoutTraceUi(one(document, "#profile_top div.xcontrast_txt")) ||
@@ -3674,7 +3739,7 @@ function collectFFNStory() {
     fav: p.fav ?? null,
     fol: p.fol ?? null,
     gen: normalizeGenre(p.gen) ?? null,
-    cmp: p.cmp ?? extractFFNCompletionFromContext(profileTop) ?? null,
+    cmp: ffnCompletionFromFacts(facts && facts.line, / -(?= |$)/),
     fms: fandom ? [fandom] : [],
     chars: p.chars ?? [],
     rels: p.rels ?? [],

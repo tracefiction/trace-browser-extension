@@ -91,7 +91,7 @@ export class StoryMembershipApi {
     } finally {
       globalThis.clearTimeout(timer);
     }
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (!response.ok) return { kind: "success", value: { kind: "unavailable" } };
     let body: unknown;
     try {

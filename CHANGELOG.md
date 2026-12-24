@@ -14,6 +14,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - When Trace doesn't know which chapter you're on, lists and the story page leave it out. Before, they could say **Chapter 1**, **0/20** or **Not started**.
 - The AO3 History import now passes on how many times AO3 says you've opened a story that's Marked for Later. It leaves out the date, because AO3 changes that when you mark the story.
 - **+ Add to Trace** on a FanFiction.net list now saves the story's word count, chapters, genre and characters, and whether it's complete. Before, it saved only the title, author and summary, and on a computer the summary ended with the list's stats and the words on Trace's own buttons.
+- On FanFiction.net, Trace takes **Complete** only from the site's own line about a story (rating, words, dates). A summary or chapter title that says "Status: Complete" no longer marks the story complete.
 
 ## 1.0.14
 

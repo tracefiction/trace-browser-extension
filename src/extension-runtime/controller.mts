@@ -38,6 +38,7 @@ import {
 import {
   sendNativeMessageWithFallback,
   BrowserCredentialPort,
+  BrowserSessionCheckPort,
   BrowserSessionStoragePort,
   ExplicitCredentialProvider,
   KernelAlarmState,
@@ -88,7 +89,7 @@ import {
   AccountStoryProjectionPort,
   StoryCommandApi,
 } from "./story-command.mjs";
-import { AccountProjectionApi } from "./account-summary.mjs";
+import { AccountProjectionApi, BrowserProjectionTimesPort } from "./account-summary.mjs";
 import { ExtensionCapacityEventApi } from "./billing-conversion.mjs";
 import {
   AccountLibraryCommandProjection,
@@ -258,6 +259,16 @@ const DISABLED_SNAPSHOT: SessionSnapshot = Object.freeze({
   reason: "none",
 });
 
+/** How recent Trace's word on the account must be before it's repeated to anyone. */
+const ACCOUNT_CHECK_MS = 30_000;
+/**
+ * For work that asks Trace something itself with the same key: Trace turns the
+ * key down there just the same, so asking first would only be a second request.
+ */
+const RESUME_MS = 24 * 60 * 60_000;
+/** For Keep a Copy reading the Library kept here, which it does on many wakes. */
+const KEPT_LIBRARY_CHECK_MS = 5 * 60_000;
+
 const RETRY_DELAYS_MS = Object.freeze([750, 2_500, 8_000] as const);
 
 const DEFAULT_RETRY_CLOCK: RetryClock = Object.freeze({
@@ -347,6 +358,7 @@ export class SessionRuntimeController {
   readonly #pendingFinishAlarm: PendingProgressAlarm;
   #pendingFinishFlight: Promise<void> | null = null;
   #initialization: Promise<void> | null = null;
+  #retiredCleared: Promise<void> | null = null;
   #storageFailure = false;
   #automaticVerificationRetry = false;
   #archiveConnectFlight: Promise<RuntimeResponse | null> | null = null;
@@ -436,6 +448,7 @@ export class SessionRuntimeController {
     this.#credentials = new BrowserCredentialPort(this.#database, provider, environment.randomId);
     this.#service = new SessionService({
       storage: this.#sessionStorage,
+      checks: new BrowserSessionCheckPort(this.#database),
       credentials: this.#credentials,
       api: new VerificationApi(environment.fetch, environment.apiBase, (disposition) => {
         this.#automaticVerificationRetry = disposition === "automatic";
@@ -469,6 +482,7 @@ export class SessionRuntimeController {
       session: this.#service,
       api: new AccountProjectionApi(environment.fetch, environment.apiBase),
       repository: this.#accountData,
+      times: new BrowserProjectionTimesPort(this.#database),
       clock: { now: () => Date.now() },
     });
     this.#overlayLookup = new OverlayLookup({
@@ -626,7 +640,7 @@ export class SessionRuntimeController {
           } catch {
             return { kind: "success" as const, value: null };
           }
-          if (response.status === 401 || response.status === 403) {
+          if ([401, 403, 410].includes(response.status)) {
             return { kind: "auth_rejected" as const };
           }
           if (response.status !== 200) return { kind: "success" as const, value: null };
@@ -686,9 +700,50 @@ export class SessionRuntimeController {
     });
   }
 
-  start(): Promise<void> {
-    this.#initialization ??= this.#startOnce();
-    return this.#initialization;
+  async start(
+    maxCheckAgeMs = ACCOUNT_CHECK_MS,
+    { joinRead = true, awaitKeyMs = null }: Readonly<{ joinRead?: boolean; awaitKeyMs?: number | null }> = {},
+  ): Promise<void> {
+    this.#initialization ??= this.#startOnce(maxCheckAgeMs);
+    await this.#initialization;
+    if (this.#service.isResumed()) {
+      // A Library read on its way settles it without another request.
+      if (maxCheckAgeMs < RESUME_MS && joinRead) await this.#projection.settled();
+      await this.#service.confirm(maxCheckAgeMs);
+      this.#retryIfResumeLost();
+    }
+    // A key being replaced settles first, for as long as whoever asked can wait.
+    const settled = this.#service.refreshed();
+    if (awaitKeyMs === null) await settled;
+    else if (awaitKeyMs > 0) {
+      let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+      await Promise.race([settled, new Promise<void>((resolve) => {
+        timer = globalThis.setTimeout(resolve, awaitKeyMs);
+      })]);
+      globalThis.clearTimeout(timer);
+    }
+  }
+
+  /** Clears what earlier versions left behind. Asks Trace nothing. */
+  clearRetired(): Promise<void> {
+    this.#retiredCleared ??= this.#legacy.clear().then(() => this.#alarms.clearRetired())
+      .catch((error: unknown) => {
+        this.#retiredCleared = null;
+        throw error;
+      });
+    return this.#retiredCleared;
+  }
+
+  /** For work that asks Trace something itself. See RESUME_MS. */
+  #startToAsk(): Promise<void> {
+    return this.start(RESUME_MS);
+  }
+
+  /** A session taken up again that then couldn't reach Trace is retried like a failed check. */
+  #retryIfResumeLost(): void {
+    if (!this.#service.takeResumeLost()) return;
+    this.#automaticVerificationRetry = true;
+    this.#reconcileAutomaticRetry();
   }
 
   publishTrackingPreference(): Promise<void> {
@@ -731,6 +786,7 @@ export class SessionRuntimeController {
     sender?: RuntimeSender,
   ): Promise<RuntimeHandleResponse> {
     const response = await this.#dispatch(message, sender);
+    this.#retryIfResumeLost();
     if (typeof sender?.tab?.id === "number") {
       const hostKind = archiveHostKindFromSender(sender);
       if (hostKind === "ffn" && this.#ffnSummaries !== null) {
@@ -825,7 +881,10 @@ export class SessionRuntimeController {
     ) {
       return null;
     }
-    await this.start();
+    const leaving = message.action === "disconnect" || message.action === "cancel";
+    // Signing out needs neither a check nor a new key.
+    if (leaving) await this.start(RESUME_MS, { awaitKeyMs: 0 });
+    else await this.start();
     if (message.type === SESSION_MESSAGE_TYPES.snapshot) {
       const state = this.snapshot().state;
       if (
@@ -846,7 +905,7 @@ export class SessionRuntimeController {
       return this.#response();
     }
     if (!isSessionAction(message.action)) return this.#response({ kind: "ignored" });
-    if (message.action === "disconnect" || message.action === "cancel") {
+    if (leaving) {
       await clearConnectIntent(this.#storage);
     }
     const result = await this.#runManualAction(message.action, true);
@@ -967,7 +1026,8 @@ export class SessionRuntimeController {
     message: Record<string, unknown>,
     sender: RuntimeSender | undefined,
   ): Promise<ExtensionStatusResponse | null> {
-    await this.start();
+    // Trace's website waits a second at most, so nothing slow can hold this up.
+    await this.start(ACCOUNT_CHECK_MS, { joinRead: false, awaitKeyMs: 500 });
     if (
       Object.keys(message).length !== 2 ||
       typeof message.nonce !== "string" ||
@@ -1011,7 +1071,7 @@ export class SessionRuntimeController {
     | PopupStateResponse
     | null
   > {
-    await this.start();
+    await this.#startToAsk();
     if (message.type === SESSION_MESSAGE_TYPES.pendingFirstStory) {
       return isSupportedArchiveSender(sender)
         ? this.#pendingFirstStory.read()
@@ -1021,7 +1081,7 @@ export class SessionRuntimeController {
       const workKeys = boundedProjectionWorkKeys(message.workKeys, sender);
       if (workKeys === null) return null;
       await this.#bootstrapNativeAuthorityForArchiveRead();
-      const accountData = await this.#overlayLookup.fill(await this.#projection.read(), workKeys);
+      const accountData = await this.#overlayLookup.fill(await this.#readLibrary(), workKeys);
       const projection = publicProjection(accountData, workKeys);
       const askUntil = await this.#readAskWhenRead();
       const asking: Record<string, number> = {};
@@ -1048,7 +1108,7 @@ export class SessionRuntimeController {
         return null;
       }
       await this.#bootstrapNativeAuthorityForArchiveRead();
-      const accountData = await this.#overlayLookup.fill(await this.#projection.read(), [workKey]);
+      const accountData = await this.#overlayLookup.fill(await this.#readLibrary(), [workKey]);
       const waiting = await this.#progressWaiting(workKey, accountData);
       // A story page opening is a chance to send saves that are waiting.
       if (waiting || await this.#pendingProgress.any().catch(() => false)) void this.retryPendingProgress();
@@ -1071,7 +1131,7 @@ export class SessionRuntimeController {
     sender: RuntimeSender | undefined,
   ): Promise<SavedFilterRuntimeResponse | null> {
     if (!isSavedFilterSyncRequest(message, sender)) return null;
-    await this.start();
+    await this.#startToAsk();
     return this.#savedFilterResponse(await this.#runSavedFilterSync());
   }
 
@@ -1090,7 +1150,7 @@ export class SessionRuntimeController {
     ) {
       return null;
     }
-    await this.start();
+    await this.#startToAsk();
     const preparation = await this.#prepareNativeAuthority();
     const scope = this.#service.publicationScope();
     if (!preparation.ready || scope === null) {
@@ -1200,7 +1260,7 @@ export class SessionRuntimeController {
   ): Promise<RuntimeResponse | null> {
     const command = metadataContributionCommandFromMessage(message, sender);
     if (command === null) return null;
-    await this.start();
+    await this.#startToAsk();
     return this.#metadataContributionResponse(
       await this.#metadataContributions.execute(command),
       command,
@@ -1239,7 +1299,7 @@ export class SessionRuntimeController {
       ? null
       : libraryMutationCommandFromMessage(message, sender);
     if (finishCommand === null && libraryCommand === null) return null;
-    await this.start();
+    await this.#startToAsk();
     const preparation = await this.#prepareNativeAuthority();
     const action = preparation.action;
     if (!preparation.ready || this.snapshot().state !== "connected") {
@@ -1339,7 +1399,7 @@ export class SessionRuntimeController {
     if (message.type === SESSION_MESSAGE_TYPES.autoTrack && isPrivateBrowsingSender(sender)) {
       return this.#response(undefined, "private_browsing");
     }
-    await this.start();
+    await this.#startToAsk();
     const tabId = sender?.tab?.id;
     const mode = this.#storyAdmission === null || typeof tabId !== "number"
       ? null
@@ -1449,11 +1509,11 @@ export class SessionRuntimeController {
   }
 
   async #retryPendingProgressOnce(): Promise<void> {
-    await this.start();
     if (!(await this.#pendingProgress.any())) {
       await this.#pendingProgressAlarm.clear();
       return;
     }
+    await this.start();
     if ((await this.automaticSaving()) === "off") {
       await this.#dropPendingProgress();
       return;
@@ -1530,11 +1590,11 @@ export class SessionRuntimeController {
   }
 
   async #retryPendingFinishOnce(): Promise<void> {
-    await this.start();
     if (!(await this.#pendingFinish.any())) {
       await this.#pendingFinishAlarm.clear();
       return;
     }
+    await this.start();
     const preparation = await this.#prepareNativeAuthority();
     const snapshot = this.snapshot();
     const scope = this.#service.publicationScope();
@@ -1817,10 +1877,14 @@ export class SessionRuntimeController {
       accountData.overlay !== null &&
       accountData.overlay.entries[command.workKey] === undefined
     ) {
-      return Object.freeze({
-        result: Object.freeze({ kind: "failed", reason: "free_limit_reached" }),
-        dispatch: "never_sent",
-      });
+      // Nothing is sent, so nothing else would notice a key that's been turned down.
+      await this.start();
+      if (this.snapshot().state === "connected") {
+        return Object.freeze({
+          result: Object.freeze({ kind: "failed", reason: "free_limit_reached" }),
+          dispatch: "never_sent",
+        });
+      }
     }
     const ffn = this.#ffnSummaries;
     if (ffn === null) return this.#storyCommands.executeWithEvidence(command, observer);
@@ -1898,7 +1962,7 @@ export class SessionRuntimeController {
     observer?: { beforeWrite?(): Promise<void> | void },
     tabId?: number,
   ): Promise<StoryCommandEvidence> {
-    await this.start();
+    await this.#startToAsk();
     return this.#executeStoryCommandWithEvidence(command, observer, tabId);
   }
 
@@ -1960,7 +2024,7 @@ export class SessionRuntimeController {
   }
 
   async storyPresence(workKey: string): Promise<StoryPresence> {
-    await this.start();
+    await this.#startToAsk();
     return this.#storyCommands.presence(workKey);
   }
 
@@ -1971,9 +2035,11 @@ export class SessionRuntimeController {
     readonly keepACopy: boolean;
     readonly keepACopyFilters: boolean;
   } | null> {
-    await this.start();
+    await this.start(refresh ? RESUME_MS : KEPT_LIBRARY_CHECK_MS);
     if (this.snapshot().state !== "connected") return null;
-    const accountData = await this.#projection.read(refresh ? {} : { refresh: false }).catch(() => null);
+    const accountData = await this.#projection
+      .read(refresh ? { freshSummary: true } : { refresh: false })
+      .catch(() => null);
     if (this.snapshot().state !== "connected" || !accountData?.overlay) return null;
     return Object.freeze({
       accountId: accountData.scope.accountId,
@@ -1991,21 +2057,20 @@ export class SessionRuntimeController {
   async executeAuthenticated<T>(
     effect: (credential: string) => Promise<AuthenticatedEffectResult<T>>,
   ): Promise<AuthenticatedExecutionResult<T>> {
-    await this.start();
+    await this.#startToAsk();
     return this.#service.executeAuthenticated(effect);
   }
 
-  async #startOnce(): Promise<void> {
+  async #startOnce(maxCheckAgeMs: number): Promise<void> {
     try {
       if (this.#mode === "disabled") {
         await this.#legacy.clearAll();
         await this.#alarms.clearAll();
         await this.#database.deleteDatabase();
       } else {
-        await this.#legacy.clear();
-        await this.#alarms.clearRetired();
+        await this.clearRetired();
         this.#automaticVerificationRetry = false;
-        await this.#service.start();
+        await this.#service.start(maxCheckAgeMs);
       }
       this.#storageFailure = false;
     } catch {
@@ -2249,7 +2314,7 @@ export class SessionRuntimeController {
     if (command.kind === "confirmed" && command.projection === "published") {
       await this.#publishAccountProjectionRevision();
     }
-    this.#publishStatus();
+    this.#publishStatus(command.kind === "confirmed" && command.source === "mutation");
     return Object.freeze({
       ok: command.kind === "confirmed",
       snapshot: this.#publicSnapshot(),
@@ -2355,7 +2420,7 @@ export class SessionRuntimeController {
   }
 
   #savedFilterResponse(sync: SavedFilterSyncResult): SavedFilterRuntimeResponse {
-    this.#publishStatus();
+    this.#publishStatus(sync.kind === "completed");
     return Object.freeze({
       ok: sync.kind !== "failed",
       snapshot: this.#publicSnapshot(),
@@ -2478,6 +2543,26 @@ export class SessionRuntimeController {
     return null;
   }
 
+  /**
+   * The Library for a page's marks. If Trace turned the key down on this read,
+   * the iPhone app may hold a newer one, which is taken up before answering.
+   */
+  async #readLibrary(): ReturnType<AccountProjectionService["read"]> {
+    const scope = this.#service.publicationScope();
+    const wasConnected = this.snapshot().state === "connected";
+    let accountData = await this.#projection.read();
+    // Something else sent with this read had the key turned down first.
+    const refreshing = this.snapshot().state === "verifying";
+    if (refreshing) await this.#service.refreshed();
+    if (
+      this.snapshot().state === "connected" &&
+      (refreshing || !sameAccountScope(scope, this.#service.publicationScope()))
+    ) accountData = await this.#projection.read();
+    if (!wasConnected || this.snapshot().state !== "reconnect_required") return accountData;
+    await this.#bootstrapNativeAuthorityForArchiveRead();
+    return this.snapshot().state === "connected" ? this.#projection.read() : accountData;
+  }
+
   async #bootstrapNativeAuthorityForArchiveRead(): Promise<void> {
     const state = this.snapshot().state;
     if (state !== "signed_out" && state !== "reconnect_required") return;
@@ -2516,6 +2601,8 @@ export class SessionRuntimeController {
   }
 
   async #prepareNativeAuthorityUnlocked(): Promise<NativeAuthorityPreparation> {
+    // While a refused key is being replaced there's no scope, which isn't another account.
+    await this.#service.refreshed();
     const before = this.#service.publicationScope();
     const action = await this.#service.synchronizeProviderCredential();
     const after = this.#service.publicationScope();
@@ -2581,7 +2668,7 @@ export class SessionRuntimeController {
   #runSavedFilterSync(
     nativeAuthorityCurrent = false,
   ): Promise<SavedFilterSyncResult> {
-    this.#savedFilterSyncInFlight ??= this.#withAccountTransitionLock(async () => {
+    this.#savedFilterSyncInFlight ??= this.#startToAsk().then(() => this.#withAccountTransitionLock(async () => {
       if (!nativeAuthorityCurrent && await this.#usesNativeAccountAuthority()) {
         const preparation = await this.#prepareNativeAuthorityUnlocked();
         if (!preparation.ready) {
@@ -2601,7 +2688,7 @@ export class SessionRuntimeController {
         });
       }
       return this.#savedFilters.sync();
-    }).finally(() => {
+    })).finally(() => {
       this.#savedFilterSyncInFlight = null;
     });
     return this.#savedFilterSyncInFlight;
@@ -2621,9 +2708,13 @@ export class SessionRuntimeController {
     }
   }
 
-  #publishStatus(): void {
+  /** `accepted`: Trace has just done what the key asked, so the key needs no check of its own. */
+  #publishStatus(accepted = false): void {
+    const scope = accepted ? this.#service.publicationScope() : null;
+    if (scope !== null) this.#service.noteAccepted(scope);
     this.#statusPublicationTail = this.#statusPublicationTail
       .then(async () => {
+        await this.start();
         const status = await this.#extensionStatus();
         const statusKey = JSON.stringify(status);
         if (statusKey === this.#lastPublishedStatusKey) return;
@@ -2652,7 +2743,7 @@ export class SessionRuntimeController {
 
   async #popupState(): Promise<PopupStateResponse> {
     const [accountData, preferences, activeBrowserTab] = await Promise.all([
-      this.#projection.read(),
+      this.#projection.read({ freshSummary: true }),
       this.#storage
         .get(POPUP_PREFERENCE_KEYS)
         .catch((): Record<string, unknown> => ({})),
@@ -2835,6 +2926,9 @@ export function installSessionRuntime(environment: RuntimeEnvironment): SessionR
     );
     return true;
   });
-  void controller.start();
+  // Waking isn't a reason to ask Trace anything: whatever needs the account
+  // starts it.
+  if (environment.mode === "kernel") void controller.clearRetired().catch(() => undefined);
+  else void controller.start();
   return controller;
 }

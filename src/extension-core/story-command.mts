@@ -106,6 +106,8 @@ export interface StoryCommandApiPort {
 
 export interface AuthenticatedStoryCommandPort {
   publicationScope(): AccountScope | null;
+  /** Settles once a refused key has been replaced. There's no account until then. */
+  refreshed?(): Promise<void>;
   executeAuthenticated<T>(
     effect: (credential: string) => Promise<AuthenticatedEffectResult<T>>,
   ): Promise<AuthenticatedExecutionResult<T>>;
@@ -261,6 +263,7 @@ export class StoryCommandService {
     command: StoryTrackCommand,
     write: { handedOver: boolean; refused: boolean; before(): Promise<void> },
   ): Promise<StoryCommandResult> {
+    await this.#ports.session.refreshed?.();
     const scope = this.#ports.session.publicationScope();
     if (scope === null) return failure("not_authenticated");
 
