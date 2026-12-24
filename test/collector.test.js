@@ -8974,6 +8974,10 @@ test("collectFFNListingsMobile reads author-page rows", () => {
   assert.equal(row.cht, 3);
   assert.equal(row.upd, "1761920591");
   assert.equal(row.pub, "1761902591");
+  assert.equal(row.r, "T");
+  assert.equal(row.l, "English");
+  assert.equal(row.gen, "Romance/Friendship");
+  assert.deepEqual(plainJson(row.chars), ["Cosette F.", "Éponine T.", "Marius P.", "Jean V."]);
   assert.deepEqual(plainJson(row.fms), []);
 });
 
@@ -11043,6 +11047,90 @@ test("one AO3 bookmark row read refuses a story linked from its summary", () => 
   const headingRow = doc.querySelector('a[href="/works/44440004"]').closest("li.bookmark.blurb");
   assert.equal(readAO3ListingRow(headingRow, "44440004"), null);
   assert.match(plainJson(readAO3ListingRow(headingRow, "33330003")).u, /\/works\/33330003$/);
+});
+
+test("one FanFiction.net row read matches the whole-page read", () => {
+  const pages = [
+    ["ffn_listing.html", "https://www.fanfiction.net/book/Pride-and-Prejudice/"],
+    ["ffn_listing_mobile.html", "https://m.fanfiction.net/book/Sherlock-Holmes/"],
+    ["ffn-author/desktop_author_stories.html", "https://www.fanfiction.net/u/9900000042/Example-Author"],
+    ["ffn-author/mobile_author_stories.html", "https://m.fanfiction.net/u/9900000042/Example-Author"],
+  ];
+  let single = 0;
+  for (const [fixture, url] of pages) {
+    const dom = domFromFixture(fixture, url);
+    const { collect, readFFNListingRow } = createCollectorBindings(dom);
+    const items = plainJson(collect().items);
+    assert.ok(items.length > 1, `${fixture} has several rows`);
+    for (const item of items) {
+      const id = item.u.match(/\/s\/(\d+)/)[1];
+      const row = dom.window.document
+        .querySelector(`a[href*="/s/${id}/"]`)
+        .closest(".z-list, div.bs.brb");
+      // The one difference: an Add says that a row without "Chapters:" has one.
+      if (!/chapters:/i.test(row.textContent)) {
+        assert.equal(item.cht, null, `${fixture} row ${id}`);
+        item.cht = 1;
+        single += 1;
+      }
+      assert.deepEqual(plainJson(readFFNListingRow(row, id)), item, `${fixture} row ${id}`);
+      assert.equal(readFFNListingRow(row, "1"), null, "refuses a row for another story");
+    }
+    assert.equal(readFFNListingRow(null, "99200049"), null);
+  }
+  assert.ok(single > 0, "some row has a single chapter");
+});
+
+test("a FanFiction.net row leaves out Trace's badge and reading time", () => {
+  for (const [fixture, url, id, line] of [
+    ["ffn_listing.html", "https://www.fanfiction.net/book/Pride-and-Prejudice/", "99200049", ".xgray"],
+    ["ffn_listing_mobile.html", "https://m.fanfiction.net/book/Sherlock-Holmes/", "99200022", "div.gray"],
+  ]) {
+    const dom = domFromFixture(fixture, url);
+    const { readFFNListingRow } = createCollectorBindings(dom);
+    const row = dom.window.document
+      .querySelector(`a[href*="/s/${id}/"]`)
+      .closest(".z-list, div.bs.brb");
+    const untouched = plainJson(readFFNListingRow(row, id));
+    const facts = row.querySelector(line);
+    facts.insertAdjacentHTML("beforeend", "<span data-trace-pace-estimate> - \u2248 9 h at your pace</span>");
+    facts.insertAdjacentHTML(
+      "afterend",
+      "<span data-trace-library-overlay-wrap><span>In Library</span><button>Hide</button></span>",
+    );
+    assert.deepEqual(plainJson(readFFNListingRow(row, id)), untouched, fixture);
+    assert.ok(row.querySelector("[data-trace-pace-estimate]"), "the page itself is left alone");
+  }
+});
+
+test("a FanFiction.net row's own fandoms win over the page's", () => {
+  const rowFor = (id, line) => `
+    <div class="z-list zhover zpointer">
+      <a class="stitle" href="/s/${id}/1/Story">Story ${id}</a> by <a href="/u/99800001/tester">tester</a>
+      <div class="z-indent">A summary.<div class="z-padtop2 xgray">${line}</div></div>
+    </div>`;
+  const facts = "Rated: T - English - Romance - Chapters: 3 - Words: 9,000 - Published: 9/13/2020 - Emma W. - Complete";
+  const dom = new JSDOM(`<!doctype html><html><head><title>Search | FanFiction</title></head><body>
+    ${rowFor("99754301", `Pride and Prejudice - ${facts}`)}
+    ${rowFor("99754302", `Crossover - Emma &amp; Persuasion - ${facts}`)}
+    ${rowFor("99754303", `Crossover - Emma &amp; Pride &amp; Prejudice - ${facts}`)}
+  </body></html>`, {
+    url: "https://www.fanfiction.net/search/?keywords=story&type=story",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  const { collectFFNListings } = createCollectorBindings(dom);
+  const items = plainJson(collectFFNListings());
+  assert.deepEqual(items.map(({ fms }) => fms), [["Pride and Prejudice"], ["Emma", "Persuasion"], []]);
+  for (const item of items) {
+    assert.equal(item.r, "T");
+    assert.equal(item.l, "English");
+    assert.equal(item.gen, "Romance");
+    assert.equal(item.w, 9000);
+    assert.equal(item.cht, 3);
+    assert.equal(item.cmp, "complete");
+    assert.deepEqual(item.chars, ["Emma W."]);
+  }
 });
 
 // Story sheet rows P7 (chapter jump), P10 (a chapter that wasn't saved

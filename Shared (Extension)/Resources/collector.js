@@ -606,7 +606,9 @@ function stripTraceUiFromClone(el) {
       "[data-trace-finish-recovery]",
       "[data-trace-finish-toast]",
       "[data-trace-capacity-notice]",
-      "[data-trace-saved-note]"
+      "[data-trace-saved-note]",
+      "[data-trace-library-overlay-wrap]",
+      "[data-trace-pace-estimate]"
     ].join(",")
   )) {
     node.remove();
@@ -2757,67 +2759,79 @@ function canonicalFFN(href) {
   return `https://www.fanfiction.net${path}`;
 }
 
+function ffnMobileListFandom() {
+  const isAuthorPage = /\/u\/\d+(?:\/|$)/.test(location.pathname || "");
+  return isAuthorPage ? null : extractFFNFandomMobile() || extractFFNFandom() || null;
+}
+
+// A phone row's line without the fandom it starts with where a list mixes
+// them (an author's page, a search): "Pride and Prejudice, T, English, …".
+function ffnMobileRowFacts(meta) {
+  const tokens = splitFFNCommaMetaTokens(meta);
+  const isRating = (token) => /^(?:Rated:\s*)?(?:Fiction\s*)?(?:K\+?|T|MA?)$/.test(token || "");
+  // "K" is a fandom too, so the rating is the last of them in a row.
+  const at = tokens.findIndex((token, i) => isRating(token) && !isRating(tokens[i + 1]));
+  return at > 0
+    ? { facts: tokens.slice(at).join(", "), ownFandom: true }
+    : { facts: meta, ownFandom: false };
+}
+
+function ffnMobileListingItem(listedRow, listFandom) {
+  const row = stripTraceUiFromClone(listedRow);
+  const titleA = one(row, 'a[href*="/s/"]');
+  if (!titleA) return null;
+
+  const href = titleA.getAttribute("href") || "";
+  if (!/\/s\/\d+/.test(href)) return null;
+
+  const title = (titleA.textContent || "").trim();
+  const authorA = one(row, 'a[href*="/u/"]');
+  const author = txt(authorA);
+
+  const gray = one(row, "div.gray");
+  const { facts, ownFandom } = ffnMobileRowFacts(txt(gray) || "");
+  const metaHtml = gray ? gray.innerHTML || "" : "";
+  const p = parseFFNMobileListingMeta(facts, metaHtml);
+  const fandom = ownFandom ? null : listFandom;
+  const summary = extractMobileRowSummary(row, authorA, gray);
+  const revA = one(row, 'a[href*="/r/"]');
+  const rev = count(txt(revA));
+
+  const chapters = ffnImportChapters(1, p.chn ?? null);
+
+  return {
+    src: "ffn",
+    ctx: "listing",
+    u: canonicalFFN(href)?.split("#")[0],
+    t: title,
+    a: author,
+    sm: summary,
+    w: p.w ?? null,
+    chn: chapters.chn,
+    cht: chapters.cht,
+    l: p.l ?? null,
+    upd: p.upd ?? null,
+    pub: p.pub ?? null,
+    rev: rev ?? p.rev ?? null,
+    fav: p.fav ?? null,
+    fol: p.fol ?? null,
+    gen: normalizeGenre(p.gen) ?? null,
+    cmp: p.cmp ?? null,
+    fms: fandom ? [fandom] : [],
+    chars: p.chars ?? [],
+    rels: p.rels ?? [],
+    ra: p.rels ?? [],
+    r: p.r ?? null
+  };
+}
+
 function collectFFNListingsMobile() {
   const root = one(document, "#content") || document;
   const rows = qsa(root, "div.bs.brb");
   if (!rows.length) return [];
 
-  const isAuthorPage = /\/u\/\d+(?:\/|$)/.test(location.pathname || "");
-  const fandom = isAuthorPage
-    ? null
-    : extractFFNFandomMobile() || extractFFNFandom() || null;
-  const items = [];
-
-  for (const row of rows) {
-    const storyLinks = qsa(row, 'a[href*="/s/"]');
-    const titleA = storyLinks[0] || null;
-    if (!titleA) continue;
-
-    const href = titleA.getAttribute("href") || "";
-    const idm = href.match(/\/s\/(\d+)/);
-    if (!idm) continue;
-
-    const title = (titleA.textContent || "").trim();
-    const authorA = one(row, 'a[href*="/u/"]');
-    const author = txt(authorA);
-
-    const gray = one(row, "div.gray");
-    const metaText = txt(gray) || "";
-    const metaHtml = gray ? gray.innerHTML || "" : "";
-    const p = parseFFNMobileListingMeta(metaText, metaHtml);
-    const summary = extractMobileRowSummary(row, authorA, gray);
-    const revA = one(row, 'a[href*="/r/"]');
-    const rev = count(txt(revA));
-
-    const chapters = ffnImportChapters(1, p.chn ?? null);
-
-    items.push({
-      src: "ffn",
-      ctx: "listing",
-      u: canonicalFFN(href)?.split("#")[0],
-      t: title,
-      a: author,
-      sm: summary,
-      w: p.w ?? null,
-      chn: chapters.chn,
-      cht: chapters.cht,
-      l: p.l ?? null,
-      upd: p.upd ?? null,
-      pub: p.pub ?? null,
-      rev: rev ?? p.rev ?? null,
-      fav: p.fav ?? null,
-      fol: p.fol ?? null,
-      gen: normalizeGenre(p.gen) ?? null,
-      cmp: p.cmp ?? null,
-      fms: fandom ? [fandom] : [],
-      chars: p.chars ?? [],
-      rels: p.rels ?? [],
-      ra: p.rels ?? [],
-      r: p.r ?? null
-    });
-  }
-
-  return items;
+  const fandom = ffnMobileListFandom();
+  return rows.map((row) => ffnMobileListingItem(row, fandom)).filter(Boolean);
 }
 
 function collectFFNStoryMobile() {
@@ -3735,66 +3749,92 @@ function collectFFNStory() {
     r: p.r ?? null
   };
 }
+
+const FFN_ROW_FACTS = ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray";
+
+// A row's line, and the fandoms it starts with where a list mixes them (an
+// author's page, a search): "Pride and Prejudice - Rated: T - English - …" or
+// "Crossover - Emma & Persuasion - Rated: T - …". A third "&" leaves it
+// unclear where one fandom ends, so none is given.
+function ffnDesktopRowFacts(meta) {
+  const at = meta.search(/\bRated:/i);
+  const lead = at > 0
+    ? meta.slice(0, at).replace(/\s+/g, " ").replace(/\s*[-\u2013\u2014]\s*$/, "").trim()
+    : "";
+  if (!lead) return { facts: meta, fandoms: null };
+  const crossover = lead.match(/^Crossover\s+[-\u2013\u2014]\s+(.+)$/i);
+  const names = crossover ? crossover[1].split(/\s+&\s+/) : [lead];
+  return { facts: meta.slice(at), fandoms: names.length === (crossover ? 2 : 1) ? names : [] };
+}
+
+function ffnDesktopListingItem(a, listedRow, listFandom) {
+  const h = a.getAttribute("href") || "";
+  if (!/\/s\/\d+/.test(h)) return null;
+
+  const row = stripTraceUiFromClone(listedRow);
+  const title = (a.textContent || "").trim();
+  const author = txt(one(row, 'a[href*="/u/"]'));
+  const metaNode = one(row, FFN_ROW_FACTS);
+  const { facts, fandoms } = ffnDesktopRowFacts(metaNode ? metaNode.textContent || "" : "");
+  const p = parseFFNMeta(facts, metaNode ? metaNode.innerHTML || "" : "");
+  const indent = one(row, ".z-indent, .zindent");
+  const indentFacts = indent && one(indent, FFN_ROW_FACTS);
+  if (indentFacts) indentFacts.remove();
+  const summary = txt(indent) || null;
+
+  const chapters = ffnImportChapters(1, p.chn ?? null);
+
+  return {
+    src: "ffn",
+    ctx: "listing",
+    u: canonicalFFN(h)?.split("#")[0],
+    t: title,
+    a: author,
+    sm: summary,
+    w: p.w ?? null,
+    chn: chapters.chn,
+    cht: chapters.cht,
+    l: p.l ?? null,
+    upd: p.upd ?? null,
+    pub: p.pub ?? null,
+    rev: p.rev ?? null,
+    fav: p.fav ?? null,
+    fol: p.fol ?? null,
+    gen: normalizeGenre(p.gen) ?? null,
+    cmp: p.cmp ?? null,
+    fms: fandoms || (listFandom ? [listFandom] : []),
+    chars: p.chars ?? [],
+    rels: p.rels ?? [],
+    ra: p.rels ?? [],
+    r: p.r ?? null
+  };
+}
+
 function collectFFNListings() {
   if (isFFNMobile()) return collectFFNListingsMobile();
   
   const anchors = qsa(document, 'a.stitle[href*="/s/"]');
   if (!anchors.length) return [];
   const fandom = extractFFNFandom();
-  const items = [];
-
   const containerOf = (a) => (a.closest && a.closest(".z-list")) || (a.parentElement && a.parentElement.closest && a.parentElement.closest(".z-list")) || a.parentElement || document;
-  const summaryText = (node) => {
-    if (!node) return null;
-    const n = stripTraceUiFromClone(node);
-    const m = n.querySelector(".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray");
-    if (m) m.remove();
-    return (n.textContent || "").trim() || null;
-  };
-
-  for (const a of anchors) {
-    const h = a.getAttribute("href") || "";
-    const m = h.match(/\/s\/(\d+)/);
-    if (!m) continue;
-
-    const row = containerOf(a);
-    const title = (a.textContent || "").trim();
-    const author = txt(one(row, 'a[href*="/u/"]'));
-    const metaNode = one(row, ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray");
-    const rawMeta = metaNode ? metaNode.textContent || "" : "";
-    const rawHtml = metaNode ? metaNode.innerHTML || "" : "";
-    const p = parseFFNMeta(rawMeta, rawHtml);
-    const summary = summaryText(one(row, ".z-indent, .zindent"));
-
-    const chapters = ffnImportChapters(1, p.chn ?? null);
-
-    items.push({
-      src: "ffn",
-      ctx: "listing",
-      u: canonicalFFN(h)?.split("#")[0],
-      t: title,
-      a: author,
-      sm: summary,
-      w: p.w ?? null,
-      chn: chapters.chn,
-      cht: chapters.cht,
-      l: p.l ?? null,
-      upd: p.upd ?? null,
-      pub: p.pub ?? null,
-      rev: p.rev ?? null,
-      fav: p.fav ?? null,
-      fol: p.fol ?? null,
-      gen: normalizeGenre(p.gen) ?? null,
-      cmp: p.cmp ?? null,
-      fms: fandom ? [fandom] : [],
-      chars: p.chars ?? [],
-      rels: p.rels ?? [],
-      ra: p.rels ?? [],
-      r: p.r ?? null
-    });
-  }
-  return items;
+  return anchors.map((a) => ffnDesktopListingItem(a, containerOf(a), fandom)).filter(Boolean);
 }
+
+// Reads one FanFiction.net list row the way collect() reads the whole page,
+// for a list Add. Null when the row is another story's.
+function readFFNListingRowForSave(row, storyId) {
+  if (!row || typeof row.matches !== "function") return null;
+  const titleA = one(row, 'a.stitle[href*="/s/"]');
+  const item = row.matches("div.bs.brb")
+    ? ffnMobileListingItem(row, ffnMobileListFandom())
+    : titleA && ffnDesktopListingItem(titleA, row, extractFFNFandom());
+  const idm = item && String(item.u || "").match(/\/s\/(\d+)/);
+  if (!idm || idm[1] !== String(storyId || "")) return null;
+  // The site leaves "Chapters:" out for a single one, as on a story's page. Not
+  // in a listing refresh: it would move the date of stories already saved.
+  return { ...item, cht: item.cht ?? (item.w ? 1 : null) };
+}
+globalThis.__traceReadFfnListingRow = readFFNListingRowForSave;
 
 function collect() {
   if (isAO3()) {
