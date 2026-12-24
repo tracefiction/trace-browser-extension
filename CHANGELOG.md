@@ -32,6 +32,10 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
 - In Chrome and Edge, the store and your list of extensions now show Trace as **Trace: Fanfiction Reading Tracker for AO3 and FanFiction.net**. The toolbar button still says **Trace**.
 - If Trace can't be reached when you finish a story or read a chapter, it's now dated when you read it, once it's sent. If you read several chapters of a story before then, only the furthest is sent, dated when you read that one. Trace keeps it for up to a week.
+- A story you brought in from your AO3 History and haven't sorted now says **No status yet** in lists, on the story page and in the popup, and its sheet says **Last opened on AO3 3 weeks ago**. Before, it said **Saved** and **Opened chapter 1**, as if you'd told Trace that.
+- When Trace doesn't know which chapter you're on, lists and the story page leave it out. Before, they could say **Chapter 1**, **0/20** or **Not started**.
+- In Firefox for Android, **Continue in Trace** now opens your AO3 History in Trace. Before, Trace read every page and then couldn't pass it on.
+- The AO3 History import now passes on how many times AO3 says you've opened a story that's Marked for Later. It leaves out the date, because AO3 changes that when you mark the story.
 
 ## 1.0.13
 

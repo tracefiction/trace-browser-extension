@@ -1532,13 +1532,24 @@ const RECORD_STATUS_LABELS = Object.freeze({
   COMPLETED: "Finished",
   FINISHED: "Finished",
   DROPPED: "Dropped",
+  UNSET: "No status yet",
 });
 
 function recordStatusKey(entry) {
   const raw =
     entry?.canonicalReaderStatus || entry?.readerStatus || entry?.status || "SAVED";
   const canonical = raw === "PLANNING" ? "SAVED" : raw === "COMPLETED" ? "FINISHED" : raw;
+  // Brought in from an AO3 History and not given a status yet.
+  if (canonical === "SAVED" && ["unset", "unknown"].includes(entry?.statusMark)) return "UNSET";
   return RECORD_STATUS_LABELS[canonical] ? canonical : "SAVED";
+}
+
+// The entry a picked status changes. Picking Reading for a story with no
+// status yet doesn't say which chapter, so it goes without one.
+function entryToChange(entry) {
+  if (recordStatusKey(entry) !== "UNSET") return entry;
+  const { statusMark, chapters, ...rest } = entry;
+  return chapters?.current > 0 ? { ...rest, chapters } : rest;
 }
 
 function recordLine(entry) {
@@ -4552,7 +4563,7 @@ function announcePopupStatusChange(message) {
 
 async function choosePopupReaderStatus(state, nextStatus) {
   if (popupStatusPending) return;
-  const entry = state.activeWork?.entry || {};
+  const entry = entryToChange(state.activeWork?.entry || {});
   const control = document.getElementById("popup-earned-status-control");
   const menu = document.getElementById("popup-earned-status-menu");
   setPopupStatusError("");
@@ -4618,7 +4629,7 @@ function openPopupStatusMenu(state, focusSelected = true) {
     label.textContent = RECORD_STATUS_LABELS[status];
     choice.append(dot, label);
     item.appendChild(choice);
-    item.tabIndex = status === selected ? 0 : -1;
+    item.tabIndex = status === (selected === "UNSET" ? POPUP_STATUS_CHOICES[0] : selected) ? 0 : -1;
     if (status === selected) {
       const check = document.createElement("span");
       check.className = "popup-earned-menu-check";

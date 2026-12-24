@@ -1,5 +1,6 @@
 import type {
   ConfirmedStorySave,
+  StatusMark,
   StoryCommandEvidence,
   StoryPresence,
   StorySaveMode,
@@ -61,6 +62,7 @@ export type FirstTapEntry = Readonly<{
   status: string | null;
   readerStatus: string | null;
   canonicalReaderStatus: string | null;
+  statusMark?: StatusMark;
   chapters: Readonly<{ current: number; total: number | null }> | null;
 }>;
 
@@ -196,6 +198,7 @@ function entryFrom(confirmation: ConfirmedStorySave): FirstTapEntry {
     status: text(entry.status, 40),
     readerStatus: text(entry.readerStatus, 40),
     canonicalReaderStatus: text(entry.canonicalReaderStatus, 40),
+    ...(entry.statusMark === undefined ? {} : { statusMark: entry.statusMark }),
     chapters: entry.chapters === undefined
       ? null
       : Object.freeze({ current: entry.chapters.current, total: entry.chapters.total }),

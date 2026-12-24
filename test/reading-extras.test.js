@@ -815,6 +815,7 @@ test("AO3 series: Read next names the next part and its status from your Library
   assert.equal(r.seriesNextStatusLine(null, true), "Not in your Library yet");
   assert.equal(r.seriesNextStatusLine({ status: "READING", chapters: { current: 2 } }, true), "In your Library · Reading · Ch 2");
   assert.equal(r.seriesNextStatusLine({ canonicalReaderStatus: "FINISHED" }, true), null);
+  assert.equal(r.seriesNextStatusLine({ status: "PLANNING", statusMark: "unset" }, true), "In your Library · No status yet");
   assert.equal(r.seriesNextStatusLine(null, false), "");
 
   const page = endPage({

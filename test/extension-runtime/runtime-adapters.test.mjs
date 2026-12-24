@@ -3339,6 +3339,31 @@ test("a manual status or progress change drops the story's waiting save", async 
   assert.deepEqual(state.tracks, []);
 });
 
+test("chapter 1's end leaves a later chapter waiting", async () => {
+  const { controller, privateDatabase, state } = await pendingProgressController();
+  await controller.start();
+  state.online = false;
+  assert.equal((await controller.handle(autoTrackAt(5), archiveSender)).queued, true);
+  state.online = true;
+  const response = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: {
+      workKey: "ffn:99200022",
+      entryId: "00000000-0000-4000-8000-000000000321",
+      status: "READING",
+      progress: { unit: "CHAPTER", value: 1, total: 12 },
+      onlyFromStart: true,
+    },
+  }, { ...archiveSender, frameId: 0 });
+  assert.equal(response.error, "stale");
+  assert.deepEqual(
+    (await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress))?.entries.map(({ progress }) => progress.current),
+    [5],
+  );
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, [5]);
+});
+
 test("a save this extension confirmed isn't taken for a change elsewhere", async () => {
   const { controller, privateDatabase, state } = await queuedWhileInLibrary();
   // Back online, chapter 4 saves; chapter 5 still waits and is sent next.

@@ -355,6 +355,21 @@ test("the reader setting a status by hand drops the kept finish", async () => {
   assert.equal(state.finishBodies.length, 0);
 });
 
+test("chapter 1's end leaves a kept finish waiting", async () => {
+  const { controller, state } = await kernel({ reachable: false });
+  assert.equal((await controller.handle(finishMessage, storySender)).queued, true);
+  state.reachable = true;
+  const response = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: WORK_KEY, entryId: ENTRY_ID, status: "READING",
+      progress: { unit: "CHAPTER", value: 1, total: 12 }, onlyFromStart: true },
+  }, storySender);
+  assert.equal(response.error, "stale");
+  assert.equal(state.patches.length, 0);
+  await controller.retryPendingFinish();
+  assert.equal(state.finishBodies.length, 1);
+});
+
 test("a fresh answer from the page replaces the kept one", async () => {
   const { controller, database, state } = await kernel({ reachable: false });
   assert.equal((await controller.handle(finishMessage, storySender)).queued, true);

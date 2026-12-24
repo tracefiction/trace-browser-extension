@@ -77,6 +77,16 @@ test("library sender turns page messages into same-site commands", () => {
   });
 });
 
+test("library sender keeps onlyFromStart when it's true", () => {
+  const send = (onlyFromStart) => libraryMutationCommandFromMessage({
+    type: "TRACE_SET_READER_STATUS",
+    payload: { workKey: "ffn:99200022", entryId, status: "READING", onlyFromStart },
+  }, storySender);
+  assert.equal(send(true).onlyFromStart, true);
+  assert.equal("onlyFromStart" in send(false), false);
+  assert.equal("onlyFromStart" in send("yes"), false);
+});
+
 test("library sender rejects subframes and other works", () => {
   const message = {
     type: "TRACE_PATCH_LIBRARY_ENTRY",
