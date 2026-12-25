@@ -34,6 +34,10 @@ Each item is an AO3 listing item with `src`, `ctx`, `u`, `t`, and either `lv` an
 | `h` | Hits |
 | `upd` | The day it was last updated |
 | `ver` | AO3's note beside the visit: `latest`, `edits` or `update` |
+| `rs` | When reading the History began, as an ISO time. Only on the first item of the first part |
+| `rc` | On the same item, `true` if it was read to the last page and `false` if it was paused before then |
+
+`at` is when the History was handed over, and reading can have begun days before. Apps from before `rs` and `rc` ignore them. On a computer the declaration below says the same, so they're left out.
 
 The handler keeps `TraceNativeHistoryInboxV1/state.json` and the part files beside it in the `group.com.tracefiction.trace` app group container. A History lasts 30 minutes from PREPARE. When it expires, is cancelled or is taken by the app, its parts are removed.
 
@@ -57,6 +61,6 @@ There is no app, so the sheet opens `<web origin>/import/history#handoff=<uuid>`
 | `TRACE_WEB_HISTORY_RESPONSE` | `sync.js` | `requestId`, `answer` |
 | `TRACE_WEB_HISTORY_RECEIVED` | page | `requestId`, `handoffID`, once every part is kept |
 
-The declaration carries the account id, part count, bytes, items, the SHA-256 of the whole and the expiry. It also says how much of the History the parts hold: `complete` (the read reached the last page), `since` (always null: the parts hold every story read so far), `through` (the oldest last-visited day on any row read so far), `deleted` and `unreadable` (row counts) and `started` (when the read began). A part is the same JSON text as on iPhone.
+The declaration carries the account id, part count, bytes, items, the SHA-256 of the whole and the expiry. It also says how much of the History the parts hold: `complete` (the read reached the last page), `since` (always null: the parts hold every story read so far), `through` (the oldest last-visited day on any row read so far), `deleted` and `unreadable` (row counts) and `started` (when the read began). A part is the same JSON text as on iPhone, without `rs` and `rc`.
 
 The background answers only a content script on Trace's own site, only for the account that started the handoff, for 30 minutes, and not after `RECEIVED`. While the extension isn't connected it answers `history_handoff_not_connected`, and for another account `history_handoff_account_changed`. Nothing goes to Trace's server until the reader imports.

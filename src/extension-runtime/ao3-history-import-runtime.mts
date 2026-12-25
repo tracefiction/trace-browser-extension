@@ -15,7 +15,7 @@ import {
   type LoadedPage,
 } from "./ao3-history-page.mjs";
 import { IndexedDbHistoryStore, MemoryHistoryStore, type HistoryStore } from "./ao3-history-store.mjs";
-import { historyParts, type HistoryHandoffResult, type HistoryParts } from "./native-history-handoff.mjs";
+import { historyParts, type HistoryHandoffResult, type HistoryParts, type HistoryRead } from "./native-history-handoff.mjs";
 import { WEB_HISTORY_RECEIVED, WEB_HISTORY_REQUEST, type HistoryCoverage, type WebHistoryAnswer, type WebHistoryOffer } from "./web-history-handoff.mjs";
 
 export const AO3_HISTORY_IMPORT_ALARM = "trace-ao3-history-import";
@@ -465,7 +465,7 @@ export interface HistoryImportEnvironment {
   readonly whenAccountLeaves: (cleanup: () => Promise<void>) => void;
   readonly saveActivity: () => { readonly inFlight: number; readonly lastEndedAt: number };
   readonly handOffHistory?: (
-    build: () => Promise<HistoryParts | null>,
+    build: (read: HistoryRead | null) => Promise<HistoryParts | null>,
     coverage: HistoryCoverage,
   ) => Promise<HistoryHandoffResult | WebHistoryOffer | { readonly ok: false; readonly error: "not_authenticated" }>;
   readonly reviewOnWeb?: () => Promise<boolean>;
@@ -601,7 +601,7 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     if ((view.status !== "finished" && view.status !== "paused") || view.works === 0) return { ok: false, error: "review_not_ready", view };
     if (environment.handOffHistory === undefined) return { ok: false, error: "history_handoff_unavailable", view };
     const result = await environment.handOffHistory(
-      async () => historyParts(await history.works(), new Date().toISOString()),
+      async (read) => historyParts(await history.works(), new Date().toISOString(), read),
       { complete: view.status === "finished", since: null, through: view.through, deleted: view.deleted, unreadable: view.unreadable,
         started: view.startedAt === null ? null : new Date(view.startedAt).toISOString() },
     );

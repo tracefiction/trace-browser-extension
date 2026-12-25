@@ -865,7 +865,7 @@ test("Review in Trace hands over what the run found", async () => {
   const handed = [];
   const handoff = { ok: true, state: "ready_to_open", handoffID: "00000000-0000-4000-8000-000000000002", expiresAtMs: Date.now() + 60_000 };
   const coverage = [];
-  const w = wiring({ handOff: async (build, about) => { handed.push(await build()); coverage.push(about); return handoff; } });
+  const w = wiring({ handOff: async (build, about) => { handed.push(await build(about), await build(null)); coverage.push(about); return handoff; } });
   const review = () => w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "review", tabId: TAB }, POPUP);
   const empty = wiring({ handOff: async () => handoff });
   assert.equal((await empty.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "review", tabId: TAB }, POPUP)).error, "review_not_ready", "no run yet");
@@ -882,6 +882,9 @@ test("Review in Trace hands over what the run found", async () => {
   assert.equal(reply.ok, true, JSON.stringify(reply));
   assert.deepEqual(reply.handoff, { handoffID: handoff.handoffID, expiresAtMs: handoff.expiresAtMs });
   assert.equal(handed[0].itemCount, 2, "the works it found so far");
+  const [said, plain] = handed.map((history) => JSON.parse(new TextDecoder().decode(history.parts[0])).items[0]);
+  assert.deepEqual([said.rc, said.rs], [false, "1970-01-01T00:00:00.000Z"], "with when the read began, and that it was paused");
+  assert.equal("rc" in plain || "rs" in plain, false);
   assert.deepEqual(coverage[0], { complete: false, since: null, through: null, deleted: 0, unreadable: 0, started: "1970-01-01T00:00:00.000Z" },
     "and that it is not the whole History; a run begun by an earlier version does not know how far back it reached");
   w.store.run = { ...w.store.run, status: "finished", reason: "reached_last_page", through: "2026-10-08",

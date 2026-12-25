@@ -119,12 +119,15 @@ for (const os of ['mac', 'android']) test(`AO3 History goes to review for the si
   assert.equal(await controller.historyReviewOnWeb(), true);
   const works = [{ id: '99800001', title: 'Sample work', authors: [], fandoms: [], tags: [], summary: '', words: 10, chapters: '1/1',
     lastVisited: '2026-10-01', visits: 1, later: false }];
-  const offer = await controller.handOffHistory(() => historyParts(works, '2026-10-27T12:00:00.000Z'));
+  const coverage = { complete: true, since: null, through: null, deleted: 0, unreadable: 0, started: '2026-10-26T12:00:00.000Z' };
+  const offer = await controller.handOffHistory((read) => historyParts(works, '2026-10-27T12:00:00.000Z', read), coverage);
   assert.equal(offer.ok, true, JSON.stringify(offer));
   assert.equal(offer.url, `https://www.tracefiction.com/import/history#handoff=${handoffID}`);
   const declaration = await controller.answerWebHistory({ type: 'TRACE_WEB_HISTORY_REQUEST', handoffID, part: 'declaration' });
   assert.equal(declaration.accountId, 'a');
   assert.equal(declaration.itemCount, 1);
   const part = await controller.answerWebHistory({ type: 'TRACE_WEB_HISTORY_REQUEST', handoffID, part: 0 });
-  assert.equal(JSON.parse(part.text).items[0].u, 'https://archiveofourown.org/works/99800001');
+  const [item] = JSON.parse(part.text).items;
+  assert.equal(item.u, 'https://archiveofourown.org/works/99800001');
+  assert.deepEqual([declaration.started, declaration.complete, 'rs' in item, 'rc' in item], [coverage.started, true, false, false]);
 });
