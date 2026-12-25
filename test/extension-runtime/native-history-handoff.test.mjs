@@ -87,6 +87,24 @@ test("History splits into parts, newest first, with a digest", async () => {
   assert.equal(await historyParts([], "x"), null, "nothing to hand over");
 });
 
+test("the first item says when the read began and whether it was whole", async () => {
+  const works = Array.from({ length: 1_200 }, (_, index) => work(99800001 + index));
+  const items = async (read) => (await historyParts(works, "2026-10-22T07:00:00.000Z", read)).parts
+    .flatMap((part) => {
+      const json = JSON.parse(new TextDecoder().decode(part));
+      assert.deepEqual(Object.keys(json).sort(), ["at", "items", "s"]);
+      assert.equal(json.at, "2026-10-22T07:00:00.000Z");
+      return json.items;
+    });
+  const plain = await items(null);
+  assert.ok(plain.every((item) => !("rs" in item) && !("rc" in item)));
+  for (const complete of [true, false]) {
+    const read = { started: "2026-10-21T21:00:00.000Z", complete };
+    assert.deepEqual(await items(read), [{ ...plain[0], rc: complete, rs: read.started }, ...plain.slice(1)]);
+  }
+  assert.deepEqual((await items({ started: null, complete: true }))[0], { ...plain[0], rc: true });
+});
+
 function fixture({ intercept = () => undefined, parts = 3 } = {}) {
   const messages = [];
   let current = true;

@@ -177,7 +177,7 @@ import {
 } from "./runtime-messages.mjs";
 
 import { NativeLibraryImportProducer } from "./native-import.mjs";
-import type { HistoryHandoffResult, HistoryParts, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
+import type { HistoryHandoffResult, HistoryParts, HistoryRead, NativeHistoryHandoffProducer } from "./native-history-handoff.mjs";
 import type { HistoryCoverage, WebHistoryAnswer, WebHistoryHandoff, WebHistoryOffer } from "./web-history-handoff.mjs";
 import {
   FfnSummaryFill,
@@ -1967,7 +1967,7 @@ export class SessionRuntimeController {
   }
 
   async handOffHistory(
-    build: () => Promise<HistoryParts | null>,
+    build: (read: HistoryRead | null) => Promise<HistoryParts | null>,
     coverage: HistoryCoverage | null = null,
   ): Promise<HistoryHandoffResult | WebHistoryOffer | { readonly ok: false; readonly error: "not_authenticated" }> {
     await this.start();
@@ -1978,7 +1978,7 @@ export class SessionRuntimeController {
       const site = new URL(this.#webOrigin);
       if (!declaresHostPattern(this.#runtime, `${site.protocol}//${site.hostname}/*`)) return unavailable;
       if (this.snapshot().state !== "connected") return Object.freeze({ ok: false, error: "not_authenticated" } as const);
-      const history = await build().catch(() => null);
+      const history = await build(null).catch(() => null);
       if (history === null) return unavailable;
       const fenced = await this.#service.executeCurrentScope(async (scope, isCurrent) =>
         await isCurrent() ? web.offer(scope.accountId, history, coverage) : unavailable);
@@ -1994,7 +1994,7 @@ export class SessionRuntimeController {
     if (!preparation.ready || this.snapshot().state !== "connected") {
       return Object.freeze({ ok: false, error: "not_authenticated" } as const);
     }
-    const history = await build().catch(() => null);
+    const history = await build(coverage).catch(() => null);
     if (history === null) return unavailable;
     const fenced = await this.#service.executeCurrentScope((scope, isCurrent) =>
       producer.run(scope, async () => {
