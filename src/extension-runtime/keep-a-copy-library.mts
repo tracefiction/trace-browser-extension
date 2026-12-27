@@ -43,6 +43,7 @@ export function readerStatus(entry: LibraryOverlayEntry): ReaderStatus {
 }
 
 export function publishedChapters(entry: LibraryOverlayEntry): number | null {
+  if (entry.chaptersPublished !== undefined) return entry.chaptersPublished;
   if (!entry.chapters || (entry.catchupState !== "UP" && entry.catchupState !== "BEHIND")) return null;
   return entry.chapters.current + (entry.newChapterCount ?? 0);
 }

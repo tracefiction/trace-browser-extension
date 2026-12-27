@@ -36,6 +36,7 @@ export class AccountDataRepository {
   #overlayReservation = 0;
   #appliedOverlayReservation = 0;
   #overlayRevision = 0;
+  #capacityBlocked = false;
   #storyChangeSequence = 0;
   readonly #storyChanges = new Map<string, number>();
 
@@ -55,6 +56,11 @@ export class AccountDataRepository {
    */
   storyRevision(workKey: string): number {
     return this.#storyChanges.get(workKey) ?? 0;
+  }
+
+  /** Whether the data last read or kept says the Library is full. */
+  capacityBlocked(): boolean {
+    return this.#capacityBlocked;
   }
 
   #storyChanged(workKey: string): void {
@@ -84,6 +90,7 @@ export class AccountDataRepository {
         return null;
       }
       if (parsed.kind !== "valid") return null;
+      this.#capacityBlocked = parsed.value.capacityRecovery !== null;
       const currentScope = this.#scopes.displayScope();
       return (
         sameAccountScope(startingScope, currentScope) &&
@@ -129,7 +136,11 @@ export class AccountDataRepository {
       ...current,
       capacityRecovery: current.capacityRecovery ?? Object.freeze({
         blockedAt: at,
-        blockedLibraryCount: current.summary?.libraryCount ?? 0,
+        // The count may have been read a while ago, but a full Library holds the limit.
+        blockedLibraryCount: Math.max(
+          current.summary?.libraryCount ?? 0,
+          current.summary?.libraryLimit ?? 0,
+        ),
         nextPromptAt: 0,
       }),
     }));
@@ -263,6 +274,8 @@ export class AccountDataRepository {
     return this.#withLock(async () => {
       await this.#database.delete(PRIVATE_RECORD_KEYS.accountData);
       this.#overlayRevision += 1;
+      this.#capacityBlocked = false;
+      await this.#database.delete(PRIVATE_RECORD_KEYS.projectionTimes);
     });
   }
 
@@ -296,6 +309,7 @@ export class AccountDataRepository {
         return { kind: "invalid_model" };
       }
       await this.#database.put(PRIVATE_RECORD_KEYS.accountData, validated.value);
+      this.#capacityBlocked = validated.value.capacityRecovery !== null;
       if (overlayReservation !== undefined) {
         this.#appliedOverlayReservation = overlayReservation;
       }

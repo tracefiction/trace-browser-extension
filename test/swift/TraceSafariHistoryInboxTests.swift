@@ -22,6 +22,7 @@ struct TraceSafariHistoryInboxTests {
         let items: [[String: Any]] = (first..<(first + count)).map { id in
             var item: [String: Any] = ["src": "ao3", "ctx": "listing", "u": "https://archiveofourown.org/works/\(id)",
                 "t": "Sample work \(id) café 📚", "a": "Sample_Quill"]
+            if id == first { item["rs"] = "2026-10-08T07:00:00.000Z"; item["rc"] = true }
             if later.contains(id) { item["ml"] = true } else { item["lv"] = "2026-10-08"; item["vc"] = 3 }
             return item
         }

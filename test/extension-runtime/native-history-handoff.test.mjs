@@ -31,9 +31,11 @@ test("History work becomes an Import item with its fields", () => {
   });
   const wip = historyImportItem(work(99800002, { chapters: "4/?", authors: [], summary: "", words: null }));
   assert.deepEqual([wip.chPub, wip.cht, wip.s, "a" in wip, "sm" in wip, "w" in wip], [4, "?", "wip", false, false, false]);
-  const later = historyImportItem(work(99800003, { later: true, lastVisited: null, visits: null }));
+  const later = historyImportItem(work(99800003, { later: true, lastVisited: "2026-10-08", visits: 2 }));
   assert.equal(later.ml, true);
-  assert.equal("lv" in later || "vc" in later, false, "a work marked for later carries no visit");
+  assert.equal("lv" in later, false, "a work marked for later carries no day");
+  assert.equal(later.vc, 2);
+  assert.equal("vc" in historyImportItem(work(99800003, { later: true, lastVisited: null, visits: null })), false);
 });
 
 test("newer History fields map to listing keys", () => {
@@ -83,6 +85,24 @@ test("History splits into parts, newest first, with a digest", async () => {
   for (const part of history.parts) whole.update(part);
   assert.equal(history.sha256, whole.digest("hex"));
   assert.equal(await historyParts([], "x"), null, "nothing to hand over");
+});
+
+test("the first item says when the read began and whether it was whole", async () => {
+  const works = Array.from({ length: 1_200 }, (_, index) => work(99800001 + index));
+  const items = async (read) => (await historyParts(works, "2026-10-22T07:00:00.000Z", read)).parts
+    .flatMap((part) => {
+      const json = JSON.parse(new TextDecoder().decode(part));
+      assert.deepEqual(Object.keys(json).sort(), ["at", "items", "s"]);
+      assert.equal(json.at, "2026-10-22T07:00:00.000Z");
+      return json.items;
+    });
+  const plain = await items(null);
+  assert.ok(plain.every((item) => !("rs" in item) && !("rc" in item)));
+  for (const complete of [true, false]) {
+    const read = { started: "2026-10-21T21:00:00.000Z", complete };
+    assert.deepEqual(await items(read), [{ ...plain[0], rc: complete, rs: read.started }, ...plain.slice(1)]);
+  }
+  assert.deepEqual((await items({ started: null, complete: true }))[0], { ...plain[0], rc: true });
 });
 
 function fixture({ intercept = () => undefined, parts = 3 } = {}) {

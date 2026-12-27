@@ -16,6 +16,7 @@ import {
   publishedChapters,
   readerStatus,
 } from "../../.trace-build/extension-runtime/keep-a-copy-library.mjs";
+import { copyAccountOverlay } from "../../.trace-build/extension-core/account-data.mjs";
 import { ACCOUNT_PROJECTION_REVISION_KEY } from "../../.trace-build/extension-runtime/runtime-messages.mjs";
 import { IndexedDbKeepStore, PACER_KEY } from "../../.trace-build/extension-runtime/keep-a-copy-store.mjs";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -136,6 +137,8 @@ test("published count is reader's chapter plus new, if both known", () => {
   assert.equal(publishedChapters(entry("READING", { chapters: { current: 6, total: 10 }, catchupState: "UP", newChapterCount: 0 })), 6);
   assert.equal(publishedChapters(entry("READING", { chapters: { current: 6, total: 10 }, catchupState: "UNKNOWN", newChapterCount: 0 })), null);
   assert.equal(publishedChapters(entry("READING", { catchupState: "UP" })), null);
+  assert.equal(publishedChapters(entry("PAUSED", { catchupState: "UNKNOWN", newChapterCount: 0, chaptersPublished: 20 })), 20);
+  assert.equal(publishedChapters(entry("PLANNING", { chapters: { current: 0, total: 20 }, catchupState: "UNKNOWN", chaptersPublished: 12 })), 12);
 });
 
 test("a Library near Trace's limit lets no missing work go", () => {
@@ -230,6 +233,39 @@ test("a new chapter rereads the page, and the file if it changed", async () => {
   assert.deepEqual(box.requests.slice(3), [workURL("99800041"), fileURL("99800041", "1761900000")]);
   assert.equal(box.saved.length, 2);
   assert.ok(box.now - before >= 30_000);
+});
+
+test("a story with no place gets a fresh copy when its published count goes up", async () => {
+  const id = "99800042";
+  const answers = {
+    [workURL(id)]: () => html(workURL(id), workPage(id)),
+    [fileURL(id)]: () => file(fileURL(id), epub()),
+  };
+  const box = harness(answers);
+  await box.engine.updateSettings({ enabled: true });
+  const sync = async (chaptersPublished) => {
+    const sent = { status: "PAUSED", canonicalReaderStatus: "PAUSED", catchupState: "UNKNOWN", newChapterCount: 0 };
+    const overlay = copyAccountOverlay({
+      entries: { [`ao3:${id}`]: { ...sent, ...(chaptersPublished === undefined ? {} : { chaptersPublished }) } },
+      workPreferences: {},
+      syncVersion: "2026-10-29T10:00:00.000Z",
+    });
+    await box.engine.syncLibrary(libraryList(overlay, 1));
+    const before = box.requests.length;
+    await box.drain();
+    return box.requests.length - before;
+  };
+  assert.equal(await sync(), 2, "the page and the file, once");
+  assert.equal(await sync(), 0, "nothing to compare without a count");
+  assert.equal(await sync(5), 0, "the first count is only noted");
+  assert.equal(await sync(5), 0, "the same answer again");
+  answers[workURL(id)] = () => html(workURL(id), workPage(id, { updatedAt: "1761800000" }));
+  answers[fileURL(id, "1761800000")] = () => file(fileURL(id, "1761800000"), epub(2_400));
+  assert.equal(await sync(6), 2, "a new chapter");
+  assert.equal(box.saved.length, 2);
+  assert.equal(await sync(6), 0);
+  assert.equal(await sync(), 0);
+  assert.equal(box.saved.length, 2);
 });
 
 test("missing work stops only when the Library is whole", async () => {

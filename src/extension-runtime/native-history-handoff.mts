@@ -44,11 +44,15 @@ export function historyImportItem(work: HistoryWork): Record<string, unknown> {
   if (work.updated) item.upd = work.updated;
   if (work.sinceVisit) item.ver = work.sinceVisit;
   if (work.later) item.ml = true;
-  else {
-    if (work.lastVisited !== null) item.lv = work.lastVisited;
-    if (work.visits !== null) item.vc = work.visits;
-  }
+  else if (work.lastVisited !== null) item.lv = work.lastVisited;
+  if (work.visits !== null) item.vc = work.visits;
   return item;
+}
+
+/** When reading AO3 began, and whether it got to the last page. */
+export interface HistoryRead {
+  readonly started: string | null;
+  readonly complete: boolean;
 }
 
 export interface HistoryParts {
@@ -61,6 +65,7 @@ export interface HistoryParts {
 export async function historyParts(
   works: readonly HistoryWork[],
   capturedAt: string,
+  read: HistoryRead | null = null,
   digest: (bytes: Uint8Array) => Promise<string> = sha256Hex,
 ): Promise<HistoryParts | null> {
   if (works.length === 0 || works.length > HISTORY_MAXIMUM_ITEMS) return null;
@@ -73,8 +78,14 @@ export async function historyParts(
   const parts: Uint8Array[] = [];
   let current: string[] = [];
   let currentBytes = envelope;
-  for (const work of ordered) {
-    const item = JSON.stringify(historyImportItem(work));
+  for (const [index, work] of ordered.entries()) {
+    const fields = historyImportItem(work);
+    // On an item, because an app from before these refuses a part with a new key.
+    if (index === 0 && read !== null) {
+      fields.rc = read.complete;
+      if (read.started !== null) fields.rs = read.started;
+    }
+    const item = JSON.stringify(fields);
     const itemBytes = encoder.encode(item).byteLength;
     if (envelope + itemBytes > HISTORY_MAXIMUM_PART_BYTES) return null;
     const withItem = currentBytes + itemBytes + (current.length > 0 ? 1 : 0);

@@ -26,6 +26,7 @@ import {
 import { PENDING_PROGRESS_ALARM } from "../../.trace-build/extension-runtime/pending-progress.mjs";
 import {
   ACCOUNT_PROJECTION_REVISION_KEY,
+  hideReadEnabled,
   pageAccountBinding,
 } from "../../.trace-build/extension-runtime/runtime-messages.mjs";
 
@@ -1952,6 +1953,7 @@ test("popup state is a sanitised summary plus preferences", async () => {
   assert.equal(popup.firstSaveSeen, true);
   assert.equal(popup.autoTrackEnabled, false);
   assert.equal(popup.ao3SavedFiltersEnabled, false);
+  assert.equal(popup.hideReadEnabled, false);
   assert.deepEqual(popup.activeTab, {
     kind: "supported_story",
     site: "ffn",
@@ -1964,6 +1966,15 @@ test("popup state is a sanitised summary plus preferences", async () => {
     { type: "TRACE_POPUP_GET_STATE" },
     archiveSender,
   ), null);
+});
+
+test("Hide stories I've read starts on for a reader who had folding on", () => {
+  assert.equal(hideReadEnabled({}), false);
+  assert.equal(hideReadEnabled({ traceListFoldV1: { on: true, answered: true, everOn: true } }), true);
+  assert.equal(hideReadEnabled({ traceListFoldV1: { on: false, answered: true, everOn: true } }), false);
+  assert.equal(hideReadEnabled({ traceListFoldV1: { on: true }, prefHideReadEnabled: false }), false);
+  assert.equal(hideReadEnabled({ prefHideReadEnabled: true }), true);
+  for (const damaged of [null, "on", 1, []]) assert.equal(hideReadEnabled({ traceListFoldV1: damaged }), false);
 });
 
 test("popup offers Import only in the app-paired package", async () => {
@@ -3161,7 +3172,7 @@ function pendingProgressController({ popupTabUrl } = {}) {
   const databaseFactory = new IDBFactory();
   const state = {
     online: true, chapters: 0, removed: false, status: "READING",
-    tracks: [], alarms: [], cleared: [], pageMessages: [],
+    tracks: [], trackQueries: [], alarms: [], cleared: [], pageMessages: [],
   };
   const entry = (current) => ({
     status: state.status,
@@ -3216,9 +3227,10 @@ function pendingProgressController({ popupTabUrl } = {}) {
             },
           }), { status: 200 });
         }
-        if (url.endsWith("/api/extension/track")) {
+        if (new URL(url).pathname === "/api/extension/track") {
           const chapter = JSON.parse(options.body).item.chn;
           state.tracks.push(chapter);
+          state.trackQueries.push(new URL(url).search);
           state.chapters = Math.max(state.chapters, chapter);
           return new Response(JSON.stringify({
             success: true,
@@ -3360,10 +3372,15 @@ async function queuedWhileInLibrary(options) {
 }
 
 test("the page hears when a waiting save is sent", async () => {
-  const { controller, state } = await queuedWhileInLibrary({ popupTabUrl: archiveSender.tab.url });
+  const { controller, privateDatabase, state } = await queuedWhileInLibrary({ popupTabUrl: archiveSender.tab.url });
+  const stored = await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress);
+  await privateDatabase.put(PRIVATE_RECORD_KEYS.pendingProgress, {
+    ...stored, entries: stored.entries.map((entry) => ({ ...entry, queuedAt: entry.queuedAt - 3_500_000 })),
+  });
   state.online = true;
   await later(() => controller.retryPendingProgress());
   assert.deepEqual(state.tracks, [5]);
+  assert.match(state.trackQueries[0], /^\?kept_for=3[0-5]\d\d$/);
   const [tabId, message] = state.pageMessages.at(-1);
   assert.equal(tabId, 7);
   assert.equal(message.type, "TRACE_AUTO_TRACK_WAITING_CLEARED");
@@ -3411,6 +3428,31 @@ test("a manual status or progress change drops the story's waiting save", async 
   state.online = true;
   await later(() => controller.retryPendingProgress());
   assert.deepEqual(state.tracks, []);
+});
+
+test("chapter 1's end leaves a later chapter waiting", async () => {
+  const { controller, privateDatabase, state } = await pendingProgressController();
+  await controller.start();
+  state.online = false;
+  assert.equal((await controller.handle(autoTrackAt(5), archiveSender)).queued, true);
+  state.online = true;
+  const response = await controller.handle({
+    type: "TRACE_SET_READER_STATUS",
+    payload: {
+      workKey: "ffn:99200022",
+      entryId: "00000000-0000-4000-8000-000000000321",
+      status: "READING",
+      progress: { unit: "CHAPTER", value: 1, total: 12 },
+      onlyFromStart: true,
+    },
+  }, { ...archiveSender, frameId: 0 });
+  assert.equal(response.error, "stale");
+  assert.deepEqual(
+    (await privateDatabase.get(PRIVATE_RECORD_KEYS.pendingProgress))?.entries.map(({ progress }) => progress.current),
+    [5],
+  );
+  await later(() => controller.retryPendingProgress());
+  assert.deepEqual(state.tracks, [5]);
 });
 
 test("a save this extension confirmed isn't taken for a change elsewhere", async () => {

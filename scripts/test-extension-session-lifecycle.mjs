@@ -141,6 +141,28 @@ async function privateRecord(page, key) {
   }), key);
 }
 
+/** Makes the kept account check an hour old, as if the browser had been left alone. */
+async function ageAccountCheck(page) {
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const opening = indexedDB.open("traceKernelPrivateV1", 1);
+    opening.onerror = () => reject(opening.error ?? new Error("private database open failed"));
+    opening.onsuccess = () => {
+      const database = opening.result;
+      const transaction = database.transaction("records", "readwrite");
+      const records = transaction.objectStore("records");
+      const request = records.get("session-check");
+      request.onsuccess = () => {
+        records.put({ ...request.result, at: request.result.at - 3_600_000 }, "session-check");
+      };
+      transaction.onabort = () => reject(transaction.error ?? new Error("private write aborted"));
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
+    };
+  }));
+}
+
 async function terminateWorker(context, page, worker) {
   const client = await context.newCDPSession(page);
   try {
@@ -454,9 +476,17 @@ try {
   const restarted = await sendSession(controlPage, { type: "TRACE_SESSION_GET_SNAPSHOT" });
   assert.equal(restarted.snapshot.state, "connected");
   assert.equal(restarted.snapshot.canExecuteAuthenticated, true);
-  assert.equal(verificationCount, 2, "online restart must reverify");
+  assert.equal(verificationCount, 1, "a restart just after a check must not ask again");
 
   worker = await extensionWorker(context);
+  await ageAccountCheck(controlPage);
+  await terminateWorker(context, controlPage, worker);
+  const restartedLater = await sendSession(controlPage, { type: "TRACE_SESSION_GET_SNAPSHOT" });
+  assert.equal(restartedLater.snapshot.state, "connected");
+  assert.equal(verificationCount, 2, "a restart long after a check must check again");
+
+  worker = await extensionWorker(context);
+  await ageAccountCheck(controlPage);
   await context.setOffline(true);
   await terminateWorker(context, controlPage, worker);
   const offlineRestart = await sendSession(controlPage, { type: "TRACE_SESSION_GET_SNAPSHOT" });

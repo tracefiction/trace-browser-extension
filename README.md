@@ -24,7 +24,7 @@ On your own AO3 History page, and only when you import it, it reads what each ro
 - its rating and categories, and whether AO3 marks it complete or in progress
 - the date it was last updated
 - your "Last visited" date and visit count, and AO3's note beside them: latest version, minor edits since, or update available
-- whether you marked it for later (for those, the date and visit count aren't kept)
+- whether you marked it for later (for those, the date isn't kept)
 - how many rows are stories since deleted from AO3, and how many rows Trace couldn't read. A deleted story has no title or address, so it's only counted
 - the oldest "Last visited" date on any row so far, including rows marked for later and deleted stories. That's how Trace knows how far back it has read
 
@@ -33,6 +33,8 @@ That's how Trace saves a story, keeps your place, and shows on AO3 whether a sto
 While you read a story, it notes where you are: the chapter, which paragraph and how far into it, and when. That's kept in the extension on your device, for your last 300 stories, and isn't sent anywhere. It doesn't keep any of the text.
 
 It counts the words in each chapter you read, and times how long you spend reading it with the page in front and moving (not idle), to learn your reading pace. Only the counts and times are kept, on your device, and nothing is sent.
+
+If you turn on **Hide stories I've read**, it hides the stories you've finished or dropped on AO3 and FanFiction.net lists. That happens in your browser, on the page you're looking at. Nothing is sent, and AO3 and FanFiction.net aren't asked for anything extra.
 
 When you save a story, Trace may tell the extension to ask when you read it. The extension keeps a note of that on your device: which story, which account and when to stop asking, a day later. It keeps no more than 50 of these. Changing the story's status, finishing it or signing out deletes the note, and one that's run out is deleted the next time the extension looks.
 
@@ -58,7 +60,7 @@ Some AO3 pages, like Subscriptions, list a story as just a link. When you press 
 
 ### Your AO3 History
 
-When you import your AO3 History, Trace reads each page of it from your AO3 tab. It reads one page at a time, about 7 pages a minute, and only while that tab is in front. It reads the listing and nothing else, and it never opens a story. What it reads is kept in your browser. On a computer, **Continue in Trace** hands what Trace has read to Trace's import page in the same browser, where you add the stories to your Library. That's the whole History once the read finishes; if it pauses partway, **Add what Trace has found so far** hands over the stories read until then. The import page may keep its copy for up to 7 days, or until you add it. On iPhone, **Review in Trace** hands it to the Trace app, where you choose what to add. Nothing is saved before that. Trace's page is also told whether it has the whole History, when the read began, how far back it got, and how many rows were deleted stories or couldn't be read.
+When you import your AO3 History, Trace reads each page of it from your AO3 tab. It reads one page at a time, about 7 pages a minute, and only while that tab is in front. It reads the listing and nothing else, and it never opens a story. What it reads is kept in your browser. On a computer, **Continue in Trace** hands what Trace has read to Trace's import page in the same browser, where you add the stories to your Library. That's the whole History once the read finishes; if it pauses partway, **Add what Trace has found so far** hands over the stories read until then. The import page may keep its copy for up to 7 days, or until you add it. On iPhone, **Review in Trace** hands it to the Trace app, where you choose what to add. Nothing is saved before that. The app is also told when the read began and whether that's the whole History. Trace's page is also told whether it has the whole History, when the read began, how far back it got, and how many rows were deleted stories or couldn't be read.
 
 If your History is turned off, AO3 sends you to your Preferences instead of the listing. Trace then tells you it's off, and reads nothing.
 
@@ -90,7 +92,7 @@ When you save a story, read one, or change something with Trace's buttons on AO3
 - stories you've chosen to hide from Trace's lists (this only hides them in Trace, not on AO3 or FanFiction.net)
 - AO3 filters you've saved
 - if you turn on **Also copy stories I subscribe to on AO3** under **Which stories** in Trace's Keep a Copy and save: the AO3 work numbers on your AO3 Subscriptions page, and when they were read (see [Keep a Copy](#keep-a-copy))
-- from an AO3 History import, for the stories you choose to add: the story details read from your History, as listed above, and each story's last-visited date, which Trace uses as the last-read date (the visit count is sent with the import but not kept)
+- from an AO3 History import, for the stories you choose to add: the story details read from your History, as listed above, each story's last-visited date, which Trace uses as the last-read date, and how many visits AO3 has counted
 - a key from your Trace sign-in, so the server knows it's you. It only works for the extension's own requests
 - on Chrome, Edge and Safari, the extension's version and roughly what browser you're on (phone or computer), so I can see when a release breaks something. Firefox sends none of this
 
@@ -112,7 +114,7 @@ On iPhone and iPad the Trace app hands the extension that key, so the extension 
 - `Shared (Extension)/Resources/library-overlay.js`: the Trace buttons and story sheet you see on those pages.
 - `Shared (Extension)/Resources/sync.js`: how it picks up your sign-in from the Trace website.
 - `src/extension-runtime/` and `src/extension-core/`: everything that talks to Trace's servers. Only the background script does that. The page scripts ask it for what they need.
-- `Shared (Extension)/Resources/trace-reading.js`: the reading extras that stay on your device: your place in a chapter, your reading pace, **Fold what I've read** on lists, and the rating card at the end of a story.
+- `Shared (Extension)/Resources/trace-reading.js`: the reading extras that stay on your device: your place in a chapter, your reading pace, **Hide stories I've read** on lists, and the rating card at the end of a story.
 - `Shared (Extension)/Resources/trace-open-veil.js`: when a link from Trace opens a story in a new tab, this hides that page for up to 1.2 seconds while the extension checks whether the story is already open in another tab. If it is, Trace switches to that tab and closes the new one, so you don't see a page flash up and disappear.
 
 `Shared (Extension)/Resources/background.js`, `popup-config.js` and `content-config.js` are generated, but committed because Safari uses them as they are. Don't edit them by hand. Run `npm run build:safari` and commit what it writes. `npm test` fails if they're out of date.

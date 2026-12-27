@@ -10,7 +10,7 @@ import type {
   AuthenticatedEffectResult,
   AuthenticatedExecutionResult,
 } from "./session-service.mjs";
-import type { StoryHostKind } from "./story-command.mjs";
+import type { KeptMoment, StoryHostKind } from "./story-command.mjs";
 
 export type CanonicalReaderStatus =
   | "SAVED"
@@ -52,6 +52,8 @@ export type LibraryMutationCommand =
       workKey: string;
       entryId: string;
       patch: LibraryEntryPatch;
+      /** Skipped unless the story is Saved or Reading with no chapter read. */
+      onlyFromStart?: true;
     }>
   | Readonly<{
       kind: "work_preference";
@@ -78,6 +80,7 @@ export type FinishQualificationCommand =
       state: "resolved";
       workStatus: "complete" | "wip" | "hiatus" | "abandoned";
       resolutionSource: "source" | "reader";
+      kept?: KeptMoment;
     }>;
 
 export type FinishQualificationOperation =
@@ -269,6 +272,8 @@ function entryPatchSatisfied(entry: LibraryOverlayEntry, patch: LibraryEntryPatc
   ) {
     return false;
   }
+  // A story with no status yet reads as Saved, so picking Saved still has to be sent.
+  if (patch.status === "SAVED" && entry.statusMark !== undefined) return false;
   if (patch.progress !== undefined) {
     if (
       entry.chapters === undefined ||
@@ -291,6 +296,13 @@ function entryPatchSatisfied(entry: LibraryOverlayEntry, patch: LibraryEntryPatc
     }
   }
   return true;
+}
+
+function pastStart(data: AccountDataV1, command: LibraryMutationCommand): boolean {
+  if (command.kind !== "entry_patch" || command.onlyFromStart !== true) return false;
+  const entry = entryForCommand(data, command);
+  const status = entry === null ? null : canonicalReaderStatus(entry);
+  return (status !== "SAVED" && status !== "READING") || (entry?.chapters?.current ?? 0) > 0;
 }
 
 function preferenceSatisfied(
@@ -374,6 +386,7 @@ export class LibraryMutationService {
       command = this.#unconfirmedAnswer.command;
       resent = true;
     }
+    if (pastStart(projection.value, command)) return failed("stale");
 
     this.#unconfirmedAnswer = answer === null ? null : { answer, command };
     let mutation = await this.#ports.session.executeAuthenticated((credential) =>
@@ -385,6 +398,7 @@ export class LibraryMutationService {
       if (answer === null && libraryMutationSatisfied(projection.value, command)) {
         return confirmedMutation(projection.value, command, "preflight");
       }
+      if (pastStart(projection.value, command)) return failed("stale");
       mutation = await this.#ports.session.executeAuthenticated((credential) =>
         this.#ports.api.mutate(credential, command)
       );

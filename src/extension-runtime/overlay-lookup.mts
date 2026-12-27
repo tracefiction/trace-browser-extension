@@ -1,6 +1,7 @@
 import {
   copyLibraryOverlayEntry,
   copyLibraryWorkPreferences,
+  isRecent,
   sameAccountScope,
   type AccountDataV1,
   type AccountScope,
@@ -106,7 +107,7 @@ export class OverlayLookupApi {
     } finally {
       globalThis.clearTimeout(timer);
     }
-    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if ([401, 403, 410].includes(response.status)) return { kind: "auth_rejected" };
     if (response.status === 404) return { kind: "success", value: { kind: "route_missing" } };
     if (response.status === 429) return { kind: "success", value: { kind: "rate_limited" } };
     if (!response.ok) return { kind: "success", value: { kind: "unavailable" } };
@@ -246,7 +247,7 @@ export class OverlayLookup {
       answer.scope !== scopeKey(scope) ||
       answer.revision !== this.#ports.revision() ||
       answer.storyRevision !== this.#ports.storyRevision(key) ||
-      this.#ports.clock.now() - answer.at >= ANSWER_MAX_AGE_MS
+      !isRecent(answer.at, this.#ports.clock.now(), ANSWER_MAX_AGE_MS)
     ) {
       this.#answers.delete(key);
       return null;

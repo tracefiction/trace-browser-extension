@@ -6,6 +6,7 @@ import type {
 } from "../extension-core/index.mjs";
 import { PRIVATE_RECORD_KEYS, type PrivateRecordDatabase } from "./private-database.mjs";
 import { PENDING_PROGRESS_RETRY_MINUTES } from "./pending-progress.mjs";
+import { keptMoment, utcOffsetAt, validUtcOffset } from "./reading-activity.mjs";
 
 /**
  * Finish answers (the automatic Finished, or the reader's "Is this story
@@ -65,6 +66,8 @@ interface PendingFinishEntry {
   readonly workStatus: ResolvedFinish["workStatus"];
   readonly resolutionSource: ResolvedFinish["resolutionSource"];
   readonly queuedAt: number;
+  /** Minutes the reader's zone was ahead of UTC then; missing in records from before it was noted. */
+  readonly utcOffset?: number;
   /** The story's status when the answer was kept; null when the Library wasn't known. */
   readonly status: string | null;
 }
@@ -87,7 +90,7 @@ function validChapter(value: unknown): value is number {
 
 function validEntry(value: unknown, now: number): PendingFinishEntry | null {
   if (!isRecord(value)) return null;
-  const { accountId, workKey, hostKind, entryId, chapter, total, workStatus, resolutionSource, queuedAt, status } = value;
+  const { accountId, workKey, hostKind, entryId, chapter, total, workStatus, resolutionSource, queuedAt, utcOffset, status } = value;
   if (
     typeof accountId !== "string" || accountId.length === 0 || accountId.length > 128 ||
     typeof workKey !== "string" || !WORK_KEY_PATTERN.test(workKey) ||
@@ -113,6 +116,7 @@ function validEntry(value: unknown, now: number): PendingFinishEntry | null {
     workStatus: workStatus as ResolvedFinish["workStatus"],
     resolutionSource,
     queuedAt,
+    ...(validUtcOffset(utcOffset) ? { utcOffset } : {}),
     status: status as string | null,
   });
 }
@@ -141,6 +145,7 @@ function commandFor(entry: PendingFinishEntry): ResolvedFinish {
     state: "resolved",
     workStatus: entry.workStatus,
     resolutionSource: entry.resolutionSource,
+    kept: keptMoment(entry),
   });
 }
 
@@ -197,6 +202,7 @@ export class PendingFinishQueue {
         workStatus: command.workStatus,
         resolutionSource: command.resolutionSource,
         queuedAt: now,
+        utcOffset: utcOffsetAt(new Date(now)),
         // An answer already waiting keeps the status from before it.
         status: existing !== undefined ? existing.status : status,
       }, now);

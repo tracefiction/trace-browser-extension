@@ -934,7 +934,7 @@ test("a refused token is refreshed once for all waiting requests", async () => {
   second.resolve({ kind: "auth_rejected" });
   assert.deepEqual(await secondExecution, {
     kind: "auth_rejected",
-    recovery: "stale",
+    recovery: "connected",
   });
   assert.deepEqual(harness.credentials.acquirePurposes, ["connect", "refresh"]);
   assert.equal(harness.service.snapshot().state, "connected");

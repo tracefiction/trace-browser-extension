@@ -2340,6 +2340,132 @@ test("collectFFNStory mobile delegates to collectFFNStoryMobile", () => {
   assert.deepEqual(plainJson(item.rels), ["Sherlock H./Dr. John W."]);
 });
 
+const FFN_STORY_ID = "99200022";
+const FFN_DESKTOP_FACTS = /<span class="xgray xcontrast_txt"[\s\S]*?id: 99200022\s*<\/span>/;
+const FFN_PHONE_FACTS = /Rated: T, English, Mystery[\s\S]*?(?=<hr)/;
+
+function ffnDesktopPage(facts, { summary, title } = {}) {
+  let html = loadFixture("ffn_story.html");
+  assert.match(html, FFN_DESKTOP_FACTS);
+  if (facts !== undefined) html = html.replace(FFN_DESKTOP_FACTS, () => facts);
+  if (summary !== undefined) html = html.replace(/Holmes wakes on the same Tuesday[^<]*/, () => summary);
+  if (title !== undefined) {
+    html = html.replace('<b class="xcontrast_txt">The Adventure of the Repeated Tuesday</b>', () => `<b class="xcontrast_txt">${title}</b>`);
+  }
+  return html;
+}
+
+function ffnPhonePage(facts, { chapter, story, title } = {}) {
+  let html = loadFixture("ffn_story_mobile.html");
+  assert.match(html, FFN_PHONE_FACTS);
+  if (facts !== undefined) html = html.replace(FFN_PHONE_FACTS, () => facts);
+  if (chapter !== undefined) html = html.replace("Chapter 1: The First Tuesday<br>", () => `Chapter 1: ${chapter}<br>`);
+  if (title !== undefined) html = html.replace("<b>The Adventure of the Repeated Tuesday</b>", () => `<b>${title}</b>`);
+  if (story !== undefined) html = html.replace("To Sherlock Holmes she is always", () => `${story} To Sherlock Holmes she is always`);
+  return html;
+}
+
+function ffnCompletionOf(html, { phone = false } = {}) {
+  const dom = new JSDOM(html, {
+    url: `https://${phone ? "m" : "www"}.fanfiction.net/s/${FFN_STORY_ID}/1/The-Adventure-of-the-Repeated-Tuesday`,
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  const { collectFFNStory } = createCollectorBindings(dom);
+  return collectFFNStory().cmp;
+}
+
+const FFN_FACTS_START = "Rated: Fiction T - English - Mystery/Friendship - Sherlock H., Dr. John W. - Chapters: 31 - Words: 142,880";
+const ffnFactsSpan = (facts) => `<span class="xgray xcontrast_txt">${facts}</span>`;
+
+test("a complete FFN story is read from its facts line however it's laid out", () => {
+  const desktop = {
+    "status before the dates": ffnFactsSpan(`${FFN_FACTS_START} - Status: Complete - Updated: Mar 2, 2024 - Published: Sep 12, 2023 - id: 99200022`),
+    "status last": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - id: 99200022 - Status: Complete`),
+    "no updated date or counts": ffnFactsSpan("Rated: Fiction K+ - English - Words: 900 - Published: Sep 12, 2023 - Status: Complete - id: 99200022"),
+    "no status label": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - Complete - id: 99200022`),
+    "non-breaking spaces": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - Status:&nbsp;Complete&nbsp;- id: 99200022`),
+    "other dashes": ffnFactsSpan(`${FFN_FACTS_START} &#8210; Published: Sep 12, 2023 &#8722; Complete &#8213; id: 99200022`),
+    "an invisible character": ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - Status: &#8203;Complete - id: 99200022`),
+    "a name with a dash": ffnFactsSpan("Rated: Fiction T - English - Mystery - The Irregulars - Wiggins, Sherlock H. - Chapters: 31 - Words: 142,880 - Published: Sep 12, 2023 - Status: Complete - id: 99200022"),
+    "no gray class": `<span>${FFN_FACTS_START} - Published: Sep 12, 2023 - Complete - id: 99200022</span>`,
+    "a gray line before it": `<span class="xgray">Crossover</span> <div>${FFN_FACTS_START} - Published: Sep 12, 2023 - Complete - id: 99200022</div>`,
+    "tags inside it": ffnFactsSpan(`<b>Rated:</b> <a href="#">Fiction T</a> - English - Words: <i>900</i> - Published: Sep 12, 2023 - Status: <span>Complete</span> - id: 99200022`),
+  };
+  for (const [name, facts] of Object.entries(desktop)) {
+    assert.equal(ffnCompletionOf(ffnDesktopPage(facts)), "complete", name);
+  }
+
+  const start = "Rated: T, English, Mystery &amp; Friendship, Sherlock H., Dr. John W., Chapters: 31, Words: 142k+";
+  const phone = {
+    "a labelled status": `${start}, Published: Sep 12, 2023, Status: Complete`,
+    "no status label": `${start}, Published: <span data-xutime="1694510591">Sep 12, 2023</span>, Complete`,
+    "no status label in the middle": `${start}, Complete, Published: Sep 12, 2023`,
+    "a labelled status with only a space around it": `${start}, Published: Sep 12, 2023 Status: Complete Updated: Mar 2, 2024`,
+    "after a dash": `${start} &#8212; Complete`,
+    "in an element of its own": `<span class="gray">${start}, <span>Complete</span></span>`,
+  };
+  for (const [name, facts] of Object.entries(phone)) {
+    assert.equal(ffnCompletionOf(ffnPhonePage(facts), { phone: true }), "complete", name);
+  }
+});
+
+test("punctuation after FFN's Status: Complete doesn't hide it", () => {
+  for (const status of ["Status: Complete.", "Status: Complete (12)", "| Status: Complete |"]) {
+    const facts = ffnFactsSpan(`${FFN_FACTS_START} - Published: Sep 12, 2023 - ${status} - id: 99200022`);
+    assert.equal(ffnCompletionOf(ffnDesktopPage(facts)), "complete", status);
+  }
+});
+
+test("only FFN's facts line can call a story complete", () => {
+  const facts = ffnFactsSpan(`${FFN_FACTS_START} - Updated: Mar 2, 2024 - Published: Sep 12, 2023 - id: 99200022`);
+  for (const summary of [
+    "Status: Complete. Holmes wakes on the same Tuesday, again and again.",
+    "Holmes wakes on the same Tuesday - Complete - with a sequel on the way.",
+    "Rated: M for one chapter. Words: 5k so far. Status: Complete, nearly.",
+  ]) {
+    assert.notEqual(ffnCompletionOf(ffnDesktopPage(facts, { summary })), "complete", summary);
+  }
+  assert.notEqual(ffnCompletionOf(ffnDesktopPage(facts, { title: "The Set - Complete" })), "complete");
+  assert.notEqual(ffnCompletionOf(ffnDesktopPage(facts).replace("</body>",
+    `<div class="z-list">Another story by grimpen_mire<div class="z-padtop2 xgray">${FFN_FACTS_START} - Complete</div></div></body>`)), "complete");
+  for (const summary of [
+    "Status: Complete. The facts line isn't on this page.",
+    "Rated: M for one chapter. Words: 5k so far. Status: Complete.",
+    "Rated: M - Words: 5,000 - Status: Complete - id: 99200022",
+  ]) {
+    assert.equal(ffnCompletionOf(ffnDesktopPage("", { summary })), null, summary);
+  }
+  assert.equal(ffnCompletionOf(ffnDesktopPage("", { title: "Rated: T - Words: 5 - Complete" })), null);
+  for (const line of [
+    "Rated: Fiction T - English - Mystery - Sherlock H., Complete Stranger - Words: 900 - Published: Sep 12, 2023 - id: 99200022",
+    "Rated: Fiction T - English - Mystery - Complete Stranger - Words: 900 - Published: Sep 12, 2023 - id: 99200022",
+    "Rated: Fiction T - English - Mystery - Sherlock H., Complete, Wiggins - Words: 900 - Published: Sep 12, 2023 - id: 99200022",
+  ]) {
+    assert.notEqual(ffnCompletionOf(ffnDesktopPage(ffnFactsSpan(line))), "complete", line);
+  }
+
+  for (const page of [
+    ffnPhonePage("Rated: T, English, Mystery, Sherlock H., Complete Stranger, Words: 900"),
+    ffnPhonePage("Rated: T, English, Mystery, Sherlock H., Complete Stranger - Words: 900"),
+    ffnPhonePage(undefined, { title: "Rated: T, Words: 5, Complete" }),
+    ffnPhonePage("", { title: "Rated: T, Words: 5, Complete" }),
+    ffnPhonePage("", { chapter: "Rated: T, Words: 5, Complete" }),
+    ffnPhonePage(undefined, { chapter: "The Set - Complete" }),
+    ffnPhonePage(undefined, { chapter: "Status: Complete" }),
+    ffnPhonePage("Rated: T, English, Words: 142k+, Published: Sep 12, 2023<br>The Set - Complete"),
+    ffnPhonePage(undefined, { story: "Rated: T, English, Words: 5, Status: Complete." }),
+    ffnPhonePage(undefined, { story: "Status: Complete." }).replace('id="content"', 'id="moved"'),
+  ]) {
+    assert.equal(ffnCompletionOf(page, { phone: true }), null);
+  }
+});
+
+test("FFN's phone page doesn't say when a story is complete", () => {
+  assert.equal(ffnCompletionOf(ffnDesktopPage()), "complete");
+  assert.equal(ffnCompletionOf(ffnPhonePage(), { phone: true }), null, "the same story, whose phone page leaves it out");
+});
+
 test("FFN mobile Add saves without opening the sheet", () => {
   const dom = domFromFixture(
     "ffn_story_mobile.html",
@@ -8900,6 +9026,10 @@ test("collectFFNListingsMobile reads author-page rows", () => {
   assert.equal(row.cht, 3);
   assert.equal(row.upd, "1761920591");
   assert.equal(row.pub, "1761902591");
+  assert.equal(row.r, "T");
+  assert.equal(row.l, "English");
+  assert.equal(row.gen, "Romance/Friendship");
+  assert.deepEqual(plainJson(row.chars), ["Cosette F.", "Éponine T.", "Marius P.", "Jean V."]);
   assert.deepEqual(plainJson(row.fms), []);
 });
 
@@ -10971,6 +11101,106 @@ test("one AO3 bookmark row read refuses a story linked from its summary", () => 
   assert.match(plainJson(readAO3ListingRow(headingRow, "33330003")).u, /\/works\/33330003$/);
 });
 
+test("one FanFiction.net row read matches the whole-page read", () => {
+  const pages = [
+    ["ffn_listing.html", "https://www.fanfiction.net/book/Pride-and-Prejudice/"],
+    ["ffn_listing_mobile.html", "https://m.fanfiction.net/book/Sherlock-Holmes/"],
+    ["ffn-author/desktop_author_stories.html", "https://www.fanfiction.net/u/9900000042/Example-Author"],
+    ["ffn-author/mobile_author_stories.html", "https://m.fanfiction.net/u/9900000042/Example-Author"],
+  ];
+  let single = 0;
+  for (const [fixture, url] of pages) {
+    const dom = domFromFixture(fixture, url);
+    const { collect, readFFNListingRow } = createCollectorBindings(dom);
+    const items = plainJson(collect().items);
+    assert.ok(items.length > 1, `${fixture} has several rows`);
+    for (const item of items) {
+      const id = item.u.match(/\/s\/(\d+)/)[1];
+      const row = dom.window.document
+        .querySelector(`a[href*="/s/${id}/"]`)
+        .closest(".z-list, div.bs.brb");
+      // The one difference: an Add says that a row without "Chapters:" has one.
+      if (!/chapters:/i.test(row.textContent)) {
+        assert.equal(item.cht, null, `${fixture} row ${id}`);
+        item.cht = 1;
+        single += 1;
+      }
+      assert.deepEqual(plainJson(readFFNListingRow(row, id)), item, `${fixture} row ${id}`);
+      assert.equal(readFFNListingRow(row, "1"), null, "refuses a row for another story");
+    }
+    assert.equal(readFFNListingRow(null, "99200049"), null);
+  }
+  assert.ok(single > 0, "some row has a single chapter");
+});
+
+test("a FanFiction.net row leaves out Trace's badge and reading time", () => {
+  for (const [fixture, url, id, line] of [
+    ["ffn_listing.html", "https://www.fanfiction.net/book/Pride-and-Prejudice/", "99200049", ".xgray"],
+    ["ffn_listing_mobile.html", "https://m.fanfiction.net/book/Sherlock-Holmes/", "99200022", "div.gray"],
+  ]) {
+    const dom = domFromFixture(fixture, url);
+    const { readFFNListingRow } = createCollectorBindings(dom);
+    const row = dom.window.document
+      .querySelector(`a[href*="/s/${id}/"]`)
+      .closest(".z-list, div.bs.brb");
+    const untouched = plainJson(readFFNListingRow(row, id));
+    const facts = row.querySelector(line);
+    facts.insertAdjacentHTML("beforeend", "<span data-trace-pace-estimate> - \u2248 9 h at your pace</span>");
+    facts.insertAdjacentHTML(
+      "afterend",
+      "<span data-trace-library-overlay-wrap><span>In Library</span><button>Hide</button></span>",
+    );
+    assert.deepEqual(plainJson(readFFNListingRow(row, id)), untouched, fixture);
+    assert.ok(row.querySelector("[data-trace-pace-estimate]"), "the page itself is left alone");
+  }
+});
+
+test("a FanFiction.net row with a Complete Stranger in it isn't complete", () => {
+  for (const [ending, complete] of [["Complete Stranger", null], ["Complete Stranger - Complete", "complete"]]) {
+    const dom = new JSDOM(`<!doctype html><html><body><div class="z-list">
+      <a class="stitle" href="/s/99754321/1/Story">Story</a> by <a href="/u/99800001/tester">tester</a>
+      <div class="z-indent">A summary.<div class="z-padtop2 xgray">Rated: T - English - Mystery - Words: 900 - Published: 9/13/2020 - ${ending}</div></div>
+    </div></body></html>`, {
+      url: "https://www.fanfiction.net/book/Example/",
+      contentType: "text/html",
+      runScripts: "outside-only",
+    });
+    const { readFFNListingRow } = createCollectorBindings(dom);
+    const item = readFFNListingRow(dom.window.document.querySelector(".z-list"), "99754321");
+    assert.equal(item.cmp, complete, ending);
+  }
+});
+
+test("a FanFiction.net row's own fandoms win over the page's", () => {
+  const rowFor = (id, line) => `
+    <div class="z-list zhover zpointer">
+      <a class="stitle" href="/s/${id}/1/Story">Story ${id}</a> by <a href="/u/99800001/tester">tester</a>
+      <div class="z-indent">A summary.<div class="z-padtop2 xgray">${line}</div></div>
+    </div>`;
+  const facts = "Rated: T - English - Romance - Chapters: 3 - Words: 9,000 - Published: 9/13/2020 - Emma W. - Complete";
+  const dom = new JSDOM(`<!doctype html><html><head><title>Search | FanFiction</title></head><body>
+    ${rowFor("99754301", `Pride and Prejudice - ${facts}`)}
+    ${rowFor("99754302", `Crossover - Emma &amp; Persuasion - ${facts}`)}
+    ${rowFor("99754303", `Crossover - Emma &amp; Pride &amp; Prejudice - ${facts}`)}
+  </body></html>`, {
+    url: "https://www.fanfiction.net/search/?keywords=story&type=story",
+    contentType: "text/html",
+    runScripts: "outside-only",
+  });
+  const { collectFFNListings } = createCollectorBindings(dom);
+  const items = plainJson(collectFFNListings());
+  assert.deepEqual(items.map(({ fms }) => fms), [["Pride and Prejudice"], ["Emma", "Persuasion"], []]);
+  for (const item of items) {
+    assert.equal(item.r, "T");
+    assert.equal(item.l, "English");
+    assert.equal(item.gen, "Romance");
+    assert.equal(item.w, 9000);
+    assert.equal(item.cht, 3);
+    assert.equal(item.cmp, "complete");
+    assert.deepEqual(item.chars, ["Emma W."]);
+  }
+});
+
 // Story sheet rows P7 (chapter jump), P10 (a chapter that wasn't saved
 // keeps the story's status) and P20 (Hide in lists, then Undo).
 function storySheetRowsHarness(options = {}) {
@@ -11119,6 +11349,36 @@ test("P7: the sheet links to the saved chapter and says Mark read for the catch-
   assert.equal(markRead.getAttribute("aria-label"), "Mark read to 14. Set progress to chapter 14.");
   assert.doesNotMatch(sheet.textContent || "", /Catch up to/);
   behindHarness.dom.window.close();
+});
+
+test("Mark read on the story page finishes a complete story and catches up on one still going", async () => {
+  const page = (posted) => `<!doctype html><html><body><h2 class='title heading'>Mark Read Work</h2><h3 class='byline heading'><a rel='author' href='/users/demo/pseuds/demo'>demo</a></h3><dl class='work meta group'><dt class='chapters'>Chapters:</dt><dd class='chapters'>${posted}</dd></dl><div id='chapters'><div class='chapter' id='chapter-1'><p>Test chapter.</p></div></div></body></html>`;
+  for (const [name, posted, workStatus, workStatusProvenance, status] of [
+    ["Trace knows it's complete", "14/14", "complete", "source", "FINISHED"],
+    ["the page says so before Trace does", "14/14", "wip", "source", "FINISHED"],
+    ["the reader said it isn't complete", "14/14", "wip", "override", "CAUGHT_UP"],
+    ["still going", "14/20", "wip", "source", "CAUGHT_UP"],
+    ["the page has a chapter past the one marked", "15/15", "complete", "source", "CAUGHT_UP"],
+  ]) {
+    const h = storySheetRowsHarness({
+      html: page(posted),
+      entries: {
+        "ao3:99877891": {
+          entryId: "entry-mark-read", status: "READING", readerStatus: "READING",
+          chapters: { current: 6, total: 14 }, catchupState: "BEHIND", newChapterCount: 8, workStatus, workStatusProvenance,
+        },
+      },
+    });
+    h.handle().click();
+    await delay(20);
+    h.sheet().querySelector("[data-trace-catchup-action] button").click();
+    const sent = plainJson(h.sent.filter((message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY").at(-1));
+    assert.deepEqual(sent.payload.patch, { status, progress: { unit: "CHAPTER", value: 14, total: 14 } }, name);
+    await delay(20);
+    assert.equal(h.sheet().querySelector("[data-trace-status-choice][aria-checked='true']").getAttribute("data-trace-status-choice"), status, name);
+    assert.equal(h.sheet().querySelector("[data-trace-catchup-action]"), null, name);
+    h.dom.window.close();
+  }
 });
 
 test("P10: a failed chapter save keeps a Library story's status", () => {

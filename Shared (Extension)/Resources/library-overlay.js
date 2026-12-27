@@ -29,10 +29,12 @@
   const ACCOUNT_PROJECTION_GET_MESSAGE = "TRACE_ACCOUNT_PROJECTION_GET";
   const ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
   const MAX_PROJECTION_WORK_KEYS = 250;
+  const HIDE_READ_KEYS = ["prefHideReadEnabled", "traceListFoldV1"];
   const TRACE_ACCOUNT_ID_KEY = "traceAccountId";
   const TRACE_API_BASE_STORAGE_KEY = "traceApiBase";
   var currentTraceAuthState = null;
   var confirmedQuickAddEntries = new Map();
+  var addedOnThisPage = new Set();
   var listingActionSurfaceOpener = null;
   var listingActionSurfaceTrigger = null;
   var listingViewportFrame = null;
@@ -1032,7 +1034,8 @@ function traceRefreshPageTokens() {
     btn.setAttribute("data-trace-capacity-blocked", "1");
   }
 
-  function setInlineStatusContent(btn, status) {
+  function setInlineStatusContent(btn, entry) {
+    var status = entryDisplayStatusValue(entry);
     removeWrapChildren(btn);
     var dot = document.createElement("span");
     dot.setAttribute("aria-hidden", "true");
@@ -1040,11 +1043,13 @@ function traceRefreshPageTokens() {
       "width:7px",
       "height:7px",
       "border-radius:999px",
-      "background:" + (STATUS_ACCENT[status] || OVERLAY_TONES.ink3),
+      hasNoStatusYet(entry)
+        ? "box-shadow:inset 0 0 0 1.25px var(--trace-page-secondary)"
+        : "background:" + (STATUS_ACCENT[status] || OVERLAY_TONES.ink3),
       "flex:0 0 auto",
     ].join(";");
     var label = document.createElement("span");
-    label.textContent = statusChoiceLabel(status);
+    label.textContent = entryStatusLabel(entry);
     label.style.cssText = "color:" + OVERLAY_TONES.ink2;
     btn.appendChild(dot);
     btn.appendChild(label);
@@ -1735,8 +1740,12 @@ function traceRefreshPageTokens() {
     };
   }
 
-  function extractTextSummaryFromFfnListingRow(row) {
-    if (!row) return null;
+  function extractTextSummaryFromFfnListingRow(listedRow) {
+    if (!listedRow) return null;
+    var row = listedRow.cloneNode(true);
+    row.querySelectorAll("[" + WRAP_ATTR + "], .z-indent .xgray, .zindent .xgray").forEach(function (el) {
+      el.remove();
+    });
     var desktopSummaryNode = row.querySelector(".z-indent, .zindent");
     if (desktopSummaryNode) {
       var desktopSummary = (desktopSummaryNode.textContent || "")
@@ -1785,15 +1794,21 @@ function traceRefreshPageTokens() {
     };
   }
 
-  var AO3_SAVE_ROW_SELECTOR = 'li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb';
+  var SAVE_ROW_SELECTORS = {
+    ao3: 'li.bookmark.blurb, li.work.blurb, li.work[id^="work_"], .work.blurb',
+    ffn: ".z-list, div.bs.brb",
+  };
 
-  // AO3: read only the tapped row with the collector's own reader, which keeps
-  // series and History visit data. A full-page collect() walks every row and
-  // made a list Add feel slow on iPhone.
-  function readAO3ListingRowItem(anchor, workKey) {
-    var readRow = globalThis.__traceReadAo3ListingRow;
+  // Read only the tapped row with the collector's own reader, which reads more
+  // than the scrapers here do. A full-page collect() walks every row and made a
+  // list Add feel slow on iPhone. The collector runs in its own scope, so it
+  // publishes each reader by name.
+  function readListingRowItem(platform, anchor, workKey) {
+    var readRow = platform === "ffn"
+      ? globalThis.__traceReadFfnListingRow
+      : globalThis.__traceReadAo3ListingRow;
     var workId = workKey ? String(workKey).split(":")[1] : null;
-    var row = anchor && anchor.closest ? anchor.closest(AO3_SAVE_ROW_SELECTOR) : null;
+    var row = anchor && anchor.closest ? anchor.closest(SAVE_ROW_SELECTORS[platform]) : null;
     if (!row || !workId || typeof readRow !== "function") return null;
     try {
       var item = readRow(row, workId);
@@ -1805,30 +1820,11 @@ function traceRefreshPageTokens() {
 
   function scrapeListingItem(platform, anchor, workKey) {
     if (platform === "ao3") {
-      return readAO3ListingRowItem(anchor, workKey) || scrapeAO3ListingRow(anchor);
+      return readListingRowItem(platform, anchor, workKey) || scrapeAO3ListingRow(anchor);
     }
-    var href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : null;
-    if (href) {
-      try {
-        var absUrl = new URL(href, document.baseURI).href;
-        var targetInfo = keyFromAbsoluteUrl(absUrl);
-        if (targetInfo && typeof globalThis.collect === "function") {
-          var collected = globalThis.collect();
-          var items = collected && Array.isArray(collected.items) ? collected.items : [];
-          for (var i = 0; i < items.length; i++) {
-            var item = items[i];
-            if (!item || !item.u) continue;
-            var info = keyFromAbsoluteUrl(item.u);
-            if (info && info.key === targetInfo.key) {
-              return item;
-            }
-          }
-        }
-      } catch (_) {
-      }
+    if (platform === "ffn") {
+      return readListingRowItem(platform, anchor, workKey) || scrapeFFNListingRow(anchor);
     }
-    if (platform === "ao3") return scrapeAO3ListingRow(anchor);
-    if (platform === "ffn") return scrapeFFNListingRow(anchor);
     return null;
   }
 
@@ -2071,12 +2067,14 @@ function traceRefreshPageTokens() {
         status: status,
         readerStatus: readerStatus,
         canonicalReaderStatus: canonicalReaderStatus,
+        statusMark: raw.statusMark === "unset" || raw.statusMark === "unknown" ? raw.statusMark : undefined,
         entryId: typeof raw.entryId === "string" ? raw.entryId : undefined,
         chapters: normalizeChapters(raw.chapters),
         hidden: hidden,
         workMark: normalizeWorkMark(raw.workMark),
         privateContext: normalizePrivateContext(raw.privateContext),
         workStatus: normalizeWorkStatus(raw.workStatus),
+        workStatusProvenance: typeof raw.workStatusProvenance === "string" ? raw.workStatusProvenance : undefined,
         catchupState: normalizeCatchupState(raw.catchupState),
         newChapterCount: normalizeNewChapterCount(raw.newChapterCount),
         rating: normalizeRating(raw.rating),
@@ -2091,13 +2089,7 @@ function traceRefreshPageTokens() {
 
   function chaptersForStatusDisplay(status, chapters) {
     if (!chapters || typeof chapters.current !== "number") return chapters;
-    if (status === "READING" && chapters.current <= 0) {
-      return {
-        current: 1,
-        total: chapters.total == null ? null : chapters.total,
-      };
-    }
-    return chapters;
+    return status === "SAVED" || chapters.current > 0 ? chapters : null;
   }
 
   function chapterSuffix(status, chapters) {
@@ -2142,27 +2134,46 @@ function traceRefreshPageTokens() {
     return null;
   }
 
-  function ffnPublishedChaptersNearAnchor(anchor) {
-    var row = anchor.closest(".z-list") || anchor.parentElement;
-    if (!row) return null;
+  function ffnRowDetails(anchor) {
+    var row = listingRowForAnchor("ffn", anchor) || anchor.parentElement;
+    if (!row) return "";
+    // div.gray: FanFiction.net's phone lists.
     var metaNode = row.querySelector(
-      ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray",
+      ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray, div.gray",
     );
-    var meta = metaNode ? metaNode.textContent || "" : "";
-    var m = meta.replace(/\s+/g, " ").match(/Chapters:\s*(\d+)/i);
+    if (!metaNode) return "";
+    // Without the reading time Trace adds, which can land after "complete".
+    var site = metaNode.cloneNode(true);
+    site.querySelectorAll("[data-trace-pace-estimate]").forEach(function (el) { el.remove(); });
+    return (site.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function ffnPublishedChaptersNearAnchor(anchor) {
+    var m = ffnRowDetails(anchor).match(/Chapters:\s*(\d+)/i);
     if (!m) return null;
     var n = parseInt(m[1], 10);
     return Number.isFinite(n) ? n : null;
   }
 
+  function publishedChaptersNearAnchor(platform, anchor) {
+    if (platform === "ao3") return ao3PublishedChaptersNearAnchor(anchor);
+    if (platform === "ffn") return ffnPublishedChaptersNearAnchor(anchor);
+    return null;
+  }
+
+  function rowSaysComplete(platform, anchor) {
+    if (platform === "ffn") {
+      // Phone lists end ", complete"; the others " - Complete". A character can
+      // be a "Complete Stranger", so it has to stand on its own.
+      return /(?:\s-|,|Status:)\s*complete(?=$|,|\s-\s)/i.test(ffnRowDetails(anchor));
+    }
+    var item = platform === "ao3" ? scrapeAO3ListingRow(anchor) : null;
+    return !!item && item.s === "complete";
+  }
+
   function siteChaptersAheadDelta(platform, anchor, entry) {
     if (!entry || !entry.chapters) return null;
-    var pub =
-      platform === "ao3"
-        ? ao3PublishedChaptersNearAnchor(anchor)
-        : platform === "ffn"
-          ? ffnPublishedChaptersNearAnchor(anchor)
-          : null;
+    var pub = publishedChaptersNearAnchor(platform, anchor);
     if (pub == null) return null;
     var cur = entry.chapters.current;
     var tot = entry.chapters.total;
@@ -2172,6 +2183,21 @@ function traceRefreshPageTokens() {
     );
     if (!(pub > cap)) return null;
     return pub - cap;
+  }
+
+  // Trace may not have heard about a new chapter yet, but the row in front of
+  // the reader shows it. If they've read every chapter Trace knows of, any past
+  // their place is new. Otherwise it takes more than the total Trace has, which
+  // on AO3 is the planned one (90 for "41/90").
+  function rowShowsNewChapters(platform, anchor, entry) {
+    if (!entry || !entry.chapters) return false;
+    if (entryCatchupState(entry) === "UP") {
+      return siteChaptersAheadDelta(platform, anchor, {
+        chapters: { current: entry.chapters.current },
+      }) > 0;
+    }
+    return typeof entry.chapters.total === "number" &&
+      siteChaptersAheadDelta(platform, anchor, entry) > 0;
   }
 
   // Collection and challenge listings link stories as
@@ -2200,14 +2226,14 @@ function traceRefreshPageTokens() {
   function statusDisplay(entry) {
     var status = entryDisplayStatusValue(entry);
     if (!status) return null;
-    var label = LABEL[status] || status;
+    var label = entryStatusLabel(entry);
     var suffix = chapterSuffix(status, entry.chapters);
     return label + suffix;
   }
 
   function statusOnlyDisplay(entry) {
     var status = entryDisplayStatusValue(entry);
-    return status ? statusChoiceLabel(status) : null;
+    return status ? entryStatusLabel(entry) : null;
   }
 
   function alreadySetStatus(error) {
@@ -2261,6 +2287,16 @@ function traceRefreshPageTokens() {
       normalizeCanonicalReaderStatus(entry && entry.canonicalReaderStatus) ||
       normalizeCanonicalReaderStatus(entryStatusValue(entry))
     );
+  }
+
+  // Brought in from an AO3 History and not given a status yet. Trace keeps it
+  // as Saved underneath, and the mark says nobody chose that.
+  function hasNoStatusYet(entry) {
+    return !!(entry && entry.statusMark) && entryDisplayStatusValue(entry) === "SAVED";
+  }
+
+  function entryStatusLabel(entry) {
+    return hasNoStatusYet(entry) ? "No status yet" : statusChoiceLabel(entryDisplayStatusValue(entry));
   }
 
   function statusChoiceLabel(status) {
@@ -2340,7 +2376,7 @@ function traceRefreshPageTokens() {
     }
     var status = entryDisplayStatusValue(entry);
     if (!status) return lensHeadline(entry);
-    var parts = [statusChoiceLabel(status) + progressClause(status, entry.chapters)];
+    var parts = [entryStatusLabel(entry) + progressClause(status, entry.chapters)];
     var count = newChapterCountValue(entry);
     if (count > 0) parts.push(newChaptersSpoken(count));
     var mark = entry.workMark;
@@ -2359,7 +2395,8 @@ function traceRefreshPageTokens() {
   function catchupLabel(entry) {
     var newChapters = newChaptersDisplay(entry, false);
     if (newChapters) return newChapters;
-    if (entryCatchupState(entry) === "UP") return "Caught up";
+    // Beside a Finished story, "Caught up" reads as a second status.
+    if (entryCatchupState(entry) === "UP" && entryDisplayStatusValue(entry) !== "FINISHED") return "Caught up";
     return null;
   }
 
@@ -2387,7 +2424,29 @@ function traceRefreshPageTokens() {
     };
   }
 
+  // Reading a complete story to its last chapter finishes it; one still going
+  // is Caught up. The row can know better than Trace, unless the reader has
+  // said themselves whether the story is complete.
+  function markReadStatus(entry, chapter, platform, anchor) {
+    var published = publishedChaptersNearAnchor(platform, anchor);
+    if (published != null && published > chapter) return "CAUGHT_UP";
+    var complete = entry.workStatus === "complete" ||
+      (entry.workStatusProvenance !== "override" && published === chapter && rowSaysComplete(platform, anchor));
+    return complete ? "FINISHED" : "CAUGHT_UP";
+  }
+
+  // The place Trace saved with a status: Finished moves it to the last chapter.
+  function takeSavedPlace(entry, response) {
+    var saved = normalizeOverlayEntry(response && response.command && response.command.entry);
+    if (!saved || !saved.entryId || saved.entryId !== entry.entryId) return;
+    entry.chapters = saved.chapters;
+    entry.catchupState = saved.catchupState;
+    entry.newChapterCount = saved.newChapterCount;
+  }
+
   function readerStatusProgressPatch(entry, nextStatus) {
+    // Picking Reading for a story with no status yet doesn't say which chapter.
+    if (hasNoStatusYet(entry)) return null;
     var currentStatus = entryDisplayStatusValue(entry);
     var chapters = entry && entry.chapters;
     if (
@@ -2565,7 +2624,7 @@ function traceRefreshPageTokens() {
     surface.appendChild(wrap);
   }
 
-  function appendCatchupAction(surface, entry, workKey, rerender, refreshSurface) {
+  function appendCatchupAction(surface, entry, workKey, rerender, refreshSurface, platform, anchor) {
     if (!entry || !entry.entryId) return;
     var patch = catchupProgressPatch(entry);
     if (!patch) return;
@@ -2584,6 +2643,12 @@ function traceRefreshPageTokens() {
       event.preventDefault();
       event.stopPropagation();
       if (listingMutationBlocked(button)) return;
+      var status = markReadStatus(entry, patch.chapters.current, platform, anchor);
+      if (asksWhenRead(entry, workKey, status)) {
+        // Just added: Finished asks when it was read, then goes to the last chapter too.
+        button.closest("[" + ACTION_SURFACE_ATTR + "]").querySelector("[data-trace-status-choice='" + status + "']").click();
+        return;
+      }
       setListingControlPending(button, true, "Saving reading progress.");
       button.disabled = true;
       button.textContent = "Saving…";
@@ -2593,7 +2658,7 @@ function traceRefreshPageTokens() {
           payload: {
             workKey: workKey,
             entryId: entry.entryId,
-            patch: { status: "CAUGHT_UP", progress: patch.progress },
+            patch: { status: status, progress: patch.progress },
           },
         },
         function (response) {
@@ -2604,9 +2669,9 @@ function traceRefreshPageTokens() {
             return;
           }
           entry.chapters = patch.chapters;
-          entry.status = legacyReaderStatus("CAUGHT_UP");
-          entry.readerStatus = legacyReaderStatus("CAUGHT_UP");
-          entry.canonicalReaderStatus = "CAUGHT_UP";
+          entry.status = legacyReaderStatus(status);
+          entry.readerStatus = legacyReaderStatus(status);
+          entry.canonicalReaderStatus = status;
           entry.catchupState = "UP";
           entry.newChapterCount = 0;
           setListingControlPending(button, false, "Reading progress saved.");
@@ -3193,8 +3258,11 @@ function traceRefreshPageTokens() {
     );
     var when = surfaceReadWhenText(entry);
     // A Saved story Trace saw opened: "Opened chapter 1 · today", never "Not started".
-    var opened = !placed && status === "SAVED" && when ? "Opened chapter 1 · " + when : null;
-    if (!placed && !opened) return null;
+    var opened = !placed && status === "SAVED" && when
+      ? (hasNoStatusYet(entry) ? "Last opened on AO3 " : "Opened chapter 1 · ") + when
+      : null;
+    var read = when && !opened;
+    if (!placed && !opened && !read) return null;
     var percent = null;
     if (placed && typeof chapters.total === "number" && chapters.total > 0) {
       percent = Math.max(0, Math.min(100, Math.round((chapters.current / chapters.total) * 100)));
@@ -3230,10 +3298,10 @@ function traceRefreshPageTokens() {
     side.className = "pct";
     side.style.cssText = "font:" + (entryShowsNewChapters(entry) ? "500" : "400") + " calc(13px*var(--trace-page-scale,1))/1.2 " + OVERLAY_TONES.font + ";color:" + (entryShowsNewChapters(entry) ? OVERLAY_TONES.ink : OVERLAY_TONES.ink3) + ";text-align:right;font-variant-numeric:tabular-nums";
     var catchup = catchupLabel(entry);
-    side.textContent = catchup || (percent == null ? "" : percent + "%");
+    side.textContent = catchup || (percent == null || status === "FINISHED" ? "" : percent + "%");
     if (side.textContent) top.appendChild(side);
-    position.appendChild(top);
-    if (placed && when) {
+    if (placed || opened) position.appendChild(top);
+    if (read) {
       var lastRead = document.createElement("div");
       lastRead.className = "when";
       lastRead.setAttribute("data-trace-action-last-read", "1");
@@ -3614,6 +3682,7 @@ function traceRefreshPageTokens() {
         if (statusPatch && statusPatch.chapters) {
           entry.chapters = statusPatch.chapters;
         }
+        takeSavedPlace(entry, response);
         if (readEarlier) delete entry.lastReadAt;
         delete listingAskWhenRead[workKey];
         delete entry.__traceStatusPending;
@@ -3681,15 +3750,21 @@ function traceRefreshPageTokens() {
       row.setAttribute("aria-describedby", "trace-listing-status-error");
     }
     row.style.cssText = "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px";
+    // Once a pick is saved, the story has a status.
+    var redraw = function () {
+      if (!entry.__traceStatusPending && !entry.__traceStatusError) delete entry.statusMark;
+      rerender();
+    };
     MANAGEMENT_STATUS_CHOICES.forEach(function (status) {
       var choice = document.createElement("button");
       choice.type = "button";
       choice.setAttribute("data-trace-status-choice", status);
       choice.disabled = entry.__traceStatusPending === true;
-      var selected = entryDisplayStatusValue(entry) === status;
+      var chosen = hasNoStatusYet(entry) ? null : entryDisplayStatusValue(entry);
+      var selected = chosen === status;
       choice.setAttribute("role", "radio");
       choice.setAttribute("aria-checked", selected ? "true" : "false");
-      choice.tabIndex = selected || (!entryDisplayStatusValue(entry) && status === MANAGEMENT_STATUS_CHOICES[0]) ? 0 : -1;
+      choice.tabIndex = selected || (!chosen && status === MANAGEMENT_STATUS_CHOICES[0]) ? 0 : -1;
       if (selected) choice.setAttribute("data-trace-status-selected", "1");
       choice.style.cssText = statusChoiceStyle(status, selected);
       var dot = document.createElement("span");
@@ -3702,7 +3777,7 @@ function traceRefreshPageTokens() {
       ].join(";");
       choice.appendChild(dot);
       choice.appendChild(document.createTextNode(statusControlChoiceLabel(status)));
-      bindStatusChoice(choice, entry, workKey, status, rerender, refreshSurface);
+      bindStatusChoice(choice, entry, workKey, status, redraw, refreshSurface);
       row.appendChild(choice);
     });
     row.addEventListener("keydown", function (event) {
@@ -3883,14 +3958,14 @@ function traceRefreshPageTokens() {
     var status = entryDisplayStatusValue(entry);
     appendStatusControls(body, entry, workKey, rerender, showActions, refreshSurface);
     if (status && (!showActions || !(entry && entry.entryId))) {
-      body.appendChild(surfaceRowEl("Reading status", statusChoiceLabel(status), false));
+      body.appendChild(surfaceRowEl("Reading status", entryStatusLabel(entry), false));
     }
     var position = status ? surfacePositionBlock(entry) : null;
     if (position) {
-      appendCatchupAction(position, entry, workKey, rerender, refreshSurface);
+      appendCatchupAction(position, entry, workKey, rerender, refreshSurface, platform, anchor);
       body.appendChild(position);
     } else {
-      appendCatchupAction(body, entry, workKey, rerender, refreshSurface);
+      appendCatchupAction(body, entry, workKey, rerender, refreshSurface, platform, anchor);
     }
     appendWorkMarkSurface(body, entry);
     appendPrivateContextRows(body, entry, workKey);
@@ -3998,7 +4073,7 @@ function traceRefreshPageTokens() {
         "width:7px",
         "height:7px",
         "border-radius:999px",
-        "background:" + dotColor,
+        hasNoStatusYet(entry) ? "box-shadow:inset 0 0 0 1.25px var(--trace-page-secondary)" : "background:" + dotColor,
         "flex:0 0 auto",
       ].join(";");
       btn.appendChild(dot);
@@ -4707,7 +4782,7 @@ function traceRefreshPageTokens() {
               "white-space:nowrap",
               "vertical-align:middle",
             ].join(";");
-            setInlineStatusContent(btn, entryDisplayStatusValue(confirmedEntry) || "SAVED");
+            setInlineStatusContent(btn, confirmedEntry);
             btn.title = "In your Library";
             btn.disabled = true;
             scheduleRun(250);
@@ -4882,28 +4957,35 @@ function traceRefreshPageTokens() {
     };
   }
 
-  // "Fold what I've read" and time at your pace live in trace-reading.js.
-  // It folds rows with the same code as Hide. Lists work the same without it.
-  function applyReadingListExtras(rows) {
+  // Hide stories I've read replaced "Fold what I've read". A reader who had
+  // folding on keeps it on until they change the new setting.
+  function hideReadOn(preferences) {
+    if (!preferences) return false;
+    if (typeof preferences.prefHideReadEnabled === "boolean") return preferences.prefHideReadEnabled;
+    return !!(preferences.traceListFoldV1 && preferences.traceListFoldV1.on === true);
+  }
+
+  // Hiding stories you've read and time at your pace live in trace-reading.js.
+  // Lists work the same without it.
+  function applyReadingListExtras(rows, hideRead, estimates) {
     var reading = globalThis.TraceReading;
-    if (!reading || typeof reading.applyListFold !== "function") return;
+    if (!reading || typeof reading.applyList !== "function") return;
     try {
-      reading.applyListFold(rows, {
-        collapse: collapseListingRow,
-        restore: restoreListingRow,
+      reading.applyList(rows, {
+        hideRead: hideRead === true,
+        estimates: estimates !== false,
         status: entryDisplayStatusValue,
-        rating: entryRatingValue,
       });
     } catch {
     }
   }
 
-  function decorate(entries, workPreferences, showQuickAdd) {
-    const anchors = document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]');
-    const decoratedKeys = new Set();
-    const decoratedRows = new WeakSet();
-    const readingRows = [];
-    for (const a of anchors) {
+  // Each story on the page once: its link, its row, and which story it is.
+  function listedWorks() {
+    const works = [];
+    const keys = new Set();
+    const rows = new WeakSet();
+    for (const a of document.querySelectorAll('a[href*="/works/"], a[href*="/s/"]')) {
       if (a.hasAttribute(ATTR)) continue;
       const href = a.getAttribute("href");
       if (!href) continue;
@@ -4916,21 +4998,53 @@ function traceRefreshPageTokens() {
       const info = keyFromAbsoluteUrl(absUrl);
       if (!info) continue;
       if (!isDecoratableWorkLink(absUrl, info)) continue;
-      if (decoratedKeys.has(info.key)) continue;
+      if (keys.has(info.key)) continue;
+      const row = listingRowForAnchor(info.platform, a);
+      if (row) {
+        if (rows.has(row)) continue;
+        rows.add(row);
+      }
+      keys.add(info.key);
+      works.push({ anchor: a, info: info, row: row });
+    }
+    return works;
+  }
 
+  function readingRow(work, entry) {
+    return {
+      row: work.row,
+      entry: entry,
+      workKey: work.info.key,
+      platform: work.info.platform,
+      newChapters: entryShowsNewChapters(entry) ||
+        rowShowsNewChapters(work.info.platform, work.anchor, entry),
+      changedHere: addedOnThisPage.has(work.info.key),
+    };
+  }
+
+  // For lists without Trace's badges: only what hiding read stories needs.
+  // Hide has no line of its own there, so a hidden story counts like any other.
+  function readingRowsWithoutBadges(entries) {
+    return listedWorks().filter(function (work) { return work.row; }).map(function (work) {
+      var entry = normalizeOverlayEntry(entries[work.info.key]);
+      if (entry) entry.hidden = false;
+      return readingRow(work, entry);
+    });
+  }
+
+  function decorate(entries, workPreferences, showQuickAdd, hideRead) {
+    const readingRows = [];
+    for (const work of listedWorks()) {
+      const a = work.anchor;
+      const info = work.info;
+      const listingRow = work.row;
       const entry = normalizeOverlayEntry(
         entries[info.key],
         workPreferences[info.key],
       );
 
       var placement = listingPlacementForAnchor(info, a);
-      var listingRow = listingRowForAnchor(info.platform, a);
-      if (listingRow) {
-        if (decoratedRows.has(listingRow)) continue;
-        decoratedRows.add(listingRow);
-        removeExistingTraceWrapsInRow(listingRow);
-      }
-      decoratedKeys.add(info.key);
+      if (listingRow) removeExistingTraceWrapsInRow(listingRow);
       if (entry && entry.hidden && listingRow) {
         placement = {
           kind: "hidden-placeholder",
@@ -4971,17 +5085,9 @@ function traceRefreshPageTokens() {
       if (entry && entry.hidden && listingRow) {
         collapseListingRow(listingRow, wrap);
       }
-      if (listingRow) {
-        readingRows.push({
-          row: listingRow,
-          entry: entry,
-          workKey: info.key,
-          platform: info.platform,
-          title: (a.textContent || "").trim(),
-        });
-      }
+      if (listingRow) readingRows.push(readingRow(work, entry));
     }
-    applyReadingListExtras(readingRows);
+    applyReadingListExtras(readingRows, hideRead);
   }
 
   function visibleWorkKeys() {
@@ -5088,11 +5194,13 @@ function traceRefreshPageTokens() {
       return;
     }
     renderConnectNotice(res && res.traceAuthState, hasAuth);
+    var entries = entriesWithConfirmedQuickAdds((cache && cache.entries) || {});
+    var hideRead = hideReadOn(res);
     if (res && res.prefLibraryInlayEnabled === false) {
       clearBadges();
+      applyReadingListExtras(hideRead ? readingRowsWithoutBadges(entries) : [], hideRead, false);
       return;
     }
-    var entries = entriesWithConfirmedQuickAdds((cache && cache.entries) || {});
     var workPreferences = (cache && cache.workPreferences) || {};
     var showQuickAdd =
       authStateAllowsActions(res && res.traceAuthState, hasAuth) &&
@@ -5106,9 +5214,10 @@ function traceRefreshPageTokens() {
       !showQuickAdd
     ) {
       if (openSurfaceKey) closeListingActionSurface();
+      applyReadingListExtras([], false, false);
       return;
     }
-    decorate(entries, workPreferences, showQuickAdd);
+    decorate(entries, workPreferences, showQuickAdd, hideRead);
     if (openSurfaceKey && !reopenActionSurface(openSurfaceKey, true)) {
       closeListingActionSurface();
     }
@@ -5116,6 +5225,7 @@ function traceRefreshPageTokens() {
   }
 
   function rememberConfirmedQuickAdd(workKey, entry) {
+    addedOnThisPage.add(workKey);
     confirmedQuickAddEntries.delete(workKey);
     confirmedQuickAddEntries.set(workKey, entry);
     while (confirmedQuickAddEntries.size > MAX_PROJECTION_WORK_KEYS) {
@@ -5166,7 +5276,7 @@ function traceRefreshPageTokens() {
     renderPageOnlyAccess();
     try {
       if (KERNEL_SESSION_ACTIVE) {
-        ext.storage.local.get(["prefLibraryInlayEnabled"], function (preferences) {
+        ext.storage.local.get(["prefLibraryInlayEnabled", ...HIDE_READ_KEYS], function (preferences) {
           if (ext.runtime.lastError) return;
           ext.runtime.sendMessage(
             {
@@ -5190,8 +5300,7 @@ function traceRefreshPageTokens() {
                 );
               }
               renderProjection({
-                prefLibraryInlayEnabled:
-                  preferences && preferences.prefLibraryInlayEnabled,
+                ...preferences,
                 traceAuthState: snapshot,
                 authToken: snapshot.state === "connected" ? "kernel-session" : null,
               }, response.projection);
@@ -5204,6 +5313,7 @@ function traceRefreshPageTokens() {
         [
           "libraryOverlayCache",
           "prefLibraryInlayEnabled",
+          ...HIDE_READ_KEYS,
           "authToken",
           "traceAuthState",
           TRACE_ACCOUNT_ID_KEY,
@@ -5265,6 +5375,7 @@ function traceRefreshPageTokens() {
             !changes.libraryOverlayCache &&
             !changes[ACCOUNT_PROJECTION_REVISION_KEY] &&
             !changes.prefLibraryInlayEnabled &&
+            !changes.prefHideReadEnabled &&
             !changes.traceAuthState &&
             !changes.authToken &&
             !changes[TRACE_ACCOUNT_ID_KEY] &&

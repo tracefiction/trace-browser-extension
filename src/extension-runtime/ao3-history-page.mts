@@ -183,11 +183,9 @@ function readRow(row: string, startTag: string, viewed: string): HistoryWork | "
     return "unreadable";
   }
   const later = /\(Marked for Later\.\)/i.test(viewed);
-  const visits = later
-    ? null
-    : /\bVisited once\b/i.test(viewed)
-      ? 1
-      : wholeNumber(/\bVisited\s+([\d,]+)\s+times?\b/i.exec(viewed)?.[1] ?? "");
+  const visits = /\bVisited once\b/i.test(viewed)
+    ? 1
+    : wholeNumber(/\bVisited\s+([\d,]+)\s+times?\b/i.exec(viewed)?.[1] ?? "");
   const words = wholeNumber(plainText(elements(row, "dd", ["words"], 1)[0] ?? "", 40));
   const chapters = plainText(elements(row, "dd", ["chapters"], 1)[0] ?? "", 40).replace(/\s+/g, "");
   const tagList = elements(row, "ul", ["tags", "commas"], 1)[0] ?? "";
@@ -204,6 +202,7 @@ function readRow(row: string, startTag: string, viewed: string): HistoryWork | "
     summary: plainText(elements(row, "blockquote", ["summary"], 1)[0] ?? "", 4_000),
     words,
     chapters: /^\d+\/(?:\d+|\?)$/.test(chapters) ? chapters : null,
+    // Marking a work resets AO3's day to when it was marked. Its count stays.
     lastVisited: later ? null : visitDay(viewed),
     visits: visits !== null && visits > 0 ? visits : null,
     later,

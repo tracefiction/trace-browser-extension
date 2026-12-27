@@ -567,3 +567,41 @@ for (const candidate of [false, true]) {
   }
   }
 }
+
+test("the iPhone gets when the read of the History began and whether it was whole", async () => {
+  const { historyParts, NativeHistoryHandoffProducer } = await import("../../.trace-build/extension-runtime/native-history-handoff.mjs");
+  const { factory, database } = await seededDatabase();
+  const handoffID = "00000000-0000-4000-8000-000000000099";
+  const expiresAtMs = Date.now() + 1_800_000;
+  let staged;
+  const runtime = {
+    id: runtimeId, onMessage: { addListener() {} },
+    async getPlatformInfo() { return { os: "ios" }; },
+    async sendNativeMessage(...args) {
+      const message = args.find((value) => value && typeof value === "object");
+      const answer = { type: message.type, ok: true, protocolVersion: 1, handoffID, expiresAtMs };
+      if (message.type === "TRACE_IOS_AUTH_TOKEN_REQUEST") return { ok: true, credential: "private-token", credentialKind: "device_session", sessionId: handoffID, expiresAt: "2030-01-01T00:00:00Z" };
+      if (message.type === "TRACE_IOS_HISTORY_PREPARE") return { ...answer, state: "prepared", maximumPartBytes: 393_216, maximumParts: 128, maximumItems: 25_000 };
+      if (message.type === "TRACE_IOS_HISTORY_STAGE") { staged = JSON.parse(Buffer.from(message.partBase64, "base64")); return { ...answer, state: "ready_to_open" }; }
+      return { ok: false };
+    },
+  };
+  const apiBase = "https://development.example.test";
+  const controller = installSessionRuntime({
+    mode: "kernel", runtime, nativeImportHandoff: true,
+    nativeHistoryHandoff: new NativeHistoryHandoffProducer({ runtime, mode: "promise", apiOrigin: apiBase, randomID: () => handoffID }),
+    tabs: { async query() { return []; }, async create() { return { id: 2 }; }, async sendMessage() { return null; } },
+    alarms: { async clear() { return true; } }, storageArea: new StorageArea(),
+    databaseFactory: factory, privateDatabase: database, storageMode: "promise",
+    fetch: async () => new Response(JSON.stringify({ account_id: "account-a" }), { status: 200 }),
+    apiBase, webOrigin, randomId: () => "id",
+  });
+  await controller.start();
+  const works = [{ id: "99800001", title: "Sample work", authors: [], fandoms: [], tags: [], summary: "", words: 10, chapters: "1/1",
+    lastVisited: "2026-10-01", visits: 1, later: false }];
+  const result = await controller.handOffHistory((read) => historyParts(works, "2026-10-27T12:00:00.000Z", read),
+    { complete: false, since: null, through: null, deleted: 0, unreadable: 0, started: "2026-10-26T12:00:00.000Z" });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(staged.at, "2026-10-27T12:00:00.000Z");
+  assert.deepEqual([staged.items[0].rs, staged.items[0].rc], ["2026-10-26T12:00:00.000Z", false]);
+});

@@ -52,7 +52,7 @@ export class MetadataContributionApi implements MetadataContributionApiPort {
     if (response === null) {
       return { kind: "success", value: { kind: "unavailable" } };
     }
-    if (response.status === 401 || response.status === 403) {
+    if ([401, 403, 410].includes(response.status)) {
       return { kind: "auth_rejected" };
     }
     if (response.status === 400) {

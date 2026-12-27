@@ -1703,7 +1703,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   const without = createPopupHarness(KEEP_A_COPY_CONNECTED);
   await flush();
   assert.equal(without.document.getElementById("popup-keep-a-copy-row").hidden, true);
-  assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 4 on");
+  assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
 
   const h = createPopupHarness({
     ...KEEP_A_COPY_CONNECTED,
@@ -1716,7 +1716,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(row.querySelector("strong").textContent, "Keep a Copy");
   assert.equal(input.checked, false);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace");
-  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
   assert.equal(h.messages.some((message) => message.type === "KEEP_A_COPY_VIEW"), false);
   assert.equal(h.permissionRequests.length, 0, "opening the popup asks for nothing");
 
@@ -1725,7 +1725,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(h.store.prefKeepACopyEnabled, true);
   assert.equal(h.store.keepACopyWantedAt, null);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "3 of 4 stories · last copy 14:02");
-  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 5 on");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 6 on");
 });
 
 test("Keep a Copy asks Firefox only for downloads", async () => {
@@ -1757,7 +1757,7 @@ test("Keep a Copy stays off when the browser's question is declined", async () =
     assert.equal(h.store.keepACopyWantedAt, null);
     assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent,
       "Keep a Copy needs your browser’s permission to save downloads. Turn it on again to allow it.");
-    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
   }
 });
 
@@ -1881,7 +1881,7 @@ test("Keep a Copy is hidden until the server turns it on, and on Firefox for And
   });
   await flush();
   assert.equal(serverOff.document.getElementById("popup-keep-a-copy-row").hidden, true);
-  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 4 on");
+  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
 
   const android = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, platformOs: "android", keepACopy: view });
   await flush();
@@ -1952,7 +1952,7 @@ test("connected popup shows summary, preferences and import", async () => {
   assert.equal(preferences.open, false);
   assert.equal(
     h.document.getElementById("popup-preferences-count").textContent,
-    "2 of 4 on",
+    "2 of 5 on",
   );
   assert.equal(h.document.getElementById("pref-auto-track").checked, false);
   assert.equal(h.document.getElementById("pref-library-inlay").checked, true);
@@ -3216,6 +3216,7 @@ test("popup shows controls and saves toggle changes", async () => {
   const localSection = h.document.getElementById("popup-local-settings");
   const auto = h.document.getElementById("pref-auto-track");
   const inlay = h.document.getElementById("pref-library-inlay");
+  const hideRead = h.document.getElementById("pref-hide-read");
   const savedFilters = h.document.getElementById("pref-ao3-saved-filters");
   const metadata = h.document.getElementById("pref-metadata-improve");
 
@@ -3226,6 +3227,8 @@ test("popup shows controls and saves toggle changes", async () => {
   assert.match(localSection.textContent, /Saved filters on AO3/i);
   assert.equal(auto.checked, false);
   assert.equal(inlay.checked, true);
+  assert.equal(hideRead.checked, false, "off until the reader turns it on");
+  assert.match(hideRead.closest("label").textContent, /Hide stories I’ve read\s+Leaves finished and dropped stories out of AO3 and FanFiction\.net lists/);
   assert.equal(savedFilters.checked, false);
   assert.equal(metadata.checked, true);
 
@@ -3233,6 +3236,8 @@ test("popup shows controls and saves toggle changes", async () => {
   auto.dispatchEvent(new h.window.Event("change", { bubbles: true }));
   inlay.checked = false;
   inlay.dispatchEvent(new h.window.Event("change", { bubbles: true }));
+  hideRead.checked = true;
+  hideRead.dispatchEvent(new h.window.Event("change", { bubbles: true }));
   savedFilters.checked = true;
   savedFilters.dispatchEvent(new h.window.Event("change", { bubbles: true }));
   metadata.checked = false;
@@ -3240,6 +3245,7 @@ test("popup shows controls and saves toggle changes", async () => {
 
   assert.equal(h.store.prefAutoTrackEnabled, true);
   assert.equal(h.store.prefLibraryInlayEnabled, false);
+  assert.equal(h.store.prefHideReadEnabled, true);
   assert.equal(h.store.prefAo3SavedFiltersEnabled, true);
   assert.equal(h.store.prefMetadataImproveEnabled, false);
 });
@@ -3544,6 +3550,36 @@ test("auto-save-off quick save sends once and auto-save toggle persists", async 
   assert.equal(h.document.getElementById("pref-auto-track").checked, true);
 });
 
+test("popup says No status yet and picks nothing", async () => {
+  for (const [index, status, label] of [[0, "SAVED", "Saved"], [1, "READING", "Reading"]]) {
+    const h = createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
+      earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
+      storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 5000 } },
+      sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true },
+      popupState: { ok: true, authState: { state: "connected" }, firstSaveSeen: true,
+        activeTab: { kind: "supported_story", site: "ao3", canImport: true },
+        activeWork: { status: "saved", entry: { entryId: "00000000-0000-4000-8000-000000000123",
+          status: "PLANNING", canonicalReaderStatus: "SAVED", statusMark: "unset", chapters: { current: 0, total: 12 } } },
+        autoTrackEnabled: true } });
+    for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+    const control = h.document.getElementById("popup-earned-status-control");
+    assert.equal(control.textContent, "No status yet");
+    assert.equal(control.getAttribute("aria-label"), "Reading status: No status yet");
+    assert.equal(control.querySelector(".popup-earned-record-dot").dataset.status, "UNSET");
+    control.click();
+    const items = [...h.document.querySelectorAll("#popup-earned-status-menu button")];
+    assert.equal(items.some((item) => item.getAttribute("aria-checked") === "true"), false);
+    assert.deepEqual(items.map((item) => item.tabIndex), [0, -1, -1, -1, -1, -1]);
+    items[index].click();
+    for (let attempt = 0; attempt < 4; attempt += 1) await flush();
+    const { message } = h.tabMessages.find((sent) => sent.message.type === "TRACE_POPUP_SET_READER_STATUS");
+    assert.equal(message.status, status);
+    assert.equal(message.entry.chapters, undefined, "no chapter was given");
+    assert.equal(control.getAttribute("aria-label"), `Reading status: ${label}`);
+    assert.equal(h.document.getElementById("popup-earned-progress").hidden, true);
+  }
+});
+
 test("status menu and Settings work without direct tab access", async () => {
   const h = createPopupHarness({ sessionMode: "kernel", directTabUnavailable: true, promiseRuntime: true,
     earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
@@ -3606,6 +3642,25 @@ async function pickPopupStatus(h, label) {
   for (let attempt = 0; attempt < 4; attempt += 1) await flush();
   return menu;
 }
+
+test("popup shows the last chapter after Finished", async () => {
+  const h = askingPopup(false);
+  h.popupState.activeWork.entry.chapters = { current: 12, total: 80 };
+  for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+  h.document.getElementById("popup-earned-status-control").click();
+  [...h.document.querySelectorAll("#popup-earned-status-menu button")]
+    .find((item) => item.textContent.replace("✓", "") === "Finished").click();
+  // What Trace has saved by the time the popup asks again.
+  const { entry } = h.popupState.activeWork;
+  h.popupState.activeWork = { status: "saved", entry: { ...entry,
+    status: "COMPLETED", canonicalReaderStatus: "FINISHED", chapters: { current: 80, total: 80 } } };
+  for (let attempt = 0; attempt < 12; attempt += 1) await flush();
+
+  const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.entry.chapters)), { current: 12, total: 80 });
+  assert.equal(h.document.getElementById("popup-earned-status-control").getAttribute("aria-label"), "Reading status: Finished");
+  assert.equal(h.document.getElementById("popup-earned-progress").textContent, "Chapter 80 of 80");
+});
 
 test("popup menu asks when it was read before Finished", async () => {
   const h = askingPopup(true);

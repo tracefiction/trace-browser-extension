@@ -223,6 +223,7 @@ export function libraryMutationCommandFromMessage(
         ...(answer === undefined ? {} : { readEarlier: answer }),
         ...(progress === undefined ? {} : { progress }),
       }),
+      ...(payload.onlyFromStart === true ? { onlyFromStart: true as const } : {}),
     });
   }
   if (message.type !== "TRACE_PATCH_LIBRARY_ENTRY") return null;

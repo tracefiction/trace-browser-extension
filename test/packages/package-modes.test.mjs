@@ -79,6 +79,12 @@ function assertStoreText() {
     );
     assert.ok(name.length > 0 && name.length <= nameLimit, `${root} name is ${name.length} characters`);
   }
+  const chrome = manifest(path.join(ROOT, "dist", "chrome"));
+  assert.equal(chrome.name, "Trace: Fanfiction Reading Tracker for AO3 and FanFiction.net");
+  assert.equal(chrome.short_name, "Trace");
+  assert.equal(chrome.action.default_title, "Trace");
+  assert.equal(manifest(RESOURCES).name, "Trace");
+  assert.equal(manifest(path.join(ROOT, "dist", "firefox")).name, "Trace");
   const messages = JSON.parse(
     fs.readFileSync(path.join(RESOURCES, "_locales", "en", "messages.json"), "utf8"),
   );

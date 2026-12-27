@@ -606,7 +606,9 @@ function stripTraceUiFromClone(el) {
       "[data-trace-finish-recovery]",
       "[data-trace-finish-toast]",
       "[data-trace-capacity-notice]",
-      "[data-trace-saved-note]"
+      "[data-trace-saved-note]",
+      "[data-trace-library-overlay-wrap]",
+      "[data-trace-pace-estimate]"
     ].join(",")
   )) {
     node.remove();
@@ -1227,9 +1229,14 @@ function mergeStoryOverlayEntries(cachedEntry, optimisticEntry, cacheSyncVersion
         (equalChapterCacheTime == null ||
           equalChapterOptimisticTime > equalChapterCacheTime);
     }
-  } else if (optimisticCurrent != null && cachedCurrent == null) {
+  } else if (
+    optimisticCurrent != null &&
+    cachedCurrent == null &&
+    (optimisticCurrent > 0 || !entryStatus(cachedEntry) || entryStatus(cachedEntry) === "SAVED")
+  ) {
     optimisticIsFresher = true;
-  } else if (optimisticCurrent === cachedCurrent) {
+  } else if (cachedCurrent == null) {
+    // Trace sends no chapter for a story that's at 0 and isn't Saved.
     var cacheTime = storyEntrySyncTime(cacheSyncVersion);
     var optimisticTime = storyEntrySyncTime(optimisticEntry.__traceSyncVersion);
     optimisticIsFresher =
@@ -2651,10 +2658,6 @@ function parseFFNMetaMobile(text, html) {
     if (m) out.upd = m[1].trim();
   }
 
-  if (/Status:\s*Complete\b/i.test(meta) || /\s-\sComplete\b/i.test(meta)) {
-    out.cmp = "complete";
-  }
-
   if (looksLikeFFNCommaSeparatedMeta(meta)) {
     out.chars = commaStyle.chars;
     out.rels = commaStyle.rels;
@@ -2757,67 +2760,79 @@ function canonicalFFN(href) {
   return `https://www.fanfiction.net${path}`;
 }
 
+function ffnMobileListFandom() {
+  const isAuthorPage = /\/u\/\d+(?:\/|$)/.test(location.pathname || "");
+  return isAuthorPage ? null : extractFFNFandomMobile() || extractFFNFandom() || null;
+}
+
+// A phone row's line without the fandom it starts with where a list mixes
+// them (an author's page, a search): "Pride and Prejudice, T, English, …".
+function ffnMobileRowFacts(meta) {
+  const tokens = splitFFNCommaMetaTokens(meta);
+  const isRating = (token) => /^(?:Rated:\s*)?(?:Fiction\s*)?(?:K\+?|T|MA?)$/.test(token || "");
+  // "K" is a fandom too, so the rating is the last of them in a row.
+  const at = tokens.findIndex((token, i) => isRating(token) && !isRating(tokens[i + 1]));
+  return at > 0
+    ? { facts: tokens.slice(at).join(", "), ownFandom: true }
+    : { facts: meta, ownFandom: false };
+}
+
+function ffnMobileListingItem(listedRow, listFandom) {
+  const row = stripTraceUiFromClone(listedRow);
+  const titleA = one(row, 'a[href*="/s/"]');
+  if (!titleA) return null;
+
+  const href = titleA.getAttribute("href") || "";
+  if (!/\/s\/\d+/.test(href)) return null;
+
+  const title = (titleA.textContent || "").trim();
+  const authorA = one(row, 'a[href*="/u/"]');
+  const author = txt(authorA);
+
+  const gray = one(row, "div.gray");
+  const { facts, ownFandom } = ffnMobileRowFacts(txt(gray) || "");
+  const metaHtml = gray ? gray.innerHTML || "" : "";
+  const p = parseFFNMobileListingMeta(facts, metaHtml);
+  const fandom = ownFandom ? null : listFandom;
+  const summary = extractMobileRowSummary(row, authorA, gray);
+  const revA = one(row, 'a[href*="/r/"]');
+  const rev = count(txt(revA));
+
+  const chapters = ffnImportChapters(1, p.chn ?? null);
+
+  return {
+    src: "ffn",
+    ctx: "listing",
+    u: canonicalFFN(href)?.split("#")[0],
+    t: title,
+    a: author,
+    sm: summary,
+    w: p.w ?? null,
+    chn: chapters.chn,
+    cht: chapters.cht,
+    l: p.l ?? null,
+    upd: p.upd ?? null,
+    pub: p.pub ?? null,
+    rev: rev ?? p.rev ?? null,
+    fav: p.fav ?? null,
+    fol: p.fol ?? null,
+    gen: normalizeGenre(p.gen) ?? null,
+    cmp: p.cmp ?? null,
+    fms: fandom ? [fandom] : [],
+    chars: p.chars ?? [],
+    rels: p.rels ?? [],
+    ra: p.rels ?? [],
+    r: p.r ?? null
+  };
+}
+
 function collectFFNListingsMobile() {
   const root = one(document, "#content") || document;
   const rows = qsa(root, "div.bs.brb");
   if (!rows.length) return [];
 
-  const isAuthorPage = /\/u\/\d+(?:\/|$)/.test(location.pathname || "");
-  const fandom = isAuthorPage
-    ? null
-    : extractFFNFandomMobile() || extractFFNFandom() || null;
-  const items = [];
-
-  for (const row of rows) {
-    const storyLinks = qsa(row, 'a[href*="/s/"]');
-    const titleA = storyLinks[0] || null;
-    if (!titleA) continue;
-
-    const href = titleA.getAttribute("href") || "";
-    const idm = href.match(/\/s\/(\d+)/);
-    if (!idm) continue;
-
-    const title = (titleA.textContent || "").trim();
-    const authorA = one(row, 'a[href*="/u/"]');
-    const author = txt(authorA);
-
-    const gray = one(row, "div.gray");
-    const metaText = txt(gray) || "";
-    const metaHtml = gray ? gray.innerHTML || "" : "";
-    const p = parseFFNMobileListingMeta(metaText, metaHtml);
-    const summary = extractMobileRowSummary(row, authorA, gray);
-    const revA = one(row, 'a[href*="/r/"]');
-    const rev = count(txt(revA));
-
-    const chapters = ffnImportChapters(1, p.chn ?? null);
-
-    items.push({
-      src: "ffn",
-      ctx: "listing",
-      u: canonicalFFN(href)?.split("#")[0],
-      t: title,
-      a: author,
-      sm: summary,
-      w: p.w ?? null,
-      chn: chapters.chn,
-      cht: chapters.cht,
-      l: p.l ?? null,
-      upd: p.upd ?? null,
-      pub: p.pub ?? null,
-      rev: rev ?? p.rev ?? null,
-      fav: p.fav ?? null,
-      fol: p.fol ?? null,
-      gen: normalizeGenre(p.gen) ?? null,
-      cmp: p.cmp ?? null,
-      fms: fandom ? [fandom] : [],
-      chars: p.chars ?? [],
-      rels: p.rels ?? [],
-      ra: p.rels ?? [],
-      r: p.r ?? null
-    });
-  }
-
-  return items;
+  const fandom = ffnMobileListFandom();
+  return rows.map((row) => ffnMobileListingItem(row, fandom)).filter(Boolean);
 }
 
 function collectFFNStoryMobile() {
@@ -2897,7 +2912,7 @@ function collectFFNStoryMobile() {
     fav: p.fav ?? null,
     fol: p.fol ?? null,
     gen: normalizeGenre(p.gen) ?? null,
-    cmp: p.cmp ?? extractFFNCompletionFromContext(root) ?? null,
+    cmp: ffnCompletionFromFacts(readFFNPhoneFacts(), /,| -(?= |$)/),
     fms: fandom ? [fandom] : [],
     chars: p.chars ?? [],
     rels: p.rels ?? [],
@@ -3243,10 +3258,80 @@ function extractFFNDesktopStorySummary(profileTop, title) {
   return best;
 }
 
-function extractFFNCompletionFromContext(container) {
-  if (!container) return null;
-  if (/Status:\s*Complete\b/i.test(container.textContent || "")) return "complete";
+function ffnPlainFacts(text) {
+  return String(text || "")
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// The text from a "Rated:" label to the next break or block, or null when it
+// isn't FanFiction.net's own line about a story.
+function ffnFactsLine(label, root) {
+  let text = label.nodeValue.slice(label.nodeValue.search(/\bRated\s*:/i));
+  let node = label;
+  while (node !== root) {
+    if (!node.nextSibling) {
+      node = node.parentNode;
+      if (!node || TRACE_TEXT_BLOCK_TAGS.test(node.tagName || "")) break;
+      continue;
+    }
+    node = node.nextSibling;
+    if (node.nodeType === 3) text += node.nodeValue || "";
+    else if (node.nodeType === 1) {
+      if (node.tagName === "BR" || TRACE_TEXT_BLOCK_TAGS.test(node.tagName)) break;
+      text += node.textContent || "";
+    }
+  }
+  const line = ffnPlainFacts(text);
+  return /^Rated ?: ?(?:Fiction ?)?(?:K\+?|T|MA?)(?![A-Za-z+])/i.test(line) &&
+    /\b(?:Chapters|Words|Reviews|Favs|Follows|Updated|Published|id): ?\w/i.test(line)
+    ? line
+    : null;
+}
+
+function ffnFactsLabels(root) {
+  const labels = [];
+  const walker = document.createTreeWalker(root, 4);
+  while (walker.nextNode()) {
+    if (/\bRated\s*:/i.test(walker.currentNode.nodeValue || "")) labels.push(walker.currentNode);
+  }
+  return labels;
+}
+
+// On a desktop page the line comes last in #profile_top, after the title and
+// summary, which are the author's own words.
+function readFFNDesktopFacts(profileTop) {
+  const root = stripTraceUiFromClone(profileTop);
+  if (!root) return null;
+  for (const label of ffnFactsLabels(root).reverse()) {
+    if (label.parentElement.closest("b.xcontrast_txt, div.xcontrast_txt:not(.xgray)")) continue;
+    const line = ffnFactsLine(label, root);
+    if (line) return { line, label, root };
+  }
   return null;
+}
+
+// On a phone page it's between the first two rules in #content: the title is
+// above them, and the chapter's title and the story below.
+function readFFNPhoneFacts() {
+  const root = one(document, "#content");
+  if (!root) return null;
+  const rules = qsa(root, "hr");
+  for (const label of ffnFactsLabels(root)) {
+    const above = rules.filter((rule) => rule.compareDocumentPosition(label) & 4).length;
+    const line = above === 1 ? ffnFactsLine(label, root) : null;
+    if (line) return line;
+  }
+  return null;
+}
+
+// Complete has to stand on its own: a character can be a "Complete Stranger".
+function ffnCompletionFromFacts(line, separator) {
+  if (!line) return null;
+  if (/(?:^|[ ,])Status ?: ?Complete(?= ?(?:$|[,.;(|]|- )| [A-Za-z]+:)/i.test(line)) return "complete";
+  return line.split(separator).some((part) => /^ ?Complete ?$/i.test(part)) ? "complete" : null;
 }
 
 function extractFFNFandomFromStoryBreadcrumb() {
@@ -3579,9 +3664,7 @@ function parseFFNMeta(meta, metaHtml) {
   const gen = extractFFNDesktopGenre(meta);
   if (gen) out.gen = gen;
 
-  if (/Status:\s*Complete\b/i.test(meta) || /\s-\sComplete\b/i.test(meta)) {
-    out.cmp = "complete";
-  }
+  if (ffnCompletionFromFacts(ffnPlainFacts(meta), / -(?= |$)/)) out.cmp = "complete";
 
   const xu = extractFFNXutimes(metaHtml || "");
   if (xu.upd) {
@@ -3630,6 +3713,7 @@ function collectFFNStory() {
     txt(one(document, 'a[href*="/u/"]')) ||
     null;
   const profileTop = one(document, "#profile_top");
+  const facts = readFFNDesktopFacts(profileTop);
   const summary =
     extractFFNDesktopStorySummary(profileTop, title) ||
     txtWithoutTraceUi(one(document, "#profile_top div.xcontrast_txt")) ||
@@ -3656,7 +3740,7 @@ function collectFFNStory() {
     fav: p.fav ?? null,
     fol: p.fol ?? null,
     gen: normalizeGenre(p.gen) ?? null,
-    cmp: p.cmp ?? extractFFNCompletionFromContext(profileTop) ?? null,
+    cmp: ffnCompletionFromFacts(facts && facts.line, / -(?= |$)/),
     fms: fandom ? [fandom] : [],
     chars: p.chars ?? [],
     rels: p.rels ?? [],
@@ -3664,66 +3748,92 @@ function collectFFNStory() {
     r: p.r ?? null
   };
 }
+
+const FFN_ROW_FACTS = ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray";
+
+// A row's line, and the fandoms it starts with where a list mixes them (an
+// author's page, a search): "Pride and Prejudice - Rated: T - English - …" or
+// "Crossover - Emma & Persuasion - Rated: T - …". A third "&" leaves it
+// unclear where one fandom ends, so none is given.
+function ffnDesktopRowFacts(meta) {
+  const at = meta.search(/\bRated:/i);
+  const lead = at > 0
+    ? meta.slice(0, at).replace(/\s+/g, " ").replace(/\s*[-\u2013\u2014]\s*$/, "").trim()
+    : "";
+  if (!lead) return { facts: meta, fandoms: null };
+  const crossover = lead.match(/^Crossover\s+[-\u2013\u2014]\s+(.+)$/i);
+  const names = crossover ? crossover[1].split(/\s+&\s+/) : [lead];
+  return { facts: meta.slice(at), fandoms: names.length === (crossover ? 2 : 1) ? names : [] };
+}
+
+function ffnDesktopListingItem(a, listedRow, listFandom) {
+  const h = a.getAttribute("href") || "";
+  if (!/\/s\/\d+/.test(h)) return null;
+
+  const row = stripTraceUiFromClone(listedRow);
+  const title = (a.textContent || "").trim();
+  const author = txt(one(row, 'a[href*="/u/"]'));
+  const metaNode = one(row, FFN_ROW_FACTS);
+  const { facts, fandoms } = ffnDesktopRowFacts(metaNode ? metaNode.textContent || "" : "");
+  const p = parseFFNMeta(facts, metaNode ? metaNode.innerHTML || "" : "");
+  const indent = one(row, ".z-indent, .zindent");
+  const indentFacts = indent && one(indent, FFN_ROW_FACTS);
+  if (indentFacts) indentFacts.remove();
+  const summary = txt(indent) || null;
+
+  const chapters = ffnImportChapters(1, p.chn ?? null);
+
+  return {
+    src: "ffn",
+    ctx: "listing",
+    u: canonicalFFN(h)?.split("#")[0],
+    t: title,
+    a: author,
+    sm: summary,
+    w: p.w ?? null,
+    chn: chapters.chn,
+    cht: chapters.cht,
+    l: p.l ?? null,
+    upd: p.upd ?? null,
+    pub: p.pub ?? null,
+    rev: p.rev ?? null,
+    fav: p.fav ?? null,
+    fol: p.fol ?? null,
+    gen: normalizeGenre(p.gen) ?? null,
+    cmp: p.cmp ?? null,
+    fms: fandoms || (listFandom ? [listFandom] : []),
+    chars: p.chars ?? [],
+    rels: p.rels ?? [],
+    ra: p.rels ?? [],
+    r: p.r ?? null
+  };
+}
+
 function collectFFNListings() {
   if (isFFNMobile()) return collectFFNListingsMobile();
   
   const anchors = qsa(document, 'a.stitle[href*="/s/"]');
   if (!anchors.length) return [];
   const fandom = extractFFNFandom();
-  const items = [];
-
   const containerOf = (a) => (a.closest && a.closest(".z-list")) || (a.parentElement && a.parentElement.closest && a.parentElement.closest(".z-list")) || a.parentElement || document;
-  const summaryText = (node) => {
-    if (!node) return null;
-    const n = stripTraceUiFromClone(node);
-    const m = n.querySelector(".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray");
-    if (m) m.remove();
-    return (n.textContent || "").trim() || null;
-  };
-
-  for (const a of anchors) {
-    const h = a.getAttribute("href") || "";
-    const m = h.match(/\/s\/(\d+)/);
-    if (!m) continue;
-
-    const row = containerOf(a);
-    const title = (a.textContent || "").trim();
-    const author = txt(one(row, 'a[href*="/u/"]'));
-    const metaNode = one(row, ".z-padtop2.xgray, .xgray.xcontrast_txt, .xgray");
-    const rawMeta = metaNode ? metaNode.textContent || "" : "";
-    const rawHtml = metaNode ? metaNode.innerHTML || "" : "";
-    const p = parseFFNMeta(rawMeta, rawHtml);
-    const summary = summaryText(one(row, ".z-indent, .zindent"));
-
-    const chapters = ffnImportChapters(1, p.chn ?? null);
-
-    items.push({
-      src: "ffn",
-      ctx: "listing",
-      u: canonicalFFN(h)?.split("#")[0],
-      t: title,
-      a: author,
-      sm: summary,
-      w: p.w ?? null,
-      chn: chapters.chn,
-      cht: chapters.cht,
-      l: p.l ?? null,
-      upd: p.upd ?? null,
-      pub: p.pub ?? null,
-      rev: p.rev ?? null,
-      fav: p.fav ?? null,
-      fol: p.fol ?? null,
-      gen: normalizeGenre(p.gen) ?? null,
-      cmp: p.cmp ?? null,
-      fms: fandom ? [fandom] : [],
-      chars: p.chars ?? [],
-      rels: p.rels ?? [],
-      ra: p.rels ?? [],
-      r: p.r ?? null
-    });
-  }
-  return items;
+  return anchors.map((a) => ffnDesktopListingItem(a, containerOf(a), fandom)).filter(Boolean);
 }
+
+// Reads one FanFiction.net list row the way collect() reads the whole page,
+// for a list Add. Null when the row is another story's.
+function readFFNListingRowForSave(row, storyId) {
+  if (!row || typeof row.matches !== "function") return null;
+  const titleA = one(row, 'a.stitle[href*="/s/"]');
+  const item = row.matches("div.bs.brb")
+    ? ffnMobileListingItem(row, ffnMobileListFandom())
+    : titleA && ffnDesktopListingItem(titleA, row, extractFFNFandom());
+  const idm = item && String(item.u || "").match(/\/s\/(\d+)/);
+  if (!idm || idm[1] !== String(storyId || "")) return null;
+  // The site leaves "Chapters:" out for a single one, as on a story's page. Not
+  // in a listing refresh: it would move the date of stories already saved.
+  return { ...item, cht: item.cht ?? (item.w ? 1 : null) };
+}
+globalThis.__traceReadFfnListingRow = readFFNListingRowForSave;
 
 function collect() {
   if (isAO3()) {
@@ -3811,13 +3921,7 @@ function displayChaptersForStatus(status, chapters) {
   if (!chapters || typeof chapters.current !== "number") return chapters;
   var canonical = canonicalReaderStatus(status);
   if (canonical === "SAVED") return null;
-  if (canonical === "READING" && chapters.current <= 0) {
-    return {
-      current: 1,
-      total: chapters.total == null ? null : chapters.total,
-    };
-  }
-  return chapters;
+  return chapters.current > 0 ? chapters : null;
 }
 
 function quickAddStatusDisplay(info) {
@@ -3867,7 +3971,8 @@ function storySavedRecordPlace(info) {
 
 function storySavedRecordLabel(info) {
   var place = storySavedRecordPlace(info);
-  return place ? "Saved · " + place : "Saved";
+  var label = storyHasNoStatusYet(info) ? "No status yet" : "Saved";
+  return place ? label + " · " + place : label;
 }
 
 function storyInlineDisplayChapters(info, status) {
@@ -4885,7 +4990,7 @@ function setupChapterOneRead(view, workKey) {
   // Private Browsing: chapter 1 doesn't move the story on its own either.
   if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceSavesNothingHere()) return;
   var entry = view.entry;
-  if (!entry || !entry.entryId || !readerStatusProgressPatch(entry, "READING")) return;
+  if (!entry || !entry.entryId || !chapterOneReadPatch(entry, null)) return;
   var item = storySheetCurrentItem();
   if (!item || item.ctx !== "story" || (isAO3() && isAo3EntireWorkView())) return;
   var posted = finishQualifyPostedChapterCount(item);
@@ -4893,7 +4998,7 @@ function setupChapterOneRead(view, workKey) {
   if (!window.TraceFinishQualify || typeof window.TraceFinishQualify.onReachEnd !== "function") return;
   var bodyEl = finishQualifyBodyElement();
   if (!bodyEl) return;
-  state = { view: view, done: false, cleanup: null };
+  state = { view: view, done: false, cleanup: null, chapters: entry.chapters };
   chapterOneReadState[workKey] = state;
   var cleanup = watchFinishQualifyEnd(
     {
@@ -4908,11 +5013,19 @@ function setupChapterOneRead(view, workKey) {
   if (!state.done) state.cleanup = cleanup;
 }
 
+// Saved, or Reading was picked without a chapter. Trace may then send no
+// chapter at all, so the 0 this page opened with stands in.
+function chapterOneReadPatch(entry, openedWith) {
+  var status = entryStatus(entry);
+  if (status !== "SAVED" && status !== "READING") return null;
+  return readerStatusProgressPatch({ status: "SAVED", chapters: entry.chapters || openedWith }, "READING");
+}
+
 function markChapterOneRead(workKey, state) {
   if (state.done || getWorkKeyFromUrl() !== workKey || tracePageManualMode() || traceSavesNothingHere()) return;
   var view = state.view;
   var entry = view && view.entry;
-  var patch = entry && entry.entryId ? readerStatusProgressPatch(entry, "READING") : null;
+  var patch = entry && entry.entryId ? chapterOneReadPatch(entry, state.chapters) : null;
   if (!patch || !view.hasAuth || !view.canMutate) return;
   state.done = true;
   try {
@@ -4926,6 +5039,7 @@ function markChapterOneRead(workKey, state) {
             entryId: entry.entryId,
             status: "READING",
             progress: patch.progress,
+            onlyFromStart: true,
           },
         },
         function (response) {
@@ -5084,13 +5198,13 @@ function traceInlineHandleCss(theme) {
   ].join(";");
 }
 
-function traceStoryHandleDotCss(theme) {
+function traceStoryHandleDotCss(theme, hollow) {
   return [
     "display:inline-block",
     "width:8px",
     "height:8px",
     "border-radius:999px",
-    "background:" + theme.accent,
+    hollow ? "box-shadow:inset 0 0 0 1.25px var(--trace-page-secondary)" : "background:" + theme.accent,
     "flex:0 0 auto",
   ].join(";");
 }
@@ -5341,6 +5455,13 @@ function entryStatus(entry) {
   );
 }
 
+// Brought in from an AO3 History and not given a status yet. Trace keeps it
+// as Saved underneath, and the mark says nobody chose that.
+function storyHasNoStatusYet(entry) {
+  return !!entry && (entry.statusMark === "unset" || entry.statusMark === "unknown") &&
+    entryStatus(entry) === "SAVED";
+}
+
 function storyReadWhenText(entry, now) {
   var time = storyEntrySyncTime(entry && entry.lastReadAt);
   if (time == null) return null;
@@ -5364,7 +5485,8 @@ function storyReadWhenText(entry, now) {
 function storyOpenedPlaceText(entry, now) {
   if (!entry || entryStatus(entry) !== "SAVED" || storySavedRecordPlace(entry)) return null;
   var when = storyReadWhenText(entry, now);
-  return when ? "Opened chapter 1 · " + when : null;
+  if (!when) return null;
+  return (storyHasNoStatusYet(entry) ? "Last opened on AO3 " : "Opened chapter 1 · ") + when;
 }
 
 function storyLastReadText(entry, now) {
@@ -5419,7 +5541,7 @@ function storyHeadline(view) {
   if (storyStatusFailed(view.entry)) return "Update failed";
   if (view.entry && view.entry.hidden) return "Hidden";
   var status = entryStatus(view.entry);
-  if (status) return quickAddStatusLabel(status);
+  if (status) return storyHasNoStatusYet(view.entry) ? "No status yet" : quickAddStatusLabel(status);
   return "Not in Trace";
 }
 
@@ -5582,6 +5704,7 @@ function storyHandlePresentation(view) {
     return {
       kind: "status",
       label: status === "SAVED" ? storySavedRecordLabel(entry) : quickAddStatusLabel(status) || "Saved",
+      noStatusYet: storyHasNoStatusYet(entry),
       place: savedPlace || null,
       theme: TRACE_INLINE_THEMES[status] || TRACE_INLINE_THEMES.muted,
       dot: true,
@@ -5659,7 +5782,7 @@ function applyStoryInlineHandleState(handle, presentation) {
   handle.style.cssText = traceInlineHandleCss(theme);
   var accessible = "Trace: " + ((presentation && presentation.label) || "Story");
   if (presentation && presentation.status === "SAVED") {
-    accessible = "Trace: Saved to your Library";
+    accessible = presentation.noStatusYet ? "Trace: No status yet" : "Trace: Saved to your Library";
     if (presentation.place) {
       accessible += ", " + presentation.place.charAt(0).toLowerCase() + presentation.place.slice(1);
     }
@@ -5691,7 +5814,7 @@ function applyStoryInlineHandleState(handle, presentation) {
   } else if (presentation && presentation.dot) {
     var dot = document.createElement("span");
     dot.setAttribute("aria-hidden", "true");
-    dot.style.cssText = traceStoryHandleDotCss(theme);
+    dot.style.cssText = traceStoryHandleDotCss(theme, presentation.noStatusYet);
     handle.appendChild(dot);
   }
 
@@ -6766,6 +6889,8 @@ function readerStatusAlreadySet(error) {
 }
 
 function readerStatusProgressPatch(entry, nextStatus) {
+  // Picking Reading for a story with no status yet doesn't say which chapter.
+  if (storyHasNoStatusYet(entry)) return null;
   var currentStatus = entryStatus(entry);
   var chapters = entry && entry.chapters;
   if (
@@ -6975,6 +7100,7 @@ function applyOptimisticLibraryEntryPatch(workKey, entry, patch, nextChapters) {
     next.status = legacyReaderStatus(patch.status);
     next.readerStatus = legacyReaderStatus(patch.status);
     next.canonicalReaderStatus = canonicalReaderStatus(patch.status);
+    next.statusMark = undefined;
     next.statusChoicesAvailable = true;
   }
   if (nextChapters) {
@@ -6991,6 +7117,7 @@ function updateOptimisticReaderStatus(workKey, status, chapters, readEarlier) {
     status: legacyReaderStatus(status),
     readerStatus: legacyReaderStatus(status),
     canonicalReaderStatus: canonicalReaderStatus(status),
+    statusMark: undefined,
     statusChoicesAvailable: true,
   });
   if (chapters) next.chapters = chapters;
@@ -7295,6 +7422,18 @@ function appendStoryRatingControls(body, view, workKey) {
   body.appendChild(wrap);
 }
 
+// Reading a complete story to its last chapter finishes it; one still going
+// is Caught up. The page can know better than Trace, unless the reader has
+// said themselves whether the story is complete.
+function storyMarkReadStatus(entry, chapter) {
+  var item = storySheetCurrentItem();
+  var published = finishQualifyPostedChapterCount(item);
+  if (published != null && published > chapter) return "CAUGHT_UP";
+  var complete = entry.workStatus === "complete" ||
+    (entry.workStatusProvenance !== "override" && published === chapter && finishQualifySourceWorkState(item) === "complete");
+  return complete ? "FINISHED" : "CAUGHT_UP";
+}
+
 function appendStoryCatchupAction(body, view, workKey) {
   var entry = view.entry || {};
   if (!view.hasAuth || !view.canMutate || !entry.entryId) return;
@@ -7322,6 +7461,12 @@ function appendStoryCatchupAction(body, view, workKey) {
     event.preventDefault();
     event.stopPropagation();
     if (storySheetMutationBlocked(button)) return;
+    var status = storyMarkReadStatus(entry, patch.chapters.current);
+    if (storyAsksWhenRead(workKey, entry, status)) {
+      // Just added: Finished asks when it was read, then goes to the last chapter too.
+      button.closest("[data-trace-story-sheet]").querySelector("[" + TRACE_STATUS_CHOICE_ATTR + "='" + status + "']").click();
+      return;
+    }
     setStorySheetControlPending(button, true, "Saving reading progress.");
     button.disabled = true;
     button.textContent = "Saving…";
@@ -7331,7 +7476,7 @@ function appendStoryCatchupAction(body, view, workKey) {
         payload: {
           workKey: workKey,
           entryId: entry.entryId,
-          patch: { status: "CAUGHT_UP", progress: patch.progress },
+          patch: { status: status, progress: patch.progress },
         },
       },
       function (response) {
@@ -7342,7 +7487,7 @@ function appendStoryCatchupAction(body, view, workKey) {
           return;
         }
         setStorySheetControlPending(button, false, "Reading progress saved.");
-        applyOptimisticLibraryEntryPatch(workKey, entry, { status: "CAUGHT_UP", progress: patch.progress }, patch.chapters);
+        applyOptimisticLibraryEntryPatch(workKey, entry, { status: status, progress: patch.progress }, patch.chapters);
         renderQuickAddButton(workKey);
       },
     );
@@ -7393,11 +7538,12 @@ function appendReaderStatusChoices(actions, view, workKey) {
     choice.type = "button";
     choice.setAttribute(TRACE_STATUS_CHOICE_ATTR, status);
     choice.disabled = entry.__traceStatusPending === true;
-    var selected = entryStatus(entry) === status;
+    var chosen = storyHasNoStatusYet(entry) ? null : entryStatus(entry);
+    var selected = chosen === status;
     choice.className = selected ? "on" : "";
     choice.setAttribute("role", "radio");
     choice.setAttribute("aria-checked", selected ? "true" : "false");
-    choice.tabIndex = selected || (!entryStatus(entry) && status === TRACE_READER_STATUS_CHOICES[0]) ? 0 : -1;
+    choice.tabIndex = selected || (!chosen && status === TRACE_READER_STATUS_CHOICES[0]) ? 0 : -1;
     if (selected) choice.setAttribute("data-trace-status-selected", "1");
     choice.style.cssText = [
       "--sc:" + storyStatusAccent(status),
@@ -8499,6 +8645,7 @@ function renderStorySheet(sheet, view, workKey) {
   ) {
     positionPercent = Math.max(0, Math.min(100, Math.round((chapters.current / chapters.total) * 100)));
   }
+  var placeUnknown = !!status && status !== "SAVED" && !chapters;
   var positionTop = document.createElement("div");
   positionTop.className = "top";
   positionTop.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:10px";
@@ -8524,12 +8671,12 @@ function renderStorySheet(sheet, view, workKey) {
       progress ||
       storySavedRecordPlace(view.entry) ||
       storyOpenedPlaceText(view.entry) ||
-      "Not started";
+      (storyHasNoStatusYet(view.entry) ? "Opened on AO3" : placeUnknown ? "" : "Not started");
   }
   positionStatus.textContent = positionPercent == null ? "" : positionPercent + "%";
   positionTop.appendChild(positionValue);
   if (positionStatus.textContent) positionTop.appendChild(positionStatus);
-  position.appendChild(positionTop);
+  if (positionTop.textContent) position.appendChild(positionTop);
   var lastRead = storyLastReadText(view.entry);
   if (lastRead) {
     var positionWhen = document.createElement("div");
@@ -8564,8 +8711,8 @@ function renderStorySheet(sheet, view, workKey) {
     jumpLink.style.cssText = storySheetPrimaryButtonCss() + ";align-self:flex-start;justify-self:start;margin:-4px 0 -8px -8px;font-weight:600";
     position.appendChild(jumpLink);
   }
-  body.appendChild(position);
-  traceReadingDecoratePosition(position, workKey);
+  if (position.childNodes.length) body.appendChild(position);
+  if (!placeUnknown) traceReadingDecoratePosition(position, workKey);
   appendStoryWorkMark(body, view.entry);
   appendStoryCatchupAction(body, view, workKey);
 

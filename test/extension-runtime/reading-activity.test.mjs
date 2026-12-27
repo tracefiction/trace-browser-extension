@@ -317,3 +317,51 @@ test("story track retries clock-ahead once with the same id", async () => {
   assert.equal(bodies[1].readingActivity.operationId, bodies[0].readingActivity.operationId);
   assert.equal(bodies[1].readingActivity.occurredAt, serverTime);
 });
+
+test("a kept save sends its own time and how long it was kept", async () => {
+  const at = Date.parse("2026-09-27T22:30:00.000Z");
+  const now = at + 26 * 60 * 60 * 1_000;
+  const kept = { at, utcOffset: 345 };
+  const commands = new ReadingActivityCommands(() => new Date(now));
+  const command = { kept };
+  assert.deepEqual(commands.context(command, operationId), {
+    operationId,
+    occurredAt: "2026-09-27T22:30:00.000Z",
+    calendarDate: "2026-09-28",
+    timeZone: { kind: "OFFSET", value: "+05:45" },
+  });
+  assert.equal(commands.keptFor(command), "?kept_for=93600");
+  assert.equal(commands.keptFor({}), "");
+  assert.equal(commands.keptFor({ kept: { at: now + 5_000, utcOffset: 0 } }), "", "the clock went back");
+
+  const urls = [];
+  const bodies = [];
+  const api = new StoryCommandApi(async (url, options) => {
+    urls.push(new URL(url));
+    bodies.push(JSON.parse(options.body));
+    return json({}, 500);
+  }, "https://api.tracefiction.com");
+  const recent = { at: Date.now() - 90_000, utcOffset: 0 };
+  const track = { intent: "record_progress", hostKind: "ffn", workKey: "ffn:99200022", payload: { s: "ffn", at: "x", item: {} } };
+  await api.track("credential", { ...track, kept: recent });
+  await api.track("credential", track);
+  assert.match(urls[0].search, /^\?kept_for=(?:90|91)$/);
+  assert.equal(bodies[0].readingActivity.occurredAt, new Date(recent.at).toISOString());
+  assert.equal(bodies[0].kept, undefined);
+  assert.equal(urls[1].search, "");
+});
+
+test("a kept save with a fast clock moves back by the time it was kept", () => {
+  const deviceNow = Date.parse("2026-09-29T14:00:00.000Z");
+  const commands = new ReadingActivityCommands(() => new Date(deviceNow));
+  const command = { kept: { at: deviceNow - 24 * 60 * 60 * 1_000, utcOffset: -300 } };
+  const original = commands.context(command);
+  assert.equal(original.occurredAt, "2026-09-28T14:00:00.000Z");
+  assert.equal(commands.reanchor(command, new Date("2026-09-28T03:00:00.000Z")), true);
+  assert.deepEqual(commands.context(command), {
+    operationId: original.operationId,
+    occurredAt: "2026-09-27T03:00:00.000Z",
+    calendarDate: "2026-09-26",
+    timeZone: { kind: "OFFSET", value: "-05:00" },
+  });
+});

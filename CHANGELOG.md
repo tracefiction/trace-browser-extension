@@ -4,7 +4,17 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- **Hide stories I've read** is a new setting in the popup. Turn it on and stories you've finished or dropped don't show in AO3 and FanFiction.net lists. A small line says how many are hidden on the page, with **Show** to bring them back there. A finished story with new chapters still shows. It's off until you turn it on, and nothing is sent. It doesn't hide anything on people's own pages, in your AO3 History or bookmarks, or in a series.
+- It replaces **Fold what I've read**, which is gone from lists. If you had folding on, the new setting is on.
+- **Mark read to 80** on a complete story now makes it **Finished**. Before, it always said **Caught up**, even if you'd just picked **Finished**. A story that's still going is still **Caught up**.
+- When you pick **Finished**, Trace shows the last chapter straight away (**Finished 80/80**). Before, it could keep showing your old chapter, with **+N new** and **Mark read to**, until you reloaded the page. In lists, the sheet for a **Finished** story no longer says **Caught up** beside the chapter.
+- If Trace can't be reached when you finish a story or read a chapter, it's now dated when you read it, once it's sent. If you read several chapters of a story before then, only the furthest is sent, dated when you read that one. Trace keeps it for up to a week.
 - Marking a story you've just added **Finished** or **Dropped** asks **When did you read it?** in the story sheet and the list sheet. If you read it before, Trace doesn't count today's visit as reading. It can ask for up to a day after you add the story, until you change its status or sign out. If the story was already Finished or Dropped on another device, it tells you instead of saying your answer was saved.
+- A story you brought in from your AO3 History and haven't sorted now says **No status yet** in lists, on the story page and in the popup, and its sheet says **Last opened on AO3 3 weeks ago**. Before, it said **Saved** and **Opened chapter 1**, as if you'd told Trace that.
+- When Trace doesn't know which chapter you're on, lists and the story page leave it out. Before, they could say **Chapter 1**, **0/20** or **Not started**.
+- The AO3 History import now passes on how many times AO3 says you've opened a story that's Marked for Later. It leaves out the date, because AO3 changes that when you mark the story.
+- **+ Add to Trace** on a FanFiction.net list now saves the story's word count, chapters, genre and characters, and whether it's complete. Before, it saved only the title, author and summary, and on a computer the summary ended with the list's stats and the words on Trace's own buttons. A story with a single chapter is saved as **1/1** when it's complete, as it is from its own page.
+- On FanFiction.net, Trace takes **Complete** only from the site's own line about a story (rating, words, dates). A summary or chapter title that says "Status: Complete" no longer marks the story complete.
 
 ## 1.0.14
 
@@ -34,6 +44,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - The story sheet and the sheet in story lists carry the small Trace mark too. The list sheet opens on the story's title, like the story sheet, so the chosen status no longer shows a second focus ring. With increased contrast on, the AO3 History bar's grey text is darker and its grey button and × get an outline. The × on **Where you stopped** and on the **Fold what I've read** offer is easier to tap, without looking any different. If you switch Trace accounts while a chapter you jumped ahead to is waiting to count, that page can still update your chapter.
 - Keep a Copy swaps the HTML copies it saved while AO3 wasn't offering EPUB for the EPUB, once AO3 offers it again. The popup says how many are left, and **Pause** holds it. If AO3 can't make a story's EPUB, the HTML copy stays and Trace tries again a day later, then once a week.
 - When Trace can't reach your Library or a page, the popup tries again by itself first, then shows one message: **Trace couldn’t connect**, with the next step: **Try again**, **Reload page** for a page that lost Trace, or **Open Trace** when your account can’t be reached. If Trace can’t tell whether a save went through, it says so and offers **Check again** instead of saving twice.
+- In Chrome and Edge, the store and your list of extensions now show Trace as **Trace: Fanfiction Reading Tracker for AO3 and FanFiction.net**. The toolbar button still says **Trace**.
 
 ## 1.0.13
 

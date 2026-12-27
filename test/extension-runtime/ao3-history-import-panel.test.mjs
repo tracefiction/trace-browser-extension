@@ -784,6 +784,21 @@ test("the reading bar offers no year partway through", async () => {
   }
 });
 
+test("on Android, the bar points at the browser's menu", async (t) => {
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true,
+    value: { userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0" } });
+  t.after(() => { Object.defineProperty(globalThis, "navigator", navigator); });
+  const page = ao3Page([{ stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.equal(bar(page.window).line, "Trace has found 214 stories so far. To carry on, open Trace from your browser’s menu.");
+  } finally {
+    page.restore();
+  }
+});
+
 test("on a computer, the bar uses the popup's words", async () => {
   const paused = ao3Page([{ stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
   try {

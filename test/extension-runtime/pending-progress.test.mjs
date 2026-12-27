@@ -77,6 +77,15 @@ test("one save waits per account and story, the one furthest through it", async 
   assert.equal(await pending.waiting("account-b", "ffn:200"), false);
 });
 
+test("a waiting save is past a chapter only when it's for a later one", async () => {
+  const { pending } = queue();
+  await pending.queue("account-a", progressCommand("ffn:99200022", 1));
+  assert.equal(await pending.waitingPast("account-a", "ffn:99200022", 1), false);
+  await pending.queue("account-a", progressCommand("ffn:99200022", 2));
+  assert.equal(await pending.waitingPast("account-a", "ffn:99200022", 1), true);
+  assert.equal(await pending.waitingPast("account-b", "ffn:99200022", 1), false);
+});
+
 test("manual saves and progress without a chapter aren't kept", async () => {
   const { pending } = queue();
   assert.equal(await pending.queue("account-a", { ...progressCommand("ffn:100", 3), intent: "ensure_saved" }), false);
@@ -126,6 +135,17 @@ test("retries back off and a new failed save starts again from the first step", 
   ]);
   await pending.queue("account-a", progressCommand("ffn:200", 1));
   assert.equal(await pending.nextRetryMinutes(), PENDING_PROGRESS_RETRY_MINUTES[0]);
+});
+
+test("a kept save has the time and zone it was made in", async () => {
+  const at = Date.parse("2026-12-11T12:00:00.000Z");
+  let now = at;
+  const { pending } = queue({ now: () => now });
+  await pending.queue("account-a", progressCommand("ffn:99200022", 5));
+  now += 60 * 60 * 1_000;
+  const [{ command: due }] = await pending.due("account-a");
+  assert.deepEqual(due.kept, { at, utcOffset: 0 - new Date(at).getTimezoneOffset() });
+  assert.equal(due.payload.kept, undefined);
 });
 
 test("saves older than a week are dropped", async () => {
