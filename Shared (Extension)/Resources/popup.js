@@ -679,9 +679,11 @@ const AO3_WARNING_TAGS = [
   ["Underage Sex", "Underage sex"],
   ["Creator Chose Not To Use Archive Warnings", "Writer chose not to warn"],
 ];
-const HIDDEN_TAG_CAP = 500;
+const HIDDEN_TAG_CAP = 2000;
 const TAG_LENGTH_CAP = 150;
 let hiddenTags = { on: false, tags: [] };
+// The list before the last removal, for Undo.
+let hiddenTagsBefore = null;
 
 function hiddenTagKey(tag) {
   return String(tag).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2018\u2019]/g, "'").toLowerCase().replace(/\s+/g, " ").trim();
@@ -701,20 +703,25 @@ function readHiddenTags(raw) {
   renderHiddenTags();
 }
 
-function keepHiddenTags(next, said) {
+function keepHiddenTags(next, said, before = null) {
   hiddenTags = next;
+  hiddenTagsBefore = before;
   ext.storage.local.set({ [HIDDEN_TAGS_KEY]: next });
   renderHiddenTags(said);
 }
 
+const isWarningTag = (tag) => AO3_WARNING_TAGS.some(([warning]) => hiddenTagKey(warning) === hiddenTagKey(tag));
+const countTags = (count) => `${count.toLocaleString("en-US")} ${count === 1 ? "tag" : "tags"}`;
+
 function renderHiddenTags(said = "") {
   const input = document.getElementById("pref-hide-tags");
-  const panel = document.getElementById("popup-hide-tags");
+  const open = document.getElementById("popup-hide-tags-open");
   const warnings = document.getElementById("popup-hide-tags-warnings");
   const list = document.getElementById("popup-hide-tags-list");
-  if (!input || !panel || !warnings || !list) return;
+  if (!input || !open || !warnings || !list) return;
   input.checked = hiddenTags.on;
-  panel.hidden = !hiddenTags.on;
+  open.hidden = !hiddenTags.on;
+  document.getElementById("popup-hide-tags-count").textContent = hiddenTags.tags.length ? countTags(hiddenTags.tags.length) : "None yet";
   if (!warnings.childElementCount) {
     for (const [tag, label] of AO3_WARNING_TAGS) {
       const button = document.createElement("button");
@@ -726,36 +733,66 @@ function renderHiddenTags(said = "") {
     }
   }
   for (const button of warnings.children) button.setAttribute("aria-pressed", String(hasHiddenTag(button.dataset.tag)));
-  const isWarning = ({ tag }) => AO3_WARNING_TAGS.some(([warning]) => hiddenTagKey(warning) === hiddenTagKey(tag));
-  list.replaceChildren(...hiddenTags.tags.filter((item) => !isWarning(item)).map(hiddenTagRow));
-  document.getElementById("popup-hide-tags-said").textContent = said;
+  // By name, so one can be found by eye. Drawing them again keeps the reader's place.
+  const scroller = document.querySelector(".popup");
+  const place = scroller.scrollTop;
+  const compare = new Intl.Collator(undefined, { sensitivity: "base", numeric: true }).compare;
+  list.replaceChildren(...hiddenTags.tags.filter(({ tag }) => !isWarningTag(tag)).sort((a, b) => compare(a.tag, b.tag)).map(hiddenTagRow));
+  filterHiddenTags(said);
+  scroller.scrollTop = place;
   updatePreferenceSummary();
+}
+
+// The box finds as it's typed in, and adds when it's sent.
+function filterHiddenTags(said = "") {
+  const typed = document.getElementById("popup-hide-tags-input").value;
+  const find = /[,，、\n]/.test(typed) ? "" : hiddenTagKey(typed);
+  let found = 0;
+  const rows = document.getElementById("popup-hide-tags-list").children;
+  for (const row of rows) {
+    row.hidden = Boolean(find) && !row.dataset.key.includes(find);
+    if (!row.hidden) found += 1;
+  }
+  document.getElementById("popup-hide-tags-warnings-block").hidden = Boolean(find);
+  document.getElementById("popup-hide-tags-kinds").hidden = !found;
+  document.getElementById("popup-hide-tags-undo").hidden = !said || !hiddenTagsBefore;
+  document.getElementById("popup-hide-tags-said").textContent = said
+    || (find ? (found ? `${countTags(found)} found` : "Not on your list. Press Add to hide it.") : countTags(hiddenTags.tags.length));
 }
 
 function hiddenTagRow(item) {
   const row = document.createElement("li");
+  row.dataset.key = hiddenTagKey(item.tag);
   const name = document.createElement("span");
   name.textContent = item.tag;
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.textContent = "Remove";
-  remove.setAttribute("aria-label", `Remove ${item.tag}`);
-  remove.addEventListener("click", () => {
-    removeHiddenTag(item.tag);
-    document.getElementById("popup-hide-tags-input")?.focus();
-  });
-  const label = document.createElement("label");
-  const loose = document.createElement("input");
-  loose.type = "checkbox";
-  loose.checked = item.loose;
-  loose.setAttribute("aria-label", `Also hide longer tags with “${item.tag}” in them`);
-  loose.addEventListener("change", () => {
+  const kind = document.createElement("button");
+  kind.type = "button";
+  const drawKind = () => {
+    kind.textContent = item.loose ? "Contains" : "Exact";
+    kind.setAttribute("aria-pressed", String(item.loose));
+  };
+  drawKind();
+  kind.setAttribute("aria-label", `Also hide longer tags containing ${item.tag}`);
+  kind.addEventListener("click", () => {
     // Kept without drawing the list again, which would take the keyboard's place.
-    item.loose = loose.checked;
+    item.loose = !item.loose;
+    drawKind();
     ext.storage.local.set({ [HIDDEN_TAGS_KEY]: hiddenTags });
   });
-  label.append(loose, "Also longer tags with these words in them");
-  row.append(name, remove, label);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "popup-hide-tags-remove";
+  remove.textContent = "×";
+  remove.setAttribute("aria-label", `Remove ${item.tag}`);
+  remove.addEventListener("click", () => {
+    const shown = [...row.parentNode.children].filter((other) => !other.hidden);
+    const at = shown.indexOf(row);
+    const next = (shown[at + 1] || shown[at - 1])?.dataset.key;
+    removeHiddenTag(item.tag);
+    const nextRow = [...document.getElementById("popup-hide-tags-list").children].find((other) => other.dataset.key === next);
+    (nextRow?.querySelector(".popup-hide-tags-remove") || document.getElementById("popup-hide-tags-input")).focus({ preventScroll: true });
+  });
+  row.append(name, kind, remove);
   return row;
 }
 
@@ -763,7 +800,29 @@ function removeHiddenTag(tag) {
   keepHiddenTags(
     { on: hiddenTags.on, tags: hiddenTags.tags.filter((item) => hiddenTagKey(item.tag) !== hiddenTagKey(tag)) },
     `${tag} removed.`,
+    hiddenTags.tags,
   );
+}
+
+function showHiddenTags() {
+  const view = document.getElementById("popup-hide-tags");
+  const box = document.getElementById("popup-hide-tags-input");
+  view.hidden = false;
+  document.body.dataset.traceHideTags = "open";
+  box.value = "";
+  filterHiddenTags();
+  document.querySelector(".popup").scrollTop = 0;
+  window.scrollTo?.(0, 0);
+  // On an iPhone the box would bring up the keyboard over the list.
+  (isLikelyIosExtensionUi ? document.getElementById("popup-hide-tags-back") : box).focus({ preventScroll: true });
+}
+
+function closeHiddenTags() {
+  document.getElementById("popup-hide-tags").hidden = true;
+  delete document.body.dataset.traceHideTags;
+  const open = document.getElementById("popup-hide-tags-open");
+  open.scrollIntoView?.({ block: "center" });
+  open.focus({ preventScroll: true });
 }
 
 function addHiddenTags(typed) {
@@ -782,7 +841,7 @@ function addHiddenTags(typed) {
     added += 1;
   }
   let said = added === 1 ? `${tags.at(-1).tag} added.` : added ? `${added} tags added.` : "";
-  if (full) said = `${said} Your list is full: it holds ${HIDDEN_TAG_CAP} tags.`.trim();
+  if (full) said = `${said} Your list is full: it holds ${countTags(HIDDEN_TAG_CAP)}.`.trim();
   else if (tooLong) said = `${said} AO3 has no tags longer than ${TAG_LENGTH_CAP} characters. Put commas between tags.`.trim();
   else if (!added) said = typed.some((part) => hiddenTagKey(part)) ? "That’s already on your list." : "";
   if (added) keepHiddenTags({ on: hiddenTags.on, tags }, said);
@@ -795,10 +854,27 @@ function bindHiddenTags() {
   const form = document.getElementById("popup-hide-tags-form");
   const box = document.getElementById("popup-hide-tags-input");
   if (!input || !form || !box) return;
-  input.addEventListener("change", () => keepHiddenTags({ on: input.checked, tags: hiddenTags.tags }));
+  input.addEventListener("change", () => {
+    keepHiddenTags({ on: input.checked, tags: hiddenTags.tags });
+    // Turned on with no tags it does nothing yet, so go straight to choosing some.
+    if (input.checked && !hiddenTags.tags.length) showHiddenTags();
+  });
+  document.getElementById("popup-hide-tags-open").addEventListener("click", showHiddenTags);
+  document.getElementById("popup-hide-tags-back").addEventListener("click", closeHiddenTags);
+  document.getElementById("popup-hide-tags-undo").addEventListener("click", () => {
+    keepHiddenTags({ on: hiddenTags.on, tags: hiddenTagsBefore }, "Put back.");
+    box.focus({ preventScroll: true });
+  });
+  box.addEventListener("input", () => filterHiddenTags());
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (addHiddenTags(box.value.split(/[,，、\n]/))) box.value = "";
+    const typed = box.value;
+    box.value = "";
+    if (!addHiddenTags(typed.split(/[,，、\n]/))) {
+      const said = document.getElementById("popup-hide-tags-said").textContent;
+      box.value = typed;
+      filterHiddenTags(said);
+    }
     box.focus();
   });
   ext.storage.local.get([HIDDEN_TAGS_KEY], (result) => {
@@ -4988,6 +5064,11 @@ document.getElementById("popup-earned-add-row")?.addEventListener("click", showA
 document.getElementById("popup-settings-add-row")?.addEventListener("click", showAddStories);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (document.body.dataset.traceHideTags) {
+    event.preventDefault();
+    closeHiddenTags();
+    return;
+  }
   const menu = document.getElementById("popup-earned-status-menu");
   if (menu && !menu.hidden) { event.preventDefault(); closePopupStatusMenu(true); }
   else if (["settings", "add-stories"].includes(document.body.dataset.traceReaderView)) {

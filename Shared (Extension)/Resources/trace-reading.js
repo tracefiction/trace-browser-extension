@@ -349,7 +349,7 @@
   // Hide stories by tag: pure rules
   // ---------------------------------------------------------------------
 
-  var HIDDEN_TAG_CAP = 500;
+  var HIDDEN_TAG_CAP = 2000;
   // AO3 allows a tag 150 characters.
   var TAG_LENGTH_CAP = 150;
   // AO3 shows a warning under one name and files it under another, or used to.
@@ -382,6 +382,7 @@
   // "minor character death" and not in "deathly hallows". Writing that puts no
   // spaces between words can only be looked for as it is.
   function hasWords(key, words) {
+    if (key.indexOf(words) < 0) return false;
     if (/[^\u0000-\u024f]/.test(words)) return key.indexOf(words) >= 0;
     var letter = /[a-z0-9\u00c0-\u024f]/;
     for (var at = key.indexOf(words); at >= 0; at = key.indexOf(words, at + 1)) {
@@ -397,7 +398,7 @@
     var story = (storyTags || []).map(function (tag) { return { tag: tag, key: tagKey(tag) }; });
     var reasons = [];
     (hidden || []).forEach(function (item) {
-      var key = tagKey(item.tag);
+      var key = item.key || tagKey(item.tag);
       var found = story.filter(function (own) { return own.key === key; })[0]
         || (item.loose ? story.filter(function (own) { return hasWords(own.key, key); })[0] : null);
       if (found) reasons.push({ tag: item.tag, found: found.tag, exact: found.key === key });
@@ -1416,9 +1417,11 @@
     if (!/(?:^|\.)archiveofourown\.(?:org|gay)$|^archive\.transformativeworks\.org$/.test(root.location.hostname)) return [];
     if (!hidesReadHere('ao3', root.location)) return [];
     var tagged = [];
+    // Worked out once, for a long list on a page of stories.
+    var hidden = listState.hiddenTags.tags.map(function (item) { return { tag: item.tag, loose: item.loose, key: tagKey(item.tag) }; });
     Array.prototype.forEach.call(doc.querySelectorAll('li.work.blurb'), function (row) {
       var tags = Array.prototype.map.call(row.querySelectorAll('.fandoms a.tag, ul.tags a.tag'), function (tag) { return tag.textContent; });
-      var reasons = hiddenFor(tags, listState.hiddenTags.tags);
+      var reasons = hiddenFor(tags, hidden);
       if (reasons.length) tagged.push({ row: row, platform: 'ao3', reasons: reasons });
     });
     return tagged;

@@ -3276,12 +3276,14 @@ const hiddenTagsPopup = async (traceHiddenTagsV1, options = {}) => {
 test("signed out, hiding by tag is off until it's turned on, and keeps what's typed", async () => {
   const p = await hiddenTagsPopup();
   assert.equal(p.at("pref-hide-tags").checked, false);
+  assert.equal(p.at("popup-hide-tags-open").hidden, true);
   assert.equal(p.at("popup-hide-tags").hidden, true);
   p.turn(true);
-  assert.equal(p.at("popup-hide-tags").hidden, false);
+  assert.equal(p.at("popup-hide-tags").hidden, false, "with no tags yet, turning it on goes to choosing some");
+  assert.equal(p.h.window.getComputedStyle(p.at("popup-preferences")).display, "none", "the list has the popup to itself");
   p.add("  Time   Travel, Slow Burn,, time travel、転生");
   assert.deepEqual(p.kept(), { on: true, tags: ["Time Travel", "Slow Burn", "転生"].map((tag) => ({ tag, loose: false })) });
-  assert.deepEqual(p.listed(), ["Time Travel", "Slow Burn", "転生"]);
+  assert.deepEqual(p.listed(), ["Slow Burn", "Time Travel", "転生"], "listed by name");
   assert.equal(p.at("popup-hide-tags-said").textContent, "3 tags added.");
   assert.equal(p.at("popup-hide-tags-input").value, "");
   p.add("TIME TRAVEL");
@@ -3289,27 +3291,60 @@ test("signed out, hiding by tag is off until it's turned on, and keeps what's ty
   assert.equal(p.at("popup-hide-tags-input").value, "TIME TRAVEL", "what couldn't be added stays in the box");
   p.add("x".repeat(151));
   assert.match(p.at("popup-hide-tags-said").textContent, /no tags longer than 150 characters/);
+  p.at("popup-hide-tags-back").click();
+  assert.equal(p.at("popup-hide-tags").hidden, true);
+  assert.equal(p.at("popup-hide-tags-count").textContent, "3 tags");
+  assert.equal(p.h.document.activeElement.id, "popup-hide-tags-open");
   p.turn(false);
   assert.equal(p.kept().on, false);
   assert.equal(p.kept().tags.length, 3, "turning it off keeps the list");
+  p.turn(true);
+  assert.equal(p.at("popup-hide-tags").hidden, true, "with a list already, turning it on stays in the settings");
   assert.deepEqual(p.h.messages.map(({ type }) => type), ["TRACE_SESSION_GET_SNAPSHOT"], "nothing about it is sent");
 });
 
-test("a hidden tag can be loosened and removed, and a warning is a button", async () => {
-  const p = await hiddenTagsPopup({ on: true, tags: [{ tag: "Time Travel" }, { tag: "Major Character Death" }] });
-  assert.deepEqual(p.listed(), ["Time Travel"], "a warning isn't listed twice");
+test("a hidden tag can be loosened, removed and put back, and a warning is a button", async () => {
+  const p = await hiddenTagsPopup({ on: true, tags: [{ tag: "Time Travel" }, { tag: "Major Character Death" }, { tag: "Angst" }] });
+  p.at("popup-hide-tags-open").click();
+  assert.equal(p.at("popup-hide-tags-said").textContent, "3 tags");
+  assert.deepEqual(p.listed(), ["Angst", "Time Travel"], "a warning isn't listed twice");
   const warning = [...p.at("popup-hide-tags-warnings").children].find((button) => button.textContent === "Major character death");
   assert.equal(warning.getAttribute("aria-pressed"), "true");
   warning.click();
   assert.equal(warning.getAttribute("aria-pressed"), "false");
-  assert.deepEqual(p.kept().tags, [{ tag: "Time Travel", loose: false }]);
-  const loose = p.h.document.querySelector("#popup-hide-tags-list input");
-  loose.checked = true;
-  loose.dispatchEvent(new p.h.window.Event("change", { bubbles: true }));
-  assert.deepEqual(p.kept().tags, [{ tag: "Time Travel", loose: true }]);
-  p.h.document.querySelector("#popup-hide-tags-list button").click();
-  assert.deepEqual(p.kept(), { on: true, tags: [] });
+  const buttons = () => [...p.h.document.querySelectorAll("#popup-hide-tags-list li:last-child button")];
+  assert.equal(buttons()[0].textContent, "Exact");
+  buttons()[0].click();
+  assert.equal(buttons()[0].textContent, "Contains");
+  assert.equal(buttons()[0].getAttribute("aria-pressed"), "true");
+  assert.deepEqual(p.kept().tags, [{ tag: "Time Travel", loose: true }, { tag: "Angst", loose: false }]);
+  buttons()[1].click();
+  assert.deepEqual(p.kept().tags, [{ tag: "Angst", loose: false }]);
   assert.equal(p.at("popup-hide-tags-said").textContent, "Time Travel removed.");
+  assert.equal(p.h.document.activeElement.getAttribute("aria-label"), "Remove Angst", "the keyboard keeps its place in the list");
+  p.at("popup-hide-tags-undo").click();
+  assert.deepEqual(p.kept().tags, [{ tag: "Time Travel", loose: true }, { tag: "Angst", loose: false }]);
+  assert.equal(p.at("popup-hide-tags-undo").hidden, true);
+});
+
+test("hundreds of hidden tags can be searched from the box that adds them", async () => {
+  const tags = Array.from({ length: 600 }, (_, i) => ({ tag: `Sample tag ${i}` })).concat({ tag: "Éomer Lives" });
+  const p = await hiddenTagsPopup({ on: true, tags });
+  assert.equal(p.at("popup-hide-tags-count").textContent, "601 tags");
+  p.at("popup-hide-tags-open").click();
+  const type = (value) => {
+    p.at("popup-hide-tags-input").value = value;
+    p.at("popup-hide-tags-input").dispatchEvent(new p.h.window.Event("input", { bubbles: true }));
+    return [...p.h.document.querySelectorAll("#popup-hide-tags-list li:not([hidden]) > span")].map((name) => name.textContent);
+  };
+  assert.deepEqual(type("eomer"), ["Éomer Lives"]);
+  assert.equal(p.at("popup-hide-tags-said").textContent, "1 tag found");
+  assert.deepEqual(type("nothing like it"), []);
+  assert.equal(p.at("popup-hide-tags-said").textContent, "Not on your list. Press Add to hide it.");
+  assert.equal(type("one, two").length, 601, "a list being typed isn't a search");
+  assert.equal(type("").length, 601);
+  p.h.document.dispatchEvent(new p.h.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(p.at("popup-hide-tags").hidden, true);
 });
 
 test("failed import re-enables the button and shows why", async () => {

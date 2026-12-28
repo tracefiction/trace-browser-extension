@@ -132,6 +132,26 @@
             <button id="popup-cta" class="popup-cta" type="button" hidden>Continue</button>
             <button id="popup-session-help" class="popup-cta" type="button" hidden>Connection help</button>
         </div>
+        <section id="popup-hide-tags" class="popup-hide-tags" aria-labelledby="popup-hide-tags-title" hidden>
+            <div class="popup-hide-tags-top">
+                <button id="popup-hide-tags-back" class="popup-hide-tags-back" type="button"><svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 1.5 1.5 7l5 5.5"/></svg>Back</button>
+                <h1 id="popup-hide-tags-title">Tags you hide</h1>
+                <form id="popup-hide-tags-form" class="popup-hide-tags-add">
+                    <input type="text" id="popup-hide-tags-input" aria-label="Find or add tags" placeholder="Find or add tags" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" />
+                    <button type="submit">Add</button>
+                </form>
+                <p class="popup-hide-tags-said"><span id="popup-hide-tags-said" role="status"></span> <button id="popup-hide-tags-undo" type="button" hidden>Undo</button></p>
+            </div>
+            <div id="popup-hide-tags-warnings-block">
+                <p id="popup-hide-tags-warnings-label" class="popup-hide-tags-label">AO3’s warnings</p>
+                <div id="popup-hide-tags-warnings" class="popup-hide-tags-warnings" role="group" aria-labelledby="popup-hide-tags-warnings-label"></div>
+            </div>
+            <p id="popup-hide-tags-kinds" class="popup-hide-tags-note"><strong>Exact</strong> hides only that tag. <strong>Contains</strong> hides longer tags with those words in them too. Press either to switch.</p>
+            <ul id="popup-hide-tags-list" class="popup-hide-tags-list" aria-label="Tags you hide"></ul>
+            <p class="popup-hide-tags-note">Write each tag the way it looks on AO3, with commas between them. Add its other names too: “ABO” won’t catch “Alpha/Beta/Omega Dynamics”.</p>
+            <p class="popup-hide-tags-note">Your list stays in this browser and isn’t sent anywhere.</p>
+        </section>
+
         <details id="popup-preferences" class="popup-preferences" hidden>
             <summary class="popup-preferences-summary">
                 <span>Site settings</span>
@@ -157,21 +177,10 @@
                         </span>
                         <input type="checkbox" id="pref-hide-tags" />
                     </label>
-                    <div id="popup-hide-tags" class="popup-hide-tags" hidden>
-                        <p id="popup-hide-tags-warnings-label" class="popup-hide-tags-label">AO3’s warnings</p>
-                        <div id="popup-hide-tags-warnings" class="popup-hide-tags-warnings" role="group" aria-labelledby="popup-hide-tags-warnings-label"></div>
-                        <form id="popup-hide-tags-form">
-                            <label class="popup-hide-tags-label" for="popup-hide-tags-input">Other tags</label>
-                            <div class="popup-hide-tags-add">
-                                <input type="text" id="popup-hide-tags-input" placeholder="Time Travel, Slow Burn" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="popup-hide-tags-note" />
-                                <button type="submit">Add</button>
-                            </div>
-                        </form>
-                        <p id="popup-hide-tags-note" class="popup-hide-tags-note">Put commas between them, and write each one the way it looks on AO3. Add a tag’s other names too: “ABO” won’t catch “Alpha/Beta/Omega Dynamics”.</p>
-                        <ul id="popup-hide-tags-list" class="popup-hide-tags-list" aria-label="Tags you hide"></ul>
-                        <p id="popup-hide-tags-said" class="popup-hide-tags-note" role="status"></p>
-                        <p class="popup-hide-tags-note">Your list stays in this browser and isn’t sent anywhere.</p>
-                    </div>
+                    <button id="popup-hide-tags-open" class="popup-hide-tags-open" type="button" hidden>
+                        <span>Your tags</span>
+                        <span class="popup-hide-tags-open-end"><span id="popup-hide-tags-count"></span><svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 1.5l5 5.5-5 5.5"/></svg></span>
+                    </button>
                 </section>
                 <section
                     id="popup-pro-settings"

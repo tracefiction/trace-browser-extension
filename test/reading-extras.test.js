@@ -224,7 +224,7 @@ test("a stored list that isn't one is dropped", () => {
   assert.deepEqual(clean({ on: "yes", tags: "Fluff" }), { on: false, tags: [] });
   assert.deepEqual(clean({ on: true, tags: [{ tag: "Fluff" }, { tag: "fluff" }, { tag: " " }, null, { tag: 5 }, { tag: "constructor", loose: 1 }] }),
     { on: true, tags: [{ tag: "Fluff", loose: false }, { tag: "constructor", loose: false }] });
-  assert.equal(clean({ on: true, tags: Array.from({ length: 600 }, (_, i) => ({ tag: "t" + i })) }).tags.length, 500);
+  assert.equal(clean({ on: true, tags: Array.from({ length: 2100 }, (_, i) => ({ tag: "t" + i })) }).tags.length, 2000);
 });
 
 // ---------------------------------------------------------------------------
@@ -899,13 +899,13 @@ test("tags hide nothing on someone's own page, in AO3 History or in a series", a
 });
 
 test("it works with Trace's badges turned off, and a long list stays quick", async () => {
-  const many = Array.from({ length: 499 }, (_, i) => ({ tag: "Some tag nobody uses " + i, loose: true }));
+  const many = Array.from({ length: 1999 }, (_, i) => ({ tag: "Some tag nobody uses " + i, loose: true }));
   const page = await ao3Page({ extra: Object.assign({ prefLibraryInlayEnabled: false }, hideTags("Time Travel", ...many)) });
   try {
     assert.deepEqual(hiddenRows(page), rowsWith(page, "Time Travel"));
     const from = Date.now();
     page.change({ traceHiddenTagsV1: { newValue: page.storage.state.traceHiddenTagsV1 } });
-    assert.ok(Date.now() - from < 500, "500 tags on a page of 20 stories");
+    assert.ok(Date.now() - from < 500, "2,000 tags on a page of 20 stories");
   } finally {
     page.window.close();
   }
