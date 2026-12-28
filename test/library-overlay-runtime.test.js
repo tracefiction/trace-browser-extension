@@ -1096,9 +1096,9 @@ test("Mark read asks when a story just added was read before finishing it", asyn
   );
   openTraceLens(h.window);
   h.surface().querySelector("[data-trace-catchup-action] button").click();
-  assert.ok(h.surface().querySelector("[data-trace-when-read='FINISHED']"));
+  assert.ok(h.surface().querySelector("[data-trace-status-question='FINISHED']"));
   assert.equal(h.messages.some((message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY"), false);
-  h.surface().querySelector("[data-trace-when-read-choice='before']").click();
+  h.surface().querySelector("[data-trace-status-answer='before']").click();
   const sent = plainJson(h.messages.at(-1));
   assert.equal(sent.type, "TRACE_SET_READER_STATUS");
   assert.equal(sent.payload.status, "FINISHED");
@@ -3974,7 +3974,7 @@ test("library-overlay Library full is not kept through a redraw, so Add can try 
   assert.equal(state.sent.filter((m) => m.type === "TRACE_QUICK_ADD").length, 2, "the tap after the redraw tries again");
 });
 
-async function askingListing(askWhenRead, reply = { ok: true }) {
+async function askingListing(askWhenRead, reply = { ok: true }, entry = {}) {
   const entryId = "00000000-0000-4000-8000-000000012347";
   const messages = [];
   const projection = {
@@ -3985,6 +3985,7 @@ async function askingListing(askWhenRead, reply = { ok: true }) {
         canonicalReaderStatus: "READING",
         entryId,
         chapters: { current: 3, total: 3 },
+        ...entry,
       },
     },
     workPreferences: {},
@@ -4014,12 +4015,12 @@ test("listing asks when it was read when Trace said to", async () => {
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
 
-  const panel = surface.querySelector("[data-trace-when-read='FINISHED']");
+  const panel = surface.querySelector("[data-trace-status-question='FINISHED']");
   assert.ok(panel);
   assert.equal(window.document.getElementById(panel.getAttribute("aria-labelledby")).textContent, "When did you read it?");
   assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
 
-  panel.querySelector("[data-trace-when-read-choice='year']").click();
+  panel.querySelector("[data-trace-status-answer='year']").click();
   const sent = messages.filter((message) => message.type === "TRACE_SET_READER_STATUS");
   const now = new Date();
   const year = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
@@ -4035,9 +4036,9 @@ test("listing Cancel sends nothing", async () => {
   const { window, messages } = await askingListing({ "ao3:99812347": Date.now() + 60_000 });
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='DROPPED']").click();
-  surface.querySelector("[data-trace-when-read-cancel]").click();
+  surface.querySelector("[data-trace-status-question-cancel]").click();
 
-  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(surface.querySelector("[data-trace-status-question]"), null);
   assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
 });
 
@@ -4046,7 +4047,7 @@ test("listing saves straight away without a fresh answer from Trace", async () =
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
 
-  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(surface.querySelector("[data-trace-status-question]"), null);
   const sent = messages.filter((message) => message.type === "TRACE_SET_READER_STATUS");
   assert.equal(sent.length, 1);
   assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
@@ -4056,7 +4057,7 @@ test("listing says why a year answer was refused", async () => {
   const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error: "future_year" });
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
-  surface.querySelector("[data-trace-when-read-choice='before']").click();
+  surface.querySelector("[data-trace-status-answer='before']").click();
   await sleep(20);
 
   const text = window.document.querySelector("[data-trace-action-surface]").textContent || "";
@@ -4069,7 +4070,7 @@ test("listing stops asking after any status change", async () => {
   window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='PAUSED']").click();
   window.document.querySelector("[data-trace-action-surface] [data-trace-status-choice='FINISHED']").click();
 
-  assert.equal(window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(window.document.querySelector("[data-trace-status-question]"), null);
   assert.deepEqual(
     messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").map((message) => message.payload.status),
     ["PAUSED", "FINISHED"],
@@ -4081,7 +4082,7 @@ test("listing doesn't ask once Trace's answer has run out", async () => {
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
 
-  assert.equal(surface.querySelector("[data-trace-when-read]"), null);
+  assert.equal(surface.querySelector("[data-trace-status-question]"), null);
   assert.equal(messages.filter((message) => message.type === "TRACE_SET_READER_STATUS").length, 1);
 });
 
@@ -4089,7 +4090,7 @@ test("listing says a story is already Dropped", async () => {
   const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error: "already_dropped" });
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='DROPPED']").click();
-  surface.querySelector("[data-trace-when-read-choice='before']").click();
+  surface.querySelector("[data-trace-status-answer='before']").click();
   await sleep(20);
 
   assert.match(window.document.querySelector("[data-trace-action-surface]").textContent || "",
@@ -4104,7 +4105,7 @@ for (const [status, error, label] of [
     const { window } = await askingListing({ "ao3:99812347": Date.now() + 60_000 }, { ok: false, error });
     const { surface } = openTraceLens(window);
     surface.querySelector(`[data-trace-status-choice='${status}']`).click();
-    surface.querySelector("[data-trace-when-read-choice='before']").click();
+    surface.querySelector("[data-trace-status-answer='before']").click();
     await sleep(20);
 
     const badge = window.document.querySelector("[data-trace-library-lens]");
@@ -4130,13 +4131,13 @@ test("listing keeps the question open when the page gets focus", async () => {
   const { surface } = openTraceLens(window);
   surface.querySelector("[data-trace-status-choice='FINISHED']").click();
   await sleep(20);
-  surface.querySelector("[data-trace-when-read-choice='before']").focus();
+  surface.querySelector("[data-trace-status-answer='before']").focus();
   window.dispatchEvent(new window.Event("focus"));
   await sleep(150);
 
   const redrawn = window.document.querySelector("[data-trace-action-surface]");
   assert.notEqual(redrawn, surface);
-  const choice = redrawn.querySelector("[data-trace-when-read='FINISHED'] [data-trace-when-read-choice='before']");
+  const choice = redrawn.querySelector("[data-trace-status-question='FINISHED'] [data-trace-status-answer='before']");
   assert.ok(choice);
   assert.equal(window.document.activeElement, choice);
 
@@ -4144,6 +4145,59 @@ test("listing keeps the question open when the page gets focus", async () => {
   window.dispatchEvent(new window.Event("focus"));
   await sleep(150);
   assert.ok(window.document.querySelector("[data-trace-action-surface]"));
-  assert.equal(window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(window.document.querySelector("[data-trace-status-question]"), null);
   assert.equal(messages.some((message) => message.type === "TRACE_SET_READER_STATUS"), false);
+});
+
+const FINISHED_ENTRY = { status: "COMPLETED", readerStatus: "COMPLETED", canonicalReaderStatus: "FINISHED" };
+const listingStatusSends = (messages) => messages.filter((message) => message.type === "TRACE_SET_READER_STATUS")
+  .map((message) => plainJson(message.payload));
+
+test("listing asks before a story leaves Finished", async () => {
+  const { window, messages } = await askingListing(null, { ok: true }, FINISHED_ENTRY);
+  const { surface } = openTraceLens(window);
+  for (const [status, label] of [["SAVED", "Saved"], ["READING", "Reading"], ["CAUGHT_UP", "Caught up"], ["PAUSED", "Paused"], ["DROPPED", "Dropped"]]) {
+    surface.querySelector(`[data-trace-status-choice='${status}']`).click();
+    const panel = surface.querySelector(`[data-trace-status-question='${status}']`);
+    assert.equal(window.document.getElementById(panel.getAttribute("aria-labelledby")).textContent, `Change Finished to ${label}?`);
+    assert.deepEqual([...panel.querySelectorAll("button")].map((button) => button.textContent),
+      ["Read it again", "I didn’t finish it", "Cancel"]);
+    panel.querySelector("[data-trace-status-question-cancel]").click();
+    assert.equal(surface.querySelector("[data-trace-status-question]"), null);
+  }
+  assert.deepEqual(listingStatusSends(messages), []);
+});
+
+for (const answer of ["readAgain", "didNotFinish"]) {
+  test(`listing sends ${answer}`, async () => {
+    const { window, messages, entryId } = await askingListing(null, { ok: true }, FINISHED_ENTRY);
+    const { surface } = openTraceLens(window);
+    surface.querySelector("[data-trace-status-choice='READING']").click();
+    surface.querySelector(`[data-trace-status-answer='${answer}']`).click();
+    assert.deepEqual(listingStatusSends(messages), [
+      { workKey: "ao3:99812347", entryId, status: "READING", leaveFinished: answer },
+    ]);
+  });
+}
+
+test("listing Mark read keeps a Finished story Finished", async () => {
+  const h = await markReadListing(
+    { ...FINISHED_ENTRY, chapters: { current: 12, total: 80 }, newChapterCount: 68, workStatus: "wip" },
+    { chapters: "80/90", complete: false },
+  );
+  openTraceLens(h.window);
+  h.surface().querySelector("[data-trace-catchup-action] button").click();
+  assert.equal(h.messages.at(-1).payload.patch.status, "FINISHED");
+});
+
+test("listing Mark read says when a story was Finished somewhere else", async () => {
+  const h = await markReadListing(
+    { chapters: { current: 12, total: 80 }, newChapterCount: 68, workStatus: "wip" },
+    { chapters: "80/90", complete: false },
+    { reply: { ok: false, error: "finished_elsewhere" } },
+  );
+  openTraceLens(h.window);
+  h.surface().querySelector("[data-trace-catchup-action] button").click();
+  assert.match(h.surface().textContent, /This story is Finished now\. Pick a status again to change it\./);
+  assert.equal(h.surface().querySelector("[data-trace-status-selected='1']").getAttribute("data-trace-status-choice"), "FINISHED");
 });

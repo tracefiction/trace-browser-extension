@@ -339,6 +339,57 @@ test("a finished story, or one on this chapter, gets no Continue", async () => {
   }
 });
 
+test("chapter 1 of a finished story asks, and only Yes starts a new read", async () => {
+  const page = await openChapter();
+  try {
+    let done = null;
+    let asked = 0;
+    const readAgain = (callback) => { asked += 1; done = callback; };
+    page.window.TraceReading.storyView({ workKey: WORK, status: "FINISHED", chapters: { current: 22, total: 22 }, readAgain });
+    const bar = page.document.querySelector("[data-trace-place-bar='again']");
+    assert.equal(bar.querySelector("[data-trace-place-title]").textContent, "Reading it again?");
+    assert.equal(asked, 0);
+    const yes = bar.querySelector("[data-trace-place-action]");
+    assert.equal(yes.textContent, "Yes");
+    yes.click();
+    yes.click();
+    assert.equal(asked, 1);
+    done("Couldn’t update. Try again.");
+    assert.match(bar.textContent, /Couldn’t update/);
+    yes.click();
+    done(null);
+    assert.equal(asked, 2);
+    assert.equal(page.document.querySelector("[data-trace-place-bar]"), null);
+  } finally {
+    page.window.close();
+  }
+});
+
+test("Reading it again? stays closed for the visit, and isn't on later chapters", async () => {
+  const finished = { workKey: WORK, status: "FINISHED", chapters: { current: 22, total: 22 }, readAgain() { assert.fail("not asked for"); } };
+  const page = await openChapter();
+  try {
+    page.window.TraceReading.storyView(finished);
+    page.document.querySelector("[data-trace-place-close]").click();
+    assert.equal(page.document.querySelector("[data-trace-place-bar]"), null);
+    assert.deepEqual(JSON.parse(page.window.sessionStorage.getItem("traceReadAgainClosedV1")), { [WORK]: 1 });
+  } finally {
+    page.window.close();
+  }
+  for (const options of [
+    { prepare: (window) => window.sessionStorage.setItem("traceReadAgainClosedV1", JSON.stringify({ [WORK]: 1 })) },
+    { url: "https://archiveofourown.org/works/99100022/chapters/991000105" },
+  ]) {
+    const later = await openChapter(options);
+    try {
+      later.window.TraceReading.storyView(finished);
+      assert.equal(later.document.querySelector("[data-trace-place-bar]"), null);
+    } finally {
+      later.window.close();
+    }
+  }
+});
+
 test("reading the chapter keeps your place on this device, and no text", async () => {
   const page = await openChapter();
   try {

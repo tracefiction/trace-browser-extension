@@ -864,8 +864,31 @@ function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {
         },
       });
     }
+    const rereadPath = /^\/api\/extension\/library\/([0-9a-f-]{36})\/reread$/.exec(path);
+    if (rereadPath && method === "POST") {
+      const body = JSON.parse(options.body);
+      assert.deepEqual(Object.keys(body), ["operationId"]);
+      server.rereads.push(body.operationId);
+      if (server.rereadStatus !== null) return json({ error: "No" }, server.rereadStatus);
+      const lose = server.loseReread;
+      server.loseReread = null;
+      if (lose !== null) server.overlayReachable = false;
+      if (lose === "before") throw new TypeError("Load failed");
+      const row = [...rows.values()].find((candidate) => candidate.entryId === rereadPath[1]);
+      if (!receipts.has(body.operationId)) {
+        if (row.status !== "FINISHED") return json({ error: "Conflict" }, 409);
+        receipts.set(body.operationId, true);
+        row.status = "READING";
+        row.current = 0;
+        row.reads = [...(row.reads ?? []), { finishedOn: null }];
+        tick();
+      }
+      if (lose === "after") throw new TypeError("Load failed");
+      return json({ data: { entry_id: row.entryId } });
+    }
     const patchPath = /^\/api\/extension\/library\/([0-9a-f-]{36})$/.exec(path);
     if (patchPath && method === "PATCH") {
+      if (server.refusePatch?.()) return json({ error: "Slow down" }, 429);
       const { readingActivity, ...body } = JSON.parse(options.body);
       if (body.status !== undefined || body.progress !== undefined) {
         assertReadingActivity(readingActivity);
@@ -891,6 +914,10 @@ function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {
         return json({ error: "Conflict", code: "READ_EARLIER_NEEDS_STATUS_CHANGE" }, 409);
       }
       if (readingActivity) receipts.set(readingActivity.operationId, options.body);
+      // Trace takes the finish away when a Finished story just changes status.
+      if (row.reads && row.status === "FINISHED" && body.status !== undefined && body.status !== "FINISHED") {
+        row.reads.at(-1).finishedOn = null;
+      }
       if (body.status !== undefined) row.status = body.status;
       if (body.progress !== undefined) {
         row.current = body.progress.value;
@@ -902,7 +929,7 @@ function releasedTraceApi({ entries = {}, askWhenRead, readEarlier = false } = {
     }
     return assert.fail(`unexpected ${method} ${path}`);
   };
-  const server = { fetch, rows, patches, accountId: "account-a", finishReachable: true, losePatch: null, overlayReachable: true, operationIds: [] };
+  const server = { fetch, rows, patches, accountId: "account-a", finishReachable: true, losePatch: null, overlayReachable: true, operationIds: [], rereads: [], rereadStatus: null, loseReread: null };
   return server;
 }
 
@@ -1444,4 +1471,135 @@ test("a save that lands after signing out leaves no note", async () => {
   await Promise.all([saving, leaving]);
   assert.equal(puts.includes(PRIVATE_RECORD_KEYS.askWhenRead), false);
   assert.equal(await database.get(PRIVATE_RECORD_KEYS.askWhenRead), null);
+});
+
+const finishedOn4March = () => releasedTraceApi({
+  entries: { "ffn:99200022": { entryId, status: "FINISHED", current: 12, total: 12, reads: [{ finishedOn: "2026-03-04" }] } },
+});
+
+const leaveFinished = (status, answer) => ({
+  type: "TRACE_SET_READER_STATUS",
+  payload: { workKey: "ffn:99200022", entryId, status, ...(answer ? { leaveFinished: answer } : {}) },
+});
+
+test("Read it again keeps a 4 March finish and starts a second read", async () => {
+  const server = finishedOn4March();
+  const controller = await connectedKernel(server);
+  const changed = await controller.handle(leaveFinished("READING", "readAgain"), storySender);
+
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.equal(changed.command.entry.canonicalReaderStatus, "READING");
+  assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: "2026-03-04" }, { finishedOn: null }]);
+  assert.deepEqual(server.patches, []);
+});
+
+test("Read it again for another status starts the read first", async () => {
+  const server = finishedOn4March();
+  const controller = await connectedKernel(server);
+  const changed = await controller.handle(leaveFinished("PAUSED", "readAgain"), storySender);
+
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.equal(server.rereads.length, 1);
+  assert.deepEqual(server.patches, [{ entryId, body: { status: "PAUSED" } }]);
+  assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: "2026-03-04" }, { finishedOn: null }]);
+});
+
+test("I didn't finish it takes the finish away", async () => {
+  const server = finishedOn4March();
+  const controller = await connectedKernel(server);
+  const changed = await controller.handle(leaveFinished("READING", "didNotFinish"), storySender);
+
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  assert.deepEqual(server.rereads, []);
+  assert.deepEqual(server.patches, [{ entryId, body: { status: "READING" } }]);
+  assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: null }]);
+});
+
+for (const [name, setUp] of [
+  ["isn't there yet", (server) => { server.rereadStatus = 404; }],
+  ["is refused", (server) => { server.rereadStatus = 409; }],
+  ["fails", (server) => { server.rereadStatus = 500; }],
+  ["never arrives", (server) => { server.loseReread = "before"; }],
+]) {
+  test(`the finish stays when Read it again ${name}`, async () => {
+    const server = finishedOn4March();
+    setUp(server);
+    const controller = await connectedKernel(server);
+    const changed = await controller.handle(leaveFinished("PAUSED", "readAgain"), storySender);
+
+    assert.equal(changed.ok, false);
+    assert.deepEqual(server.patches, []);
+    assert.equal(server.rows.get("ffn:99200022").status, "FINISHED");
+    assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: "2026-03-04" }]);
+  });
+}
+
+for (const status of ["READING", "PAUSED"]) {
+  test(`Read it again tried twice as ${status} is one new read`, async () => {
+    const server = finishedOn4March();
+    server.loseReread = "after";
+    const controller = await connectedKernel(server);
+    const first = await controller.handle(leaveFinished(status, "readAgain"), storySender);
+    assert.equal(first.ok, false);
+
+    server.overlayReachable = true;
+    const again = await controller.handle(leaveFinished(status, "readAgain"), storySender);
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(new Set(server.rereads).size, 1);
+    assert.equal(server.rows.get("ffn:99200022").status, status);
+    assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: "2026-03-04" }, { finishedOn: null }]);
+  });
+}
+
+test("a story Finished elsewhere isn't changed without asking", async () => {
+  const server = finishedOn4March();
+  const controller = await connectedKernel(server);
+  for (const message of [
+    leaveFinished("READING"),
+    { type: "TRACE_PATCH_LIBRARY_ENTRY", payload: { workKey: "ffn:99200022", entryId, patch: { status: "CAUGHT_UP" } } },
+  ]) {
+    const changed = await controller.handle(message, storySender);
+    assert.equal(changed.ok, false);
+    assert.equal(changed.error, "finished_elsewhere");
+  }
+  assert.deepEqual(server.patches, []);
+  assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: "2026-03-04" }]);
+});
+
+test("only the two answers are accepted, and never for Finished", () => {
+  for (const [status, answer] of [["READING", "yes"], ["READING", true], ["FINISHED", "readAgain"], ["FINISHED", "didNotFinish"]]) {
+    assert.equal(libraryMutationCommandFromMessage(leaveFinished(status, answer), storySender), null, `${status} ${answer}`);
+  }
+});
+
+test("Undo after Trace finishes a story still takes that finish away", async () => {
+  const server = releasedTraceApi({
+    entries: { "ffn:99200022": { entryId, status: "READING", current: 12, total: 12, reads: [{ finishedOn: null }] } },
+  });
+  const controller = await connectedKernel(server);
+  const row = server.rows.get("ffn:99200022");
+  row.status = "FINISHED";
+  row.reads[0].finishedOn = "2026-03-04";
+  const undone = await controller.handle(leaveFinished("READING", "didNotFinish"), storySender);
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.deepEqual(server.rereads, []);
+  assert.deepEqual(server.patches, [{ entryId, body: { status: "READING" } }]);
+  assert.deepEqual(row.reads, [{ finishedOn: null }]);
+});
+
+test("Read it again finishes the job when only the status was refused", async () => {
+  const server = finishedOn4March();
+  const controller = await connectedKernel(server);
+  let refuse = true;
+  server.refusePatch = () => refuse;
+  const first = await controller.handle(leaveFinished("PAUSED", "readAgain"), storySender);
+  assert.equal(first.error, "rate_limited");
+  refuse = false;
+  for (const status of ["READING", "DROPPED", "DROPPED"]) {
+    const next = await controller.handle(leaveFinished(status, "readAgain"), storySender);
+    assert.equal(next.ok, true, `${status} ${JSON.stringify(next)}`);
+    assert.equal(server.rows.get("ffn:99200022").status, status);
+  }
+  assert.equal(server.rereads.length, 1);
+  assert.deepEqual(server.rows.get("ffn:99200022").reads, [{ finishedOn: "2026-03-04" }, { finishedOn: null }]);
 });

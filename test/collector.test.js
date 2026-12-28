@@ -4848,7 +4848,7 @@ test("sheet asks when it was read before marking it Finished", async () => {
   await delay(10);
 
   assert.equal(sent.length, 0);
-  const panel = sheet.querySelector("[data-trace-when-read='FINISHED']");
+  const panel = sheet.querySelector("[data-trace-status-question='FINISHED']");
   assert.ok(panel);
   assert.equal(panel.getAttribute("role"), "group");
   assert.equal(document.getElementById(panel.getAttribute("aria-labelledby")).textContent, "When did you read it?");
@@ -4860,7 +4860,7 @@ test("sheet asks when it was read before marking it Finished", async () => {
   );
   assert.equal(document.activeElement, panel.querySelector("button"));
 
-  panel.querySelector("[data-trace-when-read-choice='before']").click();
+  panel.querySelector("[data-trace-status-answer='before']").click();
   await delay(30);
   const asked = january ? year - 1 : year;
   assert.equal(sent.length, 1);
@@ -4887,9 +4887,9 @@ test("sheet Cancel goes back to the status choices", async () => {
   const dropped = sheet.querySelector("[data-trace-status-choice='DROPPED']");
   dropped.click();
   await delay(10);
-  sheet.querySelector("[data-trace-when-read-cancel]").click();
+  sheet.querySelector("[data-trace-status-question-cancel]").click();
 
-  assert.equal(sheet.querySelector("[data-trace-when-read]"), null);
+  assert.equal(sheet.querySelector("[data-trace-status-question]"), null);
   assert.notEqual(sheet.querySelector("[data-trace-status-choices] [role='radiogroup']").style.display, "none");
   assert.equal(document.activeElement, dropped);
   assert.equal(sent.length, 0);
@@ -4904,13 +4904,73 @@ test("sheet sends Just now as a plain status", async () => {
   const sheet = document.querySelector("[data-trace-story-sheet]");
   sheet.querySelector("[data-trace-status-choice='DROPPED']").click();
   await delay(10);
-  sheet.querySelector("[data-trace-when-read-choice='now']").click();
+  sheet.querySelector("[data-trace-status-answer='now']").click();
   await delay(20);
 
   assert.equal(sent.length, 1);
   assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
   assert.equal(sent[0].payload.status, "DROPPED");
 });
+
+function finishedStorySheet(onStatus) {
+  const sent = [];
+  const { dom } = createStorySheetModalHarness({
+    onSendMessage(message, callback) {
+      if (message.type === "TRACE_WORK_STATE_GET") {
+        callback({ ok: true, state: {
+          workKey: "ao3:99877890", status: "saved", entryId: "entry-story-modal",
+          entry: { entryId: "entry-story-modal", status: "COMPLETED", readerStatus: "COMPLETED",
+            canonicalReaderStatus: "FINISHED", chapters: { current: 12, total: 12 } },
+          syncVersion: new Date().toISOString(),
+        } });
+        return true;
+      }
+      if (message.type !== "TRACE_SET_READER_STATUS") return false;
+      sent.push(plainJson(message.payload));
+      callback(onStatus ? onStatus(message) : { ok: true });
+      return true;
+    },
+  });
+  return { dom, sent };
+}
+
+async function openFinishedSheet(h) {
+  await delay(20);
+  h.dom.window.document.querySelector("[data-trace-story-handle]").click();
+  await delay(20);
+  return h.dom.window.document.querySelector("[data-trace-story-sheet]");
+}
+
+test("sheet asks before a story leaves Finished", async () => {
+  const h = finishedStorySheet();
+  const sheet = await openFinishedSheet(h);
+  for (const [status, label] of [["SAVED", "Saved"], ["READING", "Reading"], ["CAUGHT_UP", "Caught up"], ["PAUSED", "Paused"], ["DROPPED", "Dropped"]]) {
+    sheet.querySelector(`[data-trace-status-choice='${status}']`).click();
+    const panel = sheet.querySelector(`[data-trace-status-question='${status}']`);
+    assert.equal(h.dom.window.document.getElementById(panel.getAttribute("aria-labelledby")).textContent, `Change Finished to ${label}?`);
+    assert.deepEqual([...panel.querySelectorAll("button")].map((button) => button.textContent),
+      ["Read it again", "I didn’t finish it", "Cancel"]);
+    panel.querySelector("[data-trace-status-question-cancel]").click();
+    assert.equal(sheet.querySelector("[data-trace-status-question]"), null);
+  }
+  assert.deepEqual(h.sent, []);
+  h.dom.window.close();
+});
+
+for (const answer of ["readAgain", "didNotFinish"]) {
+  test(`sheet sends ${answer}`, async () => {
+    const h = finishedStorySheet();
+    const sheet = await openFinishedSheet(h);
+    sheet.querySelector("[data-trace-status-choice='READING']").click();
+    sheet.querySelector(`[data-trace-status-answer='${answer}']`).click();
+    await delay(20);
+    assert.deepEqual(h.sent, [
+      { workKey: "ao3:99877890", entryId: "entry-story-modal", status: "READING", leaveFinished: answer },
+    ]);
+    assert.match(h.dom.window.document.querySelector("[data-trace-story-handle]").textContent, /Reading/);
+    h.dom.window.close();
+  });
+}
 
 for (const ask of [false, undefined]) {
   test(`sheet saves Finished straight away when Trace says ${String(ask)}`, async () => {
@@ -4922,7 +4982,7 @@ for (const ask of [false, undefined]) {
     document.querySelector("[data-trace-story-sheet] [data-trace-status-choice='FINISHED']").click();
     await delay(20);
 
-    assert.equal(document.querySelector("[data-trace-when-read]"), null);
+    assert.equal(document.querySelector("[data-trace-status-question]"), null);
     assert.equal(sent.length, 1);
     assert.equal(Object.hasOwn(sent[0].payload, "readEarlier"), false);
   });
@@ -4943,7 +5003,7 @@ test("sheet doesn't ask once Trace's answer has run out", async () => {
   await delay(20);
   await chooseInSheet(dom, "FINISHED");
 
-  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(dom.window.document.querySelector("[data-trace-status-question]"), null);
   assert.equal(sent.length, 1);
 });
 
@@ -4956,7 +5016,7 @@ test("sheet stops asking when Trace no longer has the answer", async () => {
   await delay(20);
   await chooseInSheet(dom, "FINISHED");
 
-  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(dom.window.document.querySelector("[data-trace-status-question]"), null);
   assert.equal(sent.length, 1);
 });
 
@@ -4966,7 +5026,7 @@ test("sheet stops asking after any status change", async () => {
   await chooseInSheet(dom, "PAUSED");
   await chooseInSheet(dom, "FINISHED");
 
-  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(dom.window.document.querySelector("[data-trace-status-question]"), null);
   assert.deepEqual(sent.map((message) => message.payload.status), ["PAUSED", "FINISHED"]);
 });
 
@@ -4979,7 +5039,7 @@ test("sheet shows why a year answer was refused", async () => {
   await delay(20);
   document.querySelector("[data-trace-story-sheet] [data-trace-status-choice='FINISHED']").click();
   await delay(10);
-  document.querySelector("[data-trace-when-read-choice='year']").click();
+  document.querySelector("[data-trace-status-answer='year']").click();
   await delay(30);
 
   assert.match(
@@ -4997,7 +5057,7 @@ for (const [status, error, label] of [
     await delay(20);
     await chooseInSheet(dom, status);
     const document = dom.window.document;
-    document.querySelector("[data-trace-when-read-choice='year']").click();
+    document.querySelector("[data-trace-status-answer='year']").click();
     await delay(30);
 
     const handle = document.querySelector("[data-trace-story-handle]");
@@ -5021,7 +5081,7 @@ test("sheet says a story is already Dropped", async () => {
   await delay(20);
   await chooseInSheet(dom, "DROPPED");
   const document = dom.window.document;
-  document.querySelector("[data-trace-when-read-choice='year']").click();
+  document.querySelector("[data-trace-status-answer='year']").click();
   await delay(30);
 
   const copy = /This story is already Dropped\. Your answer wasn’t saved\./;
@@ -5035,15 +5095,15 @@ test("sheet keeps the question open when the page gets focus", async () => {
   await delay(20);
   await chooseInSheet(dom, "FINISHED");
   const document = dom.window.document;
-  const before = document.querySelector("[data-trace-when-read]");
-  document.querySelector("[data-trace-when-read-choice='before']").focus();
+  const before = document.querySelector("[data-trace-status-question]");
+  document.querySelector("[data-trace-status-answer='before']").focus();
   dom.window.dispatchEvent(new dom.window.Event("focus"));
   await delay(30);
 
-  const panels = document.querySelectorAll("[data-trace-when-read='FINISHED']");
+  const panels = document.querySelectorAll("[data-trace-status-question='FINISHED']");
   assert.equal(panels.length, 1);
   assert.notEqual(panels[0], before);
-  assert.equal(document.activeElement, panels[0].querySelector("[data-trace-when-read-choice='before']"));
+  assert.equal(document.activeElement, panels[0].querySelector("[data-trace-status-answer='before']"));
   document.activeElement.click();
   await delay(20);
   assert.equal(sent.length, 1);
@@ -5055,11 +5115,11 @@ test("sheet drops the open question when Trace no longer has the answer", async 
   const { dom } = askingStorySheet(() => ask);
   await delay(20);
   await chooseInSheet(dom, "FINISHED");
-  assert.ok(dom.window.document.querySelector("[data-trace-when-read]"));
+  assert.ok(dom.window.document.querySelector("[data-trace-status-question]"));
   ask = undefined;
   dom.window.dispatchEvent(new dom.window.Event("online"));
   await delay(20);
-  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(dom.window.document.querySelector("[data-trace-status-question]"), null);
 });
 
 test("sheet blocks overlapping changes during a save", async () => {
@@ -6238,7 +6298,7 @@ test("finish band marks an ongoing FFN last chapter caught up", () => {
   assert.doesNotMatch(band.getAttribute("style") || "", /Geist|Manrope|rgb\(255,\s*253,\s*248\)/);
 
   dom.window.document.querySelector("[data-trace-status-choice='DROPPED']").click();
-  assert.equal(dom.window.document.querySelector("[data-trace-when-read]"), null);
+  assert.equal(dom.window.document.querySelector("[data-trace-status-question]"), null);
   assert.equal(sent.filter((msg) => msg.type === "TRACE_SET_READER_STATUS").length, 1);
 });
 
@@ -9586,6 +9646,43 @@ test("told to reload, a manual page reloads once", async () => {
   }
 });
 
+test("Mark read on the story page keeps a Finished story Finished", async () => {
+  const h = storySheetRowsHarness({
+    entries: {
+      "ao3:99877891": {
+        entryId: "entry-mark-read", status: "COMPLETED", readerStatus: "COMPLETED", canonicalReaderStatus: "FINISHED",
+        chapters: { current: 12, total: 14 }, catchupState: "BEHIND", newChapterCount: 2, workStatus: "wip",
+      },
+    },
+  });
+  h.handle().click();
+  await delay(20);
+  h.sheet().querySelector("[data-trace-catchup-action] button").click();
+  await delay(20);
+  const patches = h.sent.filter((message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY");
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].payload.patch.status, "FINISHED");
+  h.dom.window.close();
+});
+
+test("Mark read on the story page says when a story was Finished somewhere else", async () => {
+  const h = storySheetRowsHarness({
+    entries: {
+      "ao3:99877891": {
+        entryId: "entry-mark-read", status: "READING", readerStatus: "READING",
+        chapters: { current: 12, total: 14 }, catchupState: "BEHIND", newChapterCount: 2, workStatus: "wip",
+      },
+    },
+    reply: (message) => message.type === "TRACE_PATCH_LIBRARY_ENTRY" ? { ok: false, error: "finished_elsewhere" } : null,
+  });
+  h.handle().click();
+  await delay(20);
+  h.sheet().querySelector("[data-trace-catchup-action] button").click();
+  await delay(20);
+  assert.match(h.sheet().textContent, /This story is Finished now\. Pick a status again to change it\./);
+  h.dom.window.close();
+});
+
 test("page reports whether its tab is private on handoff", async () => {
   const url = "https://archiveofourown.org/works/99100022/chapters/991000101";
   for (const [privateTab, expected] of [[true, true], [false, false], [undefined, null]]) {
@@ -9703,6 +9800,11 @@ test("popup quick-add and status use the page commands", async () => {
   assert.equal(updates.length, 1);
   assert.equal(updates[0].payload.workKey, "ffn:99200022");
   assert.equal(updates[0].payload.status, "READING");
+  for (const answer of ["readAgain", "didNotFinish"]) {
+    await h.sendRuntimeMessage({ type: "TRACE_POPUP_SET_READER_STATUS", status: "PAUSED", leaveFinished: answer,
+      entry: { entryId: "00000000-0000-4000-8000-000000000123", canonicalReaderStatus: "FINISHED" } }, sender);
+    assert.equal(h.sent.filter((message) => message.type === "TRACE_SET_READER_STATUS").at(-1).payload.leaveFinished, answer);
+  }
   h.dom.window.close();
 });
 
@@ -11174,7 +11276,7 @@ function storySheetRowsHarness(options = {}) {
       onMessage: { addListener() {} },
       sendMessage(message, callback) {
         sent.push(message);
-        if (typeof callback === "function") callback({ ok: true });
+        if (typeof callback === "function") callback(options.reply?.(message) || { ok: true });
         // Like the background: a hidden preference lands in the Library
         // cache, and the page hears about it.
         if (message && message.type === "TRACE_SET_HIDDEN_WORK") {
