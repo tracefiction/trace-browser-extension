@@ -85,6 +85,13 @@ if (isLikelyIosExtensionUi) {
   document.documentElement.dataset.tracePlatform = "ios";
 }
 
+// On Android the popup covers the whole browser, tabs it opens included.
+const popupCoversBrowser = /Android/.test(navigator.userAgent || "");
+if (popupCoversBrowser) {
+  document.body.dataset.tracePlatform = "android";
+  document.documentElement.dataset.tracePlatform = "android";
+}
+
 function isSafariExtensionUi() {
   try {
     if (typeof location !== "undefined" && location.protocol === "safari-web-extension:") return true;
@@ -3858,6 +3865,13 @@ function setArchiveLinks() {
   const ffn = document.getElementById("popup-open-ffn");
   if (ao3) ao3.href = AO3_WORKS_URL;
   if (ffn) ffn.href = FFN_HOME_URL;
+  if (!popupCoversBrowser) return;
+  for (const link of [ao3, ffn]) {
+    link?.addEventListener("click", (event) => {
+      event.preventDefault();
+      openTraceApp(link.href);
+    });
+  }
 }
 
 setArchiveLinks();
@@ -5382,6 +5396,10 @@ function runSessionAction(action, actionControl, onDone = null) {
       sessionReplyTaken(sequence, response);
       renderKernelSnapshot(response?.snapshot);
       onDone?.();
+      if (popupCoversBrowser && response?.traceOpened === true) {
+        window.close();
+        return;
+      }
       if (response?.snapshot?.state === "connected") requestKernelPopupState();
       else if (response?.traceOpened !== true && connectFoundNoWebsiteSignIn(action, response?.snapshot)) {
         openTraceApp(TRACE_HOME_URL);
@@ -5408,7 +5426,9 @@ function openTraceApp(url) {
   }
   try {
     if (ext.tabs?.create) {
-      void extensionPromiseCall(ext.tabs, "create", [{ url }]).catch(() => {
+      void extensionPromiseCall(ext.tabs, "create", [{ url }]).then(() => {
+        if (popupCoversBrowser) window.close();
+      }, () => {
         window.location.href = url;
       });
     } else {

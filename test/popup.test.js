@@ -2175,6 +2175,57 @@ test("Connect lets the background open Trace", async () => {
   assert.match(h.document.getElementById("popup-lead").textContent, /Trace connects and takes you back to your story/);
 });
 
+const ANDROID = "Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0";
+const pressed = (h, id) => {
+  const click = new h.window.MouseEvent("click", { bubbles: true, cancelable: true });
+  h.document.getElementById(id).dispatchEvent(click);
+  return click;
+};
+
+test("on Android, a page the popup opens is a tab, and the popup closes", async () => {
+  for (const [id, url] of [["popup-open-ao3", "https://archiveofourown.org/works"], ["popup-open-ffn", "https://www.fanfiction.net/"]]) {
+    const h = createPopupHarness({ userAgent: ANDROID, promiseRuntime: true });
+    await flush();
+    assert.equal(pressed(h, id).defaultPrevented, true);
+    await flush();
+    assert.deepEqual(h.createdTabs, [url]);
+    assert.equal(h.closeCalled, true);
+  }
+  const computer = createPopupHarness({ promiseRuntime: true });
+  await flush();
+  assert.equal(pressed(computer, "popup-open-ao3").defaultPrevented, false);
+  await flush();
+  assert.deepEqual(computer.createdTabs, []);
+  assert.equal(computer.closeCalled, false);
+});
+
+test("on Android, Connect closes the popup once Trace opens", async () => {
+  for (const [userAgent, closes] of [[ANDROID, true], [undefined, false]]) {
+    const h = createPopupHarness({ userAgent, sessionMode: "kernel", sessionActionResponse: {
+      ok: true,
+      snapshot: { state: "signed_out", accountId: null, canExecuteAuthenticated: false, reason: "credential_absent" },
+      action: { kind: "unavailable" },
+      traceOpened: true,
+    } });
+    await flush();
+    pressed(h, "popup-cta");
+    await flush();
+    assert.equal(h.closeCalled, closes);
+  }
+});
+
+test("on Android, the popup fills the screen and the page scrolls", async () => {
+  const h = createPopupHarness({ userAgent: ANDROID });
+  await flush();
+  const style = (selector) => h.window.getComputedStyle(h.document.querySelector(selector));
+  assert.equal(style("body").maxWidth, "none");
+  assert.equal(style("body").overflow, "visible");
+  assert.notEqual(style(".popup").maxHeight, "600px");
+  const computer = createPopupHarness();
+  await flush();
+  assert.equal(computer.window.getComputedStyle(computer.document.querySelector(".popup")).maxHeight, "600px");
+});
+
 test("Connect re-reads the session when the reply is lost", async () => {
   const h = createPopupHarness({ sessionMode: "kernel", sessionActionResponse: { held: true } });
   await flush();

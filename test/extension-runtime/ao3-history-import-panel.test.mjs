@@ -38,9 +38,11 @@ function sheet({ readerView = true, replies = {}, userAgent = null } = {}) {
     <div class="popup-actions"><button id="popup-import-open-tabs">Import open tabs</button><p id="popup-open-tabs-help"></p></div>
   </body></html>`, { runScripts: "outside-only", url: "safari-web-extension://trace-test/popup.html" });
   const { window } = dom;
-  windows.push(window);
+  windows.push({ close: window.close.bind(window) });
   if (userAgent) Object.defineProperty(window.navigator, "userAgent", { value: userAgent });
   const sent = [];
+  const opened = [];
+  window.close = () => { opened.push("closed"); };
   window.browser = {
     runtime: {
       async sendMessage(message) {
@@ -49,7 +51,7 @@ function sheet({ readerView = true, replies = {}, userAgent = null } = {}) {
         return typeof reply === "function" ? reply(message) : reply ?? { ok: true, view: { status: "idle" }, startable: true };
       },
     },
-    tabs: { async query() { return [{ id: TAB }]; } },
+    tabs: { async query() { return [{ id: TAB }]; }, async create({ url }) { opened.push(url); } },
   };
   window.eval(PANEL);
   const $ = (selector) => window.document.querySelector(selector);
@@ -65,7 +67,7 @@ function sheet({ readerView = true, replies = {}, userAgent = null } = {}) {
   };
   const steps = () => [...window.document.querySelectorAll(".popup-history-steps li")].filter(visible).map((node) =>
     [...node.children].filter(visible).map((part) => part.textContent).join(" ") + (node.getAttribute("aria-current") ? " (current)" : ""));
-  return { window, sent, $, buttons, text, click, visible, steps };
+  return { window, sent, opened, $, buttons, text, click, visible, steps };
 }
 
 test("offers the import where it can start and asks once first", async () => {
@@ -794,6 +796,193 @@ test("on Android, the bar points at the browser's menu", async (t) => {
     ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
     await settle();
     assert.equal(bar(page.window).line, "Trace has found 214 stories so far. To carry on, open Trace from your browser’s menu.");
+  } finally {
+    page.restore();
+  }
+});
+
+const ANDROID = "Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0";
+
+test("on Android, the popup closes once reading starts", async () => {
+  const start = { ok: true, reading: true, view: view({ pagesRead: 0, works: 0, totalPages: null, remainingMs: null }) };
+  for (const [userAgent, opened] of [[ANDROID, ["closed"]], [null, []]]) {
+    const s = sheet({ userAgent, replies: { status: onComputer({ status: "idle" }), start } });
+    await flush(s.window);
+    await s.click("Import your whole History");
+    await s.click("Start");
+    assert.deepEqual(s.opened, opened);
+  }
+  const resumed = sheet({ userAgent: ANDROID, replies: {
+    status: onComputer(view({ status: "paused", reason: "paused_by_you" })), resume: { ok: true, reading: true, view: view() } } });
+  await flush(resumed.window);
+  await resumed.click("Carry on");
+  assert.deepEqual(resumed.opened, ["closed"]);
+});
+
+test("on Android, the popup stays when reading can't start", async () => {
+  const refused = sheet({ userAgent: ANDROID, replies: {
+    status: onComputer({ status: "idle" }), start: { ok: false, error: "signed_out" } } });
+  await flush(refused.window);
+  await refused.click("Import your whole History");
+  await refused.click("Start");
+  assert.deepEqual(refused.opened, []);
+  assert.match(refused.text().join(" "), /Sign in to AO3/);
+
+  const away = sheet({ userAgent: ANDROID, replies: {
+    status: onComputer(view({ status: "paused", reason: "paused_by_you" })), resume: { ok: true, reading: false, view: view() } } });
+  await flush(away.window);
+  await away.click("Carry on");
+  assert.deepEqual(away.opened, [], "the page didn't take it up");
+});
+
+test("on Android, the popup says to close it while reading", async () => {
+  const s = sheet({ userAgent: ANDROID, replies: { status: onComputer(view()) } });
+  await flush(s.window);
+  assert.match(s.text().join(" "), /Close this to carry on\. Trace reads while the AO3 page is on your screen\./);
+  assert.doesNotMatch(s.text().join(" "), /Keep this tab in front/);
+});
+
+test("on Android, Continue in Trace closes the popup too", async () => {
+  const id = "11111111-2222-4333-8444-555555555555";
+  const url = `https://tracefiction.com/import/history#handoff=${id}`;
+  const done = view({ status: "finished", reason: "reached_last_page" });
+  for (const [userAgent, opened] of [[ANDROID, [url, "closed"]], [null, [url]]]) {
+    const s = sheet({ userAgent, replies: { status: onComputer(done),
+      review: { ok: true, view: done, handoff: { handoffID: id, expiresAtMs: Date.now() + 60_000, url } } } });
+    s.window.TRACE_EXTENSION_WEB_ORIGIN = "https://tracefiction.com";
+    await flush(s.window);
+    await s.click("Continue in Trace");
+    assert.deepEqual(s.opened, opened);
+  }
+});
+
+function wakeLocks(t, userAgent) {
+  const locks = [];
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent, wakeLock: {
+    async request() {
+      const lock = { released: false, async release() { lock.released = true; } };
+      locks.push(lock);
+      return lock;
+    },
+  } } });
+  t.after(() => { Object.defineProperty(globalThis, "navigator", navigator); });
+  return locks;
+}
+
+const nextTick = async () => {
+  globalThis.__traceAo3HistoryImportLoopV1.poke();
+  await new Promise((resolve) => setTimeout(resolve, 560));
+};
+
+test("on Android, the screen stays on only while Trace reads", async (t) => {
+  const locks = wakeLocks(t, ANDROID);
+  const page = ao3Page([{ wait: 600_000, view: view() }, { wait: 600_000, view: view() },
+    { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.deepEqual(locks.map((lock) => lock.released), [false]);
+    locks[0].released = true;
+    await nextTick();
+    assert.deepEqual(locks.map((lock) => lock.released), [true, false], "asked again once the browser let go");
+    bar(page.window).button.click();
+    await settle();
+    assert.deepEqual(locks.map((lock) => lock.released), [true, true]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("the popup says when it can't open a saved History", async () => {
+  let failing = true;
+  const s = sheet({ replies: { status: () => failing
+    ? { ok: false, error: "storage_read_failed", startable: true, web: true } : onComputer({ status: "idle" }) } });
+  await flush(s.window);
+  assert.deepEqual(s.buttons(), []);
+  assert.match(s.text().join(" "), /can’t open what it saved of your AO3 History right now/);
+  failing = false;
+  s.window.__traceAo3HistoryImportPanel.refresh();
+  await flush(s.window);
+  assert.deepEqual(s.buttons(), ["Import your whole History"]);
+});
+
+test("a Pause that fails says so and keeps reading", async () => {
+  const page = ao3Page([{ wait: 600_000, view: view() }, { ok: false }, { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    bar(page.window).button.click();
+    await settle();
+    assert.equal(bar(page.window).line, "Trace couldn’t pause. Try again.");
+    assert.equal(bar(page.window).button.disabled, false);
+    assert.ok(globalThis.__traceAo3HistoryImportLoopV1);
+    bar(page.window).button.click();
+    await settle();
+    assert.equal(bar(page.window).title, "Paused");
+    assert.equal(globalThis.__traceAo3HistoryImportLoopV1, undefined);
+  } finally {
+    page.restore();
+  }
+});
+
+test("on Android, a tab showing the desktop site stays on, and sleeps when nothing is read", async (t) => {
+  const locks = wakeLocks(t, "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0");
+  const page = ao3Page([{ wait: 600_000, view: view() }, { wait: 600_000, reading: false }, { stop: true }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true, true);
+    await settle();
+    assert.deepEqual(locks.map((lock) => lock.released), [false]);
+    await nextTick();
+    assert.deepEqual(locks.map((lock) => lock.released), [true]);
+    await nextTick();
+  } finally {
+    page.restore();
+  }
+});
+
+test("on Android, a screen lock granted after Pause is let go", async (t) => {
+  const locks = wakeLocks(t, ANDROID);
+  const request = navigator.wakeLock.request;
+  let grant;
+  navigator.wakeLock.request = () => new Promise((resolve) => { grant = async () => resolve(await request()); });
+  const page = ao3Page([{ wait: 600_000, view: view() }, { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    bar(page.window).button.click();
+    await settle();
+    await grant();
+    await settle();
+    assert.deepEqual(locks.map((lock) => lock.released), [true]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("on Android, the screen can turn off when Trace stops answering", async (t) => {
+  const locks = wakeLocks(t, ANDROID);
+  const page = ao3Page([{ wait: 600_000, view: view() }, "no answer", { stop: true }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    await nextTick();
+    assert.deepEqual(locks.map((lock) => lock.released), [true]);
+    await nextTick();
+  } finally {
+    page.restore();
+  }
+});
+
+test("on a computer, the screen is left alone", async (t) => {
+  const locks = wakeLocks(t, "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0");
+  const page = ao3Page([{ wait: 600_000, view: view() }, { stop: true }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    assert.equal(locks.length, 0);
+    bar(page.window).button.click();
+    await settle();
   } finally {
     page.restore();
   }

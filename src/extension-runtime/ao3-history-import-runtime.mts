@@ -21,7 +21,7 @@ import { WEB_HISTORY_RECEIVED, WEB_HISTORY_REQUEST, type HistoryCoverage, type W
 export const AO3_HISTORY_IMPORT_ALARM = "trace-ao3-history-import";
 const AO3_SITE_PATTERN = "https://*.archiveofourown.org/*";
 
-export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs: number, web = false): unknown {
+export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs: number, web = false, android = false): unknown {
   const scope = globalThis as unknown as Record<string, unknown>;
   const key = "__traceAo3HistoryImportLoopV1";
   const existing = scope[key] as { poke(): void } | undefined;
@@ -63,7 +63,8 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     ? "Safari’s toolbar"
     : "your browser’s toolbar";
   // Firefox for Android keeps extensions in its menu.
-  const openTrace = () => /Android/.test(agent) ? "open Trace from your browser’s menu"
+  const onAndroid = android || /Android/.test(agent);
+  const openTrace = () => onAndroid ? "open Trace from your browser’s menu"
     : `${web ? "click" : "tap"} the Trace button in ${toolbar}`;
   // The same page-luminance tokens as every other Trace panel on AO3 (see
   // traceHostPageTokens in collector.js), so a dark phone on AO3's white skin
@@ -165,6 +166,10 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       }
       button.disabled = true;
       void send({ action: "tab_pause" }).then((reply) => {
+        if (reply?.ok === false) {
+          render(lastView, "Trace couldn’t pause. Try again.");
+          return;
+        }
         stop();
         if (reply && reply.view) render(reply.view);
         button.disabled = false;
@@ -302,6 +307,25 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     bar.fill.style.width = `${Math.round(share * 1_000) / 10}%`;
   }
 
+  // Android turns the screen off part-way through a long History, and reading stops with it.
+  let awake: WakeLockSentinel | null = null;
+  let waking = false;
+  const keepAwake = async (): Promise<void> => {
+    if (!onAndroid || waking || (awake !== null && !awake.released)) return;
+    waking = true;
+    try {
+      awake = await navigator.wakeLock.request("screen");
+      if (stopped) letSleep();
+    } catch {
+    } finally {
+      waking = false;
+    }
+  };
+  const letSleep = (): void => {
+    void awake?.release().catch(() => undefined);
+    awake = null;
+  };
+
   const read = async (url: string): Promise<Record<string, unknown>> => {
     const controller = new AbortController();
     const limit = setTimeout(() => controller.abort(), timeoutMs);
@@ -330,6 +354,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
   };
   function stop(): void {
     stopped = true;
+    letSleep();
     if (timer !== null) clearTimeout(timer);
     document.removeEventListener("visibilitychange", shown);
     delete scope[key];
@@ -354,6 +379,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     }
     if (stopped) return;
     if (next === null) {
+      letSleep();
       schedule(10_000);
       return;
     }
@@ -361,6 +387,8 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       stop();
       return;
     }
+    if (next.reading === false) letSleep();
+    else void keepAwake();
     const wait = typeof next.wait === "number" && Number.isFinite(next.wait) ? next.wait : 10_000;
     schedule(Math.min(Math.max(wait, 500), 16 * 60_000));
   }
@@ -487,6 +515,7 @@ export type SheetError =
   | "already_started"
   | "storage_full"
   | "storage_write_failed"
+  | "storage_read_failed"
   | "review_not_ready"
   | "history_handoff_unavailable"
   | "not_authenticated"
@@ -497,6 +526,7 @@ export type SheetReply =
       readonly ok: true;
       readonly view: HistoryRunView;
       readonly startable?: boolean;
+      readonly reading?: boolean;
       readonly web?: boolean;
       readonly pageMs?: number;
       readonly handoff?: { readonly handoffID: string; readonly expiresAtMs: number; readonly url?: string };
@@ -505,6 +535,7 @@ export type SheetReply =
       readonly ok: false;
       readonly error: SheetError;
       readonly view?: HistoryRunView;
+      readonly startable?: boolean;
       readonly web?: boolean;
     };
 
@@ -546,6 +577,13 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     }
   }
 
+  // A tab showing the desktop site doesn't say it's on Android.
+  async function onAndroid(): Promise<boolean> {
+    if (runtime.getPlatformInfo === undefined) return false;
+    const info = await call<unknown>(runtime, "getPlatformInfo", []).catch(() => null);
+    return isRecord(info) && info.os === "android";
+  }
+
   const store = environment.store ??
     (environment.databaseFactory === null ? new MemoryHistoryStore() : new IndexedDbHistoryStore(environment.databaseFactory));
 
@@ -564,7 +602,7 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
       const result = await inTab<unknown>(
         tab.id,
         ao3HistoryLoopInTab as (...args: never[]) => unknown,
-        [AO3_HISTORY_IMPORT_MESSAGE, MAX_HISTORY_PAGE_CHARS, REQUEST_TIMEOUT_MS, web],
+        [AO3_HISTORY_IMPORT_MESSAGE, MAX_HISTORY_PAGE_CHARS, REQUEST_TIMEOUT_MS, web, await onAndroid()],
       );
       return result === "started" || result === "running" ? result : "failed";
     },
@@ -579,11 +617,13 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
   });
   environment.whenAccountLeaves(() => history.accountLeft());
 
+  async function siteAllowed(): Promise<boolean> {
+    if (permissions?.contains === undefined) return true;
+    return (await call<boolean>(permissions, "contains", [{ origins: [AO3_SITE_PATTERN] }]).catch(() => false)) === true;
+  }
+
   async function signedInUser(tabId: number | null): Promise<string | { readonly error: SheetError }> {
-    if (permissions?.contains !== undefined) {
-      const allowed = await call<boolean>(permissions, "contains", [{ origins: [AO3_SITE_PATTERN] }]).catch(() => false);
-      if (allowed !== true) return { error: "no_site_access" };
-    }
+    if (!(await siteAllowed())) return { error: "no_site_access" };
     const tab = await ao3Tab(tabId);
     if (tab === "no_site_access") return { error: "no_site_access" };
     if (typeof tab === "string") return { error: "open_ao3_first" };
@@ -632,6 +672,8 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
     return reply;
   }
 
+  const isReading = (view: HistoryRunView) => view.status === "running" && history.reading;
+
   async function handle(message: Record<string, unknown>): Promise<SheetReply> {
     const tabId = typeof message.tabId === "number" && Number.isSafeInteger(message.tabId) ? message.tabId : null;
     switch (message.action) {
@@ -639,8 +681,10 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
         void history.wake(tabId);
         const [account, tab, web] = await Promise.all([environment.account().catch(() => null), ao3Tab(tabId),
           (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false)]);
-        return { ok: true, view: await history.view(), startable: account !== null && typeof tab !== "string", web,
-          pageMs: pageEstimateMs() };
+        const startable = account !== null && typeof tab !== "string";
+        const view = await history.view().catch(() => null);
+        if (view === null) return { ok: false, error: "storage_read_failed", startable, web };
+        return { ok: true, view, startable, web, pageMs: pageEstimateMs() };
       }
       case "start": {
         const user = await signedInUser(tabId);
@@ -648,12 +692,15 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
         const started = await history.start(user, tabId);
         return "error" in started
           ? { ok: false, error: started.error, view: await history.view() }
-          : { ok: true, view: started };
+          : { ok: true, view: started, reading: isReading(started) };
       }
       case "pause":
         return { ok: true, view: await history.pause() };
-      case "resume":
-        return { ok: true, view: await history.resume(tabId) };
+      case "resume": {
+        if (!(await siteAllowed())) return { ok: false, error: "no_site_access", view: await history.view() };
+        const view = await history.resume(tabId);
+        return { ok: true, view, reading: isReading(view) };
+      }
       case "delete": {
         await environment.webHistory?.discard().catch(() => undefined);
         return { ok: true, view: await history.delete() };
@@ -675,12 +722,12 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
         (environment.reviewOnWeb?.() ?? Promise.resolve(false)).catch(() => false)])
         .then(([view, web]) => ({ ...(instruction as object), view, web }), () => instruction);
       if (message.action === "tab_tick") {
-        void history.tick(pageTab).then(withView).then(sendResponse, () => sendResponse({ wait: 10_000 }));
+        void history.tick(pageTab).then(withView).then(sendResponse, () => sendResponse({ wait: 10_000, reading: false }));
         return true;
       }
       if (message.action === "tab_answer" && typeof message.token === "string") {
         void history.answer(message.token, loadedPageFromTab(message.answer))
-          .then(withView).then(sendResponse, () => sendResponse({ wait: 10_000 }));
+          .then(withView).then(sendResponse, () => sendResponse({ wait: 10_000, reading: false }));
         return true;
       }
       if (message.action === "tab_review") {
@@ -688,7 +735,7 @@ export function installAo3HistoryImport(environment: HistoryImportEnvironment): 
         return true;
       }
       if (message.action === "tab_pause") {
-        void history.pause().then((view) => sendResponse({ stop: true, view }), () => sendResponse({ stop: true }));
+        void history.pause().then((view) => sendResponse({ stop: true, view }), () => sendResponse({ ok: false }));
         return true;
       }
       return false;
