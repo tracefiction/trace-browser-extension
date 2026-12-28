@@ -243,7 +243,8 @@ export class Ao3HistoryImport {
 
   async #load(): Promise<HistoryRun | null> {
     if (!this.#loaded) {
-      const value = await this.#ports.store.readRun().catch(() => null);
+      // A failed read isn't an empty store: starting over would clear what's there.
+      const value = await this.#ports.store.readRun();
       this.#run = isRun(value) ? clone(value) : null;
       this.#loaded = true;
     }
@@ -416,6 +417,13 @@ export class Ao3HistoryImport {
   }
 
   async wake(tabId: number | null = null): Promise<void> {
+    try {
+      await this.#wake(tabId);
+    } catch {
+    }
+  }
+
+  async #wake(tabId: number | null): Promise<void> {
     const loopTab = await this.#serial(async () => {
       const run = await this.#load();
       if (run === null || run.status !== "running") return null;

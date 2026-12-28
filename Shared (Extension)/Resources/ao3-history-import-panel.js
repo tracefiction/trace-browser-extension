@@ -65,6 +65,7 @@
   var STAY = "Stay on this AO3 tab. If you switch tabs or apps, Trace waits and carries on when you’re back.";
   var CANT_READ = "Trace can’t read AO3’s History right now. Nothing was added to your Library.";
   var KEEP_TAB = "Keep this tab in front of you. If you switch to another, Trace waits, then carries on when you come back.";
+  var CLOSE_THIS = "Close this to carry on. Trace reads while the AO3 page is on your screen.";
   var FINISH_LATER = " You can also pause and finish another day.";
   var KEEP_INSIDE = "Nothing in your Library or on AO3 changes.";
   var WEB_COPY_KEPT_MS = 7 * 86400000;
@@ -98,6 +99,8 @@
   };
 
   var agent = (globalThis.navigator && globalThis.navigator.userAgent) || "";
+  // On Android the popup covers the AO3 tab, and Trace only reads while that tab shows.
+  var coversPage = /Android/.test(agent);
   var DEVICE = /iPhone/.test(agent) ? "this iPhone" : /iPad/.test(agent) ? "this iPad" : "this device";
 
   var lastView = null;
@@ -271,6 +274,8 @@
       if (reply && reply.view) lastView = reply.view;
       if (reply && typeof reply.startable === "boolean") startable = reply.startable;
       render();
+      if (coversPage && startable && (action === "start" || action === "resume") &&
+          reply && reply.ok === true && reply.view && reply.view.status === "running") globalThis.close();
     }, function () {
       busy = false;
       note = web ? "Trace didn’t answer. Close and reopen this popup." : "Trace didn’t answer. Close and reopen this sheet.";
@@ -286,8 +291,11 @@
     }
     if (handoff.url) {
       try {
-        if (extension.tabs && typeof extension.tabs.create === "function") extension.tabs.create({ url: handoff.url });
-        else globalThis.open(handoff.url, "_blank", "noopener");
+        if (extension.tabs && typeof extension.tabs.create === "function") {
+          Promise.resolve(extension.tabs.create({ url: handoff.url })).then(function () {
+            if (coversPage) globalThis.close();
+          }, function () {});
+        } else globalThis.open(handoff.url, "_blank", "noopener");
       } catch (_) {}
       return;
     }
@@ -464,7 +472,7 @@
         : progressLine(view);
       lineTwo.textContent = waitingLine || (hasTimeLeft ? timeLeft(view.remainingMs) : "");
       lineTwo.hidden = !lineTwo.textContent;
-      lineThree.textContent = KEEP_TAB + (total > LONG_HISTORY_PAGES ? FINISH_LATER : "");
+      lineThree.textContent = (coversPage ? CLOSE_THIS : KEEP_TAB) + (total > LONG_HISTORY_PAGES ? FINISH_LATER : "");
       lineThree.hidden = false;
       setButton(primary, "", "");
       setButton(secondary, "Pause", "pause");

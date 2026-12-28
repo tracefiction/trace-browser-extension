@@ -593,6 +593,23 @@ test("a run resumes in a restarted background", async () => {
   assert.equal(runOf(store).counts.works, 2);
 });
 
+test("saved progress that can't be read yet is kept", async () => {
+  const store = new MemoryHistoryStore();
+  const clock = fakeClock();
+  const before = harness({ answers: [ok([work(99800001)], 2)], store, clock });
+  await before.history.start(USER, TAB);
+  await before.drive({ until: () => store.run.counts.pages === 1 });
+  const after = harness({ answers: [], store, clock, instance: "2" });
+  store.readRun = async () => { throw new Error("history database transaction timed out"); };
+  await assert.rejects(after.history.start(USER, TAB));
+  await assert.rejects(after.history.tick(TAB));
+  await after.history.wake(TAB);
+  assert.equal(store.works.size, 1);
+  delete store.readRun;
+  assert.equal((await after.history.view()).pagesRead, 1);
+  assert.deepEqual(await after.history.start(USER, TAB), { error: "already_started" });
+});
+
 test("a request with no answer times out and late ones are dropped", async () => {
   const h = harness({ answers: [ok([work(99800001)])] });
   await h.history.start(USER, TAB);

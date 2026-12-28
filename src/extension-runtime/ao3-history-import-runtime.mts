@@ -302,6 +302,25 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     bar.fill.style.width = `${Math.round(share * 1_000) / 10}%`;
   }
 
+  // Android turns the screen off part-way through a long History, and reading stops with it.
+  let awake: WakeLockSentinel | null = null;
+  let waking = false;
+  const keepAwake = async (): Promise<void> => {
+    if (!/Android/.test(agent) || waking || (awake !== null && !awake.released)) return;
+    waking = true;
+    try {
+      awake = await navigator.wakeLock.request("screen");
+      if (stopped) letSleep();
+    } catch {
+    } finally {
+      waking = false;
+    }
+  };
+  const letSleep = (): void => {
+    void awake?.release().catch(() => undefined);
+    awake = null;
+  };
+
   const read = async (url: string): Promise<Record<string, unknown>> => {
     const controller = new AbortController();
     const limit = setTimeout(() => controller.abort(), timeoutMs);
@@ -330,6 +349,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
   };
   function stop(): void {
     stopped = true;
+    letSleep();
     if (timer !== null) clearTimeout(timer);
     document.removeEventListener("visibilitychange", shown);
     delete scope[key];
@@ -354,6 +374,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
     }
     if (stopped) return;
     if (next === null) {
+      letSleep();
       schedule(10_000);
       return;
     }
@@ -361,6 +382,7 @@ export function ao3HistoryLoopInTab(message: string, maxChars: number, timeoutMs
       stop();
       return;
     }
+    void keepAwake();
     const wait = typeof next.wait === "number" && Number.isFinite(next.wait) ? next.wait : 10_000;
     schedule(Math.min(Math.max(wait, 500), 16 * 60_000));
   }

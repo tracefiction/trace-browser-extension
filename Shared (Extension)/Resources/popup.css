@@ -174,13 +174,13 @@ body[data-trace-earned-permission="true"] {
 }
 
 /* Desktop browsers cap a popup at 600px tall and do not scroll it themselves. */
-body:not([data-trace-platform="ios"]):not([data-trace-earned-permission="true"]) .popup {
+body:not([data-trace-platform]):not([data-trace-earned-permission="true"]) .popup {
     max-height: 600px;
     overflow-x: hidden;
     overflow-y: auto;
 }
 
-body:not([data-trace-platform="ios"]):not([data-trace-earned-permission="true"]) .popup > * {
+body:not([data-trace-platform]):not([data-trace-earned-permission="true"]) .popup > * {
     flex-shrink: 0;
 }
 
@@ -962,11 +962,12 @@ body[data-trace-reader-view="true"] .popup-footer,
 body[data-trace-reader-view="link"] .popup-footer,
 body[data-trace-reader-view="true"] .popup-preferences,
 body[data-trace-reader-view="link"] .popup-preferences { display: none; }
-html[data-trace-platform="ios"], body[data-trace-platform="ios"] {
+html[data-trace-platform], body[data-trace-platform] {
     width: 100%; min-width: 0; max-width: none;
 }
 body[data-trace-platform="ios"] { font: -apple-system-body; overflow-y: auto; }
-body[data-trace-platform="ios"] .popup { overflow: visible; }
+body[data-trace-platform="android"] { overflow: visible; }
+body[data-trace-platform] .popup { overflow: visible; }
 body[data-trace-platform="ios"] .popup-brand { display: none; }
 /* Safari's popup sheet has no title on iOS, so the Trace icon sits beside
    the heading instead of the brand header. */
