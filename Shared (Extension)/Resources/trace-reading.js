@@ -391,6 +391,37 @@
     return false;
   }
 
+  // The tag whose own page this is (/tags/Hurt*s*Comfort/works, or
+  // /works?tag_id=…), or ''. AO3 writes some characters its own way in addresses.
+  function tagOfPage(loc) {
+    var path = String((loc && loc.pathname) || '').match(/^(?:\/collections\/[^/]+)?\/tags\/([^/]+)/);
+    var tag = '';
+    try {
+      tag = path ? decodeURIComponent(path[1]) : new URLSearchParams(String((loc && loc.search) || '')).get('tag_id') || '';
+    } catch (_) {}
+    var letters = { s: '/', a: '&', d: '.', q: '?', h: '#' };
+    return tag.replace(/\*([sadqh])\*/g, function (_, letter) { return letters[letter]; });
+  }
+
+  // On a tag's own page every story has it, and the reader went there on
+  // purpose. So that tag hides nothing there, while the others still do.
+  // hidden: what to look for on this page. ignore: the page's own tag. own: which
+  // of the reader's tags would have hidden the page.
+  function hiddenOnPage(hidden, pageTag) {
+    var key = tagKey(pageTag);
+    var own = key ? hiddenFor([pageTag], hidden)[0] || null : null;
+    return {
+      hidden: hidden.filter(function (item) { return !key || (item.key || tagKey(item.tag)) !== key; }),
+      ignore: key,
+      own: own
+    };
+  }
+
+  function ownPageCopy(own) {
+    return own.exact ? 'You hide ' + own.tag + ', but not on its own page.'
+      : 'You hide “' + own.tag + '”, but not ' + own.found + ' on its own page.';
+  }
+
   // Why a story with these tags is hidden: each of the reader's tags it has, and
   // the story's own tag that matched. A tag matches a whole tag, unless the
   // reader asked for any tag with its words in it.
@@ -1350,6 +1381,7 @@
   // read: the rows hidden for being read. hiddenTags: the reader's setting.
   var listState = { generation: 0, showing: false, unread: {}, read: [], hiddenTags: cleanHiddenTags(null) };
   var REASON_ATTR = 'data-trace-tag-reason';
+  var OWN_PAGE_ATTR = 'data-trace-tag-own-page';
 
   // A rule instead of an inline style, so it never mixes with the styles Hide
   // saves and puts back on the same row.
@@ -1413,15 +1445,19 @@
   // lists only: FanFiction.net has no tags. Read from the page, with no need
   // for an account or an answer from Trace.
   function taggedRows() {
+    listState.own = null;
     if (!listState.hiddenTags.on || !listState.hiddenTags.tags.length) return [];
     if (!/(?:^|\.)archiveofourown\.(?:org|gay)$|^archive\.transformativeworks\.org$/.test(root.location.hostname)) return [];
     if (!hidesReadHere('ao3', root.location)) return [];
     var tagged = [];
     // Worked out once, for a long list on a page of stories.
     var hidden = listState.hiddenTags.tags.map(function (item) { return { tag: item.tag, loose: item.loose, key: tagKey(item.tag) }; });
+    var here = hiddenOnPage(hidden, tagOfPage(root.location));
+    listState.own = here.own;
     Array.prototype.forEach.call(doc.querySelectorAll('li.work.blurb'), function (row) {
-      var tags = Array.prototype.map.call(row.querySelectorAll('.fandoms a.tag, ul.tags a.tag'), function (tag) { return tag.textContent; });
-      var reasons = hiddenFor(tags, hidden);
+      var tags = Array.prototype.map.call(row.querySelectorAll('.fandoms a.tag, ul.tags a.tag'), function (tag) { return tag.textContent; })
+        .filter(function (tag) { return !here.ignore || tagKey(tag) !== here.ignore; });
+      var reasons = hiddenFor(tags, here.hidden);
       if (reasons.length) tagged.push({ row: row, platform: 'ao3', reasons: reasons });
     });
     return tagged;
@@ -1473,6 +1509,7 @@
       if (hide.indexOf(row) < 0) row.removeAttribute(READ_ROW_ATTR);
     });
     drawReasons(listState.showing ? tagged : []);
+    drawOwnPage();
     if (!all.length) {
       if (line && line.parentNode) line.parentNode.removeChild(line);
       return;
@@ -1493,6 +1530,22 @@
     line.firstChild.textContent = copy.text;
     line.lastChild.textContent = copy.action;
     line.lastChild.setAttribute('aria-label', copy.label);
+  }
+
+  // Says why a tag the reader hides is showing: this is its own page.
+  function drawOwnPage() {
+    var note = doc.querySelector('[' + OWN_PAGE_ATTR + ']');
+    var row = listState.own && doc.querySelector('li.work.blurb');
+    if (!row) {
+      if (note) note.parentNode.removeChild(note);
+      return;
+    }
+    if (!note) {
+      note = el('div', 'margin:4px 0 10px;font:400 ' + px(14) + '/1.4 ' + FONT + ';color:' + tok('secondary') + ';overflow-wrap:anywhere;');
+      note.setAttribute(OWN_PAGE_ATTR, '1');
+      placeReadLine(note, row, 'ao3');
+    }
+    note.textContent = ownPageCopy(listState.own);
   }
 
   // Left alone where they already say the same, so a redraw keeps the focus.
@@ -1632,6 +1685,9 @@
       tagKey: tagKey,
       cleanHiddenTags: cleanHiddenTags,
       hiddenFor: hiddenFor,
+      tagOfPage: tagOfPage,
+      hiddenOnPage: hiddenOnPage,
+      ownPageCopy: ownPageCopy,
       endCardAsksRating: endCardAsksRating,
       seriesNextFrom: seriesNextFrom,
       seriesNextStatusLine: seriesNextStatusLine,

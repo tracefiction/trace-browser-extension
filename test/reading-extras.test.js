@@ -218,6 +218,28 @@ test("loosened, a tag hides longer ones with its words in them", () => {
   assert.deepEqual(reasons("転生", "異世界転生もの"), [{ tag: "転生", found: "異世界転生もの", exact: false }], "no spaces to go by");
 });
 
+test("the page's own tag is read from its address", () => {
+  const on = (path) => rules().tagOfPage(new URL("https://archiveofourown.org" + path));
+  assert.equal(on("/tags/Hurt*s*Comfort/works"), "Hurt/Comfort");
+  assert.equal(on("/tags/Time%20Travel"), "Time Travel");
+  assert.equal(on("/collections/yuletide2025/tags/Fluff/works"), "Fluff");
+  assert.equal(on("/works?commit=Sort&tag_id=Dungeons+*a*+Dragons"), "Dungeons & Dragons");
+  assert.equal(on("/works?tag_id=J*d*+K*d*+Rowling"), "J. K. Rowling");
+  assert.equal(on("/works/search?work_search[query]=x"), "");
+  assert.equal(on("/tags/%E0%A4%A/works"), "", "an address that can't be read");
+});
+
+test("on a tag's own page that tag hides nothing, and the others still do", () => {
+  const page = (tag, ...hidden) => JSON.parse(JSON.stringify(rules().hiddenOnPage(hidden, tag)));
+  const copy = (tag, ...hidden) => rules().ownPageCopy(rules().hiddenOnPage(hidden, tag).own);
+  assert.deepEqual(page("Fluff", { tag: "Angst" }), { hidden: [{ tag: "Angst" }], ignore: "fluff", own: null });
+  assert.deepEqual(page("", { tag: "Angst" }), { hidden: [{ tag: "Angst" }], ignore: "", own: null });
+  assert.deepEqual(page("Fluff", { tag: "fluff", loose: true }, { tag: "Angst" }).hidden, [{ tag: "Angst" }]);
+  assert.equal(copy("Hurt/Comfort", { tag: "Hurt/Comfort" }), "You hide Hurt/Comfort, but not on its own page.");
+  assert.deepEqual(page("Minor Character Death", { tag: "death", loose: true }).hidden, [{ tag: "death", loose: true }], "it still finds other deaths");
+  assert.equal(copy("Minor Character Death", { tag: "death", loose: true }), "You hide “death”, but not Minor Character Death on its own page.");
+});
+
 test("a stored list that isn't one is dropped", () => {
   const clean = (raw) => JSON.parse(JSON.stringify(rules().cleanHiddenTags(raw)));
   assert.deepEqual(clean(undefined), { on: false, tags: [] });
@@ -865,6 +887,28 @@ test("read stories and hidden tags share one line, and each story is counted onc
     assert.deepEqual(hiddenRows(page), [], "Trace drawing the list again doesn't undo Show");
   } finally {
     page.window.close();
+  }
+});
+
+test("a tag every story has hides the whole page, except on its own page", async () => {
+  const everywhere = await ao3Page({ extra: hideTags("Hurt/Comfort") });
+  const own = await ao3Page({ url: "https://archiveofourown.org/tags/Hurt*s*Comfort/works", extra: hideTags("Hurt/Comfort", "Time Travel") });
+  const note = (page) => page.document.querySelector("[data-trace-tag-own-page]")?.textContent ?? null;
+  try {
+    assert.equal(rowsWith(everywhere, "Hurt/Comfort").length, 20);
+    assert.equal(hiddenRows(everywhere).length, 20);
+    assert.equal(readLine(everywhere).textContent, "All 20 stories here are hidden by your tags · Show");
+    assert.equal(note(everywhere), null);
+
+    assert.deepEqual(hiddenRows(own), rowsWith(own, "Time Travel"), "the reader's other tags still hide theirs");
+    assert.equal(note(own), "You hide Hurt/Comfort, but not on its own page.");
+    readLine(own).querySelector("button").click();
+    assert.equal(reasonOn(own, "work_99100013"), "Hidden for Time Travel · Stop hiding this tag");
+    own.change({ traceHiddenTagsV1: { newValue: { on: false, tags: [{ tag: "Hurt/Comfort" }] } } });
+    assert.equal(note(own), null, "off, there's nothing to explain");
+  } finally {
+    everywhere.window.close();
+    own.window.close();
   }
 });
 
