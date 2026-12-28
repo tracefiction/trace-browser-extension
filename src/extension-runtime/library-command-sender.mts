@@ -214,6 +214,13 @@ export function libraryMutationCommandFromMessage(
       if (parsed === null) return null;
       answer = parsed;
     }
+    const { leaveFinished } = payload;
+    if (
+      leaveFinished !== undefined &&
+      (status === "FINISHED" || (leaveFinished !== "readAgain" && leaveFinished !== "didNotFinish"))
+    ) {
+      return null;
+    }
     return Object.freeze({
       kind: "entry_patch",
       ...scope,
@@ -224,6 +231,7 @@ export function libraryMutationCommandFromMessage(
         ...(progress === undefined ? {} : { progress }),
       }),
       ...(payload.onlyFromStart === true ? { onlyFromStart: true as const } : {}),
+      ...(leaveFinished === undefined ? {} : { leaveFinished }),
     });
   }
   if (message.type !== "TRACE_PATCH_LIBRARY_ENTRY") return null;

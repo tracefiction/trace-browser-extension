@@ -4,6 +4,10 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 
 ## Unreleased
 
+- Moving a **Finished** story to another status now asks first, in the popup, the story sheet and the list sheet. **Read it again** starts a new read and keeps the date you finished. **I didn’t finish it** changes the status and removes that finish. Before, picking **Reading** on a finished story lost the date without asking.
+- Open chapter 1 of a story you've finished and Trace asks **Reading it again?** Tap **Yes** to start a new read, or close it and nothing changes.
+- **Mark read to 14** on a **Finished** story keeps it **Finished**. Before, it could change to **Caught up** and lose the date you finished.
+- If you finished a story on another device and this page hasn't caught up yet, Trace tells you it's **Finished** instead of changing it.
 - **Hide stories I've read** is a new setting in the popup. Turn it on and stories you've finished or dropped don't show in AO3 and FanFiction.net lists. A small line says how many are hidden on the page, with **Show** to bring them back there. A finished story with new chapters still shows. It's off until you turn it on, and nothing is sent. It doesn't hide anything on people's own pages, in your AO3 History or bookmarks, or in a series.
 - It replaces **Fold what I've read**, which is gone from lists. If you had folding on, the new setting is on.
 - **Mark read to 80** on a complete story now makes it **Finished**. Before, it always said **Caught up**, even if you'd just picked **Finished**. A story that's still going is still **Caught up**.

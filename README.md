@@ -87,6 +87,7 @@ When you save a story, read one, or change something with Trace's buttons on AO3
 - the story details listed above
 - your reading progress
 - the status you pick: Saved, Reading, Caught up, Paused, Finished or Dropped
+- that you're reading a finished story again, when you tell it so
 - what you tell it at the end of a story, including whether the story is complete, ongoing, on hiatus or abandoned
 - that you reached the end of the last posted chapter, for stories already in your library
 - stories you've chosen to hide from Trace's lists (this only hides them in Trace, not on AO3 or FanFiction.net)

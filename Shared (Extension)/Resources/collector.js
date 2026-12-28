@@ -920,6 +920,7 @@ var finishQualifyDoneState = Object.create(null);
 var finishQualifyWaitingState = Object.create(null);
 var finishQualifyOnlineRetryInstalled = false;
 var finishQualifyGeneration = 0;
+var storyRereadHeldOn = Object.create(null);
 var storyAccountBinding;
 var storyAccountGeneration = 0;
 
@@ -2162,6 +2163,40 @@ function whenReadChoices(now) {
     { label: date.getMonth() === 0 ? "Last year" : "Earlier this year", readEarlier: { year: asked } },
     { label: "Longer ago", readEarlier: { beforeYear: asked } },
   ];
+}
+
+// Moving a Finished story on: a new read, or it was never finished.
+function leaveFinishedQuestion(status) {
+  var label = readerStatusChoiceLabel(status);
+  return {
+    title: "Change Finished to " + label + "?",
+    lines: [
+      (status === "READING"
+        ? "Read it again starts a new read from the beginning."
+        : "Read it again starts a new read, marked " + label + ".") + " This finish stays in your history.",
+      "I didn’t finish it marks the story " + label + " and removes this finish.",
+    ],
+    choices: [
+      { key: "readAgain", label: "Read it again", answer: { leaveFinished: "readAgain" } },
+      { key: "didNotFinish", label: "I didn’t finish it", answer: { leaveFinished: "didNotFinish" } },
+    ],
+  };
+}
+
+function storyStatusQuestion(workKey, entry, status) {
+  if (entryStatus(entry) === "FINISHED" && status !== "FINISHED") return leaveFinishedQuestion(status);
+  if (!storyAsksWhenRead(workKey, entry, status)) return null;
+  return {
+    title: "When did you read it?",
+    lines: [],
+    choices: whenReadChoices().map(function (choice) {
+      return {
+        key: choice.readEarlier ? (choice.readEarlier.year ? "year" : "before") : "now",
+        label: choice.label,
+        answer: choice.readEarlier ? { readEarlier: choice.readEarlier } : null,
+      };
+    }),
+  };
 }
 
 function whenReadStatusLabel(status, readEarlier) {
@@ -4450,6 +4485,7 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
     var status = msg.status;
     var entry = msg.entry;
     var readEarlier = msg.readEarlier && typeof msg.readEarlier === "object" ? msg.readEarlier : null;
+    var leaveFinished = msg.leaveFinished;
     if (!statusWorkKey || !TRACE_READER_STATUS_CHOICES.includes(status) ||
         !entry || typeof entry.entryId !== "string") {
       sendResponse({ ok: false, error: "invalid_status_request" });
@@ -4461,16 +4497,19 @@ function handleCollectorMessage(msg, sender, sendResponse, relayCommand) {
       payload: Object.assign(
         { workKey: statusWorkKey, entryId: entry.entryId, status: status },
         readEarlier ? { readEarlier: readEarlier } : {},
+        leaveFinished ? { leaveFinished: leaveFinished } : {},
         patch && patch.progress ? { progress: patch.progress } : {},
       ),
     }, function (response) {
       if (response && response.ok) {
+        if (leaveFinished === "readAgain") delete optimisticStoryPageEntries[statusWorkKey];
+        if (leaveFinished) storyLeftFinished(statusWorkKey, entry.entryId, leaveFinished);
         delete storyAskWhenRead[statusWorkKey];
         if (readEarlier && optimisticStoryPageEntries[statusWorkKey]) {
           delete optimisticStoryPageEntries[statusWorkKey].lastReadAt;
         }
         renderQuickAddButton(statusWorkKey);
-      } else if (readerStatusAlreadySet(response && response.error)) {
+      } else if (leaveFinished === "readAgain" || readerStatusAlreadySet(response && response.error)) {
         queryBackgroundWorkStateForStory(statusWorkKey);
       }
       sendResponse(response || { ok: false, error: "runtime_error" });
@@ -4946,7 +4985,7 @@ function watchEntireWorkChapters(item) {
   var detector = window.TraceFinishQualify && window.TraceFinishQualify.onChapterSettled;
   var workKey = overlayWorkKeyFromItem(item);
   var chapters = qsa(document, "#chapters .chapter[id^='chapter-']");
-  if (typeof detector !== "function" || !workKey || chapters.length < 2) return;
+  if (typeof detector !== "function" || !workKey || chapters.length < 2 || storyRereadHeld(workKey)) return;
   if (entireWorkChapterWatch && typeof entireWorkChapterWatch.cleanup === "function") {
     entireWorkChapterWatch.cleanup();
   }
@@ -4986,6 +5025,7 @@ function setupChapterOneRead(view, workKey) {
     state.view = view;
     return;
   }
+  if (storyRereadHeld(workKey)) return;
   // Private Browsing: chapter 1 doesn't move the story on its own either.
   if (!view || !view.hasAuth || !view.canMutate || tracePageManualMode() || traceSavesNothingHere()) return;
   var entry = view.entry;
@@ -6860,12 +6900,14 @@ function readerStatusChoiceErrorCopy(error) {
   }
   if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
   if (error === "already_dropped") return "This story is already Dropped. Your answer wasn’t saved.";
+  if (error === "finished_elsewhere") return "This story is Finished now. Pick a status again to change it.";
   if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
   return "Couldn’t update. Try again.";
 }
 
 function readerStatusAlreadySet(error) {
-  return error === "already_finished" ? "FINISHED" : error === "already_dropped" ? "DROPPED" : null;
+  if (error === "already_finished" || error === "finished_elsewhere") return "FINISHED";
+  return error === "already_dropped" ? "DROPPED" : null;
 }
 
 function readerStatusProgressPatch(entry, nextStatus) {
@@ -7113,6 +7155,16 @@ function updateOptimisticReaderStatus(workKey, status, chapters, readEarlier) {
   optimisticStoryPageEntries[workKey] = next;
 }
 
+// A new read starts before chapter 1, with nothing to catch up on yet.
+function takeStoryRereadPlace(workKey, entry, response) {
+  var saved = response.command && response.command.entry;
+  var next = optimisticStoryPageEntries[workKey];
+  next.chapters = (saved && saved.chapters) ||
+    { current: 0, total: entry.chapters ? entry.chapters.total : null };
+  next.catchupState = saved && saved.catchupState;
+  next.newChapterCount = saved && saved.newChapterCount;
+}
+
 function snapshotStoryEntry(entry) {
   return Object.assign({}, entry || {}, {
     chapters: entry && entry.chapters
@@ -7151,15 +7203,18 @@ function bindReaderStatusChoice(btn, workKey, entry, status, errorEl) {
     e.preventDefault();
     e.stopPropagation();
     if (!entry || !entry.entryId || entry.__traceStatusPending || storySheetMutationBlocked(btn)) return;
-    if (storyAsksWhenRead(workKey, entry, status)) {
-      showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl);
+    var question = storyStatusQuestion(workKey, entry, status);
+    if (question) {
+      showStoryStatusQuestion(btn, workKey, entry, status, errorEl, question);
       return;
     }
     sendReaderStatusChoice(btn, workKey, entry, status, errorEl, null);
   });
 }
 
-function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlier) {
+function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, answer) {
+  var readEarlier = answer && answer.readEarlier;
+  var leaveFinished = answer && answer.leaveFinished;
   var entryId = entry.entryId;
   var statusPatch = readerStatusProgressPatch(entry, status);
   var previousEntry = snapshotStoryEntry(entry);
@@ -7174,7 +7229,7 @@ function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlie
       type: "TRACE_SET_READER_STATUS",
       payload: Object.assign(
         { workKey: workKey, entryId: entryId, status: status },
-        readEarlier ? { readEarlier: readEarlier } : {},
+        answer,
         statusPatch && statusPatch.progress ? { progress: statusPatch.progress } : {},
       ),
     },
@@ -7185,62 +7240,77 @@ function sendReaderStatusChoice(btn, workKey, entry, status, errorEl, readEarlie
         setStorySheetControlPending(
           btn,
           false,
-          ["already_finished", "already_dropped", "future_year"].indexOf(error) !== -1 ? copy : "Couldn’t save reading status. Try again.",
+          ["already_finished", "already_dropped", "finished_elsewhere", "future_year"].indexOf(error) !== -1 ? copy : "Couldn’t save reading status. Try again.",
         );
+        // The new read may have started before this failed, so Trace's own copy says where the story is.
+        if (leaveFinished === "readAgain") delete previousEntry.chapters;
         updateOptimisticReaderStatusError(workKey, previousEntry, copy, readerStatusAlreadySet(error));
         renderQuickAddButton(workKey);
         return;
       }
       setStorySheetControlPending(btn, false, "Reading status saved as " + label + ".");
       updateOptimisticReaderStatus(workKey, status, statusPatch && statusPatch.chapters, readEarlier);
+      if (leaveFinished === "readAgain") takeStoryRereadPlace(workKey, entry, response);
+      if (leaveFinished) storyLeftFinished(workKey, entryId, leaveFinished);
       renderQuickAddButton(workKey);
     },
   );
 }
 
-function openWhenReadQuestion(sheet) {
-  var panel = sheet.querySelector("[data-trace-when-read]");
+function openStoryStatusQuestion(sheet) {
+  var panel = sheet.querySelector("[data-trace-status-question]");
   if (!panel) return null;
   var active = document.activeElement;
   return Object.assign({}, panel.__traceQuestion, {
-    focus: panel.contains(active) ? active.getAttribute("data-trace-when-read-choice") || "cancel" : null,
+    focus: panel.contains(active) ? active.getAttribute("data-trace-status-answer") || "cancel" : null,
   });
 }
 
-function restoreWhenReadQuestion(sheet, open, workKey, entry) {
-  var kept = open && storyAskWhenRead[workKey];
-  if (
-    !kept || open.workKey !== workKey || open.until !== kept.until ||
-    !entry || open.entryId !== entry.entryId || entry.__traceStatusPending ||
-    !storyAsksWhenRead(workKey, entry, open.status)
-  ) return;
-  var btn = sheet.querySelector("[" + TRACE_STATUS_CHOICE_ATTR + "='" + open.status + "']");
-  if (!btn) return;
-  showStoryWhenReadQuestion(btn, workKey, entry, open.status, sheet.querySelector("[" + TRACE_STATUS_CHOICE_ERROR_ATTR + "]"), open.focus);
+function storyQuestionUntil(workKey) {
+  return storyAskWhenRead[workKey] && storyAskWhenRead[workKey].until;
 }
 
-function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl, focus) {
+function restoreStoryStatusQuestion(sheet, open, workKey, entry) {
+  if (
+    !open || open.workKey !== workKey ||
+    !entry || open.entryId !== entry.entryId || entry.__traceStatusPending
+  ) return;
+  var question = storyStatusQuestion(workKey, entry, open.status);
+  if (!question || question.title !== open.title) return;
+  if (!question.lines.length && open.until !== storyQuestionUntil(workKey)) return;
+  var btn = sheet.querySelector("[" + TRACE_STATUS_CHOICE_ATTR + "='" + open.status + "']");
+  if (!btn) return;
+  showStoryStatusQuestion(btn, workKey, entry, open.status, sheet.querySelector("[" + TRACE_STATUS_CHOICE_ERROR_ATTR + "]"), question, open.focus);
+}
+
+function showStoryStatusQuestion(btn, workKey, entry, status, errorEl, question, focus) {
   var wrap = btn.closest("[data-trace-status-choices]");
   var row = btn.closest("[role='radiogroup']");
-  if (!wrap || !row) {
-    sendReaderStatusChoice(btn, workKey, entry, status, errorEl, null);
-    return;
-  }
   var label = wrap.querySelector(".x-sheet-label");
   var panel = document.createElement("div");
-  panel.setAttribute("data-trace-when-read", status);
-  panel.__traceQuestion = { workKey: workKey, entryId: entry.entryId, status: status, until: storyAskWhenRead[workKey].until };
+  panel.setAttribute("data-trace-status-question", status);
+  panel.__traceQuestion = { workKey: workKey, entryId: entry.entryId, status: status, title: question.title, until: storyQuestionUntil(workKey) };
   panel.setAttribute("role", "group");
-  panel.setAttribute("aria-labelledby", "trace-story-when-read-label");
+  panel.setAttribute("aria-labelledby", "trace-story-status-question");
   panel.style.cssText = "display:flex;flex-direction:column;gap:8px";
   var title = document.createElement("div");
   title.className = "x-sheet-label";
-  title.id = "trace-story-when-read-label";
-  title.textContent = "When did you read it?";
+  title.id = "trace-story-status-question";
+  title.textContent = question.title;
   title.style.cssText = storySheetLabelCss();
   panel.appendChild(title);
+  if (question.lines.length) panel.setAttribute("aria-describedby", "trace-story-status-question-lines");
+  var lines = document.createElement("div");
+  lines.id = "trace-story-status-question-lines";
+  question.lines.forEach(function (text) {
+    var line = document.createElement("p");
+    line.textContent = text;
+    line.style.cssText = "margin:0 0 4px;font:400 calc(13px*var(--trace-page-scale,1))/1.4 " + TRACE_UI.font + ";color:var(--trace-page-secondary)";
+    lines.appendChild(line);
+  });
+  if (question.lines.length) panel.appendChild(lines);
   var choices = document.createElement("div");
-  choices.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(max(calc(var(--trace-page-scale,1)*104px),calc((100% - 16px)/3)),1fr));gap:8px";
+  choices.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(max(calc(var(--trace-page-scale,1)*104px),calc((100% - 16px)/" + question.choices.length + ")),1fr));gap:8px";
 
   function close() {
     panel.remove();
@@ -7248,10 +7318,10 @@ function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl, focus) 
     row.style.display = "grid";
   }
 
-  whenReadChoices().forEach(function (choice) {
+  question.choices.forEach(function (choice) {
     var answer = document.createElement("button");
     answer.type = "button";
-    answer.setAttribute("data-trace-when-read-choice", choice.readEarlier ? (choice.readEarlier.year ? "year" : "before") : "now");
+    answer.setAttribute("data-trace-status-answer", choice.key);
     answer.textContent = choice.label;
     answer.style.cssText = storyWhenReadChoiceCss();
     answer.addEventListener("click", function (event) {
@@ -7260,7 +7330,7 @@ function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl, focus) 
       if (storySheetMutationBlocked(answer)) return;
       close();
       btn.focus();
-      sendReaderStatusChoice(btn, workKey, entry, status, errorEl, choice.readEarlier);
+      sendReaderStatusChoice(btn, workKey, entry, status, errorEl, choice.answer);
     });
     choices.appendChild(answer);
   });
@@ -7268,7 +7338,7 @@ function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl, focus) 
 
   var cancel = document.createElement("button");
   cancel.type = "button";
-  cancel.setAttribute("data-trace-when-read-cancel", "1");
+  cancel.setAttribute("data-trace-status-question-cancel", "1");
   cancel.textContent = "Cancel";
   cancel.style.cssText = storySheetGhostButtonCss() + ";align-self:flex-start;margin-left:-8px";
   cancel.addEventListener("click", function (event) {
@@ -7285,7 +7355,7 @@ function showStoryWhenReadQuestion(btn, workKey, entry, status, errorEl, focus) 
   if (focus === null) return;
   var target = focus === "cancel"
     ? cancel
-    : choices.querySelector(focus ? "[data-trace-when-read-choice='" + focus + "']" : "button");
+    : choices.querySelector(focus ? "[data-trace-status-answer='" + focus + "']" : "button");
   if (target) target.focus();
 }
 
@@ -7406,6 +7476,8 @@ function appendStoryRatingControls(body, view, workKey) {
 // is Caught up. The page can know better than Trace, unless the reader has
 // said themselves whether the story is complete.
 function storyMarkReadStatus(entry, chapter) {
+  // New chapters of a story they've finished: it stays Finished, on the day it was.
+  if (entryStatus(entry) === "FINISHED") return "FINISHED";
   var item = storySheetCurrentItem();
   var published = finishQualifyPostedChapterCount(item);
   if (published != null && published > chapter) return "CAUGHT_UP";
@@ -7460,6 +7532,13 @@ function appendStoryCatchupAction(body, view, workKey) {
         },
       },
       function (response) {
+        if (response && response.error === "finished_elsewhere") {
+          var copy = readerStatusChoiceErrorCopy(response.error);
+          setStorySheetControlPending(button, false, copy);
+          updateOptimisticReaderStatusError(workKey, entry, copy, "FINISHED");
+          renderQuickAddButton(workKey);
+          return;
+        }
         if (!response || !response.ok) {
           setStorySheetControlPending(button, false, "Couldn’t save reading progress. Try again.");
           button.disabled = false;
@@ -8848,6 +8927,79 @@ function finishQualifyWasDismissed(key) {
   }
 }
 
+function finishQualifyForgetDismissed(workKey) {
+  try {
+    var raw = window.sessionStorage && window.sessionStorage.getItem(FINISH_QUALIFY_DISMISS_KEY);
+    if (!raw) return;
+    var parsed = JSON.parse(raw);
+    Object.keys(parsed).forEach(function (key) {
+      if (key.indexOf(workKey + ":") === 0) delete parsed[key];
+    });
+    window.sessionStorage.setItem(FINISH_QUALIFY_DISMISS_KEY, JSON.stringify(parsed));
+  } catch (_) {
+  }
+}
+
+// Where the page is in its text: at the start, already past it, or neither.
+function storyTextPosition() {
+  var bodyEl = finishQualifyBodyElement();
+  if (!bodyEl) return null;
+  var firstEl = (isAO3() && isAo3EntireWorkView() && one(document, "#chapters")) || bodyEl;
+  var top = firstEl.getBoundingClientRect().top;
+  if (top >= 0) return "start";
+  return bodyEl.getBoundingClientRect().bottom <= window.innerHeight + 60 || top < -window.innerHeight ? "past" : null;
+}
+
+function storyRereadHeld(workKey) {
+  return storyRereadHeldOn[workKey] === location.pathname;
+}
+
+function dropStoryWatch(states, workKey) {
+  var state = states[workKey];
+  if (state && typeof state.cleanup === "function") state.cleanup();
+  delete states[workKey];
+}
+
+// A new read counts from the start, not from where the last one got to.
+function startStoryWatchesAgain(workKey) {
+  dropStoryWatch(finishQualifyEvidenceState, workKey);
+  dropStoryWatch(readingEvidenceState, workKey);
+  dropStoryWatch(chapterOneReadState, workKey);
+  if (autoTrackHold) {
+    autoTrackHold = null;
+    setStoryAutoTrackHeld(workKey, null);
+  }
+  if (entireWorkChapterWatch && typeof entireWorkChapterWatch.cleanup === "function") entireWorkChapterWatch.cleanup();
+  entireWorkChapterWatch = null;
+  var story = collectStoryForAutoTrack();
+  if (story) watchEntireWorkChapters(story);
+}
+
+// The reader took this story off Finished here. A new read counts once they're
+// back at the start of the page, not from wherever they'd scrolled to.
+function storyLeftFinished(workKey, entryId, answer) {
+  finishQualifyClearFlow(workKey, true);
+  finishQualifyRemoveDone(workKey);
+  finishQualifyForgetDismissed(workKey);
+  dropStoryWatch(finishQualifyEvidenceState, workKey);
+  var past = storyTextPosition() === "past";
+  if (answer === "didNotFinish") {
+    var item = past ? storySheetCurrentItem() : null;
+    if (item) finishQualifyRememberDismissed(finishQualifySessionKey(workKey, entryId, item));
+    return;
+  }
+  if (past) storyRereadHeldOn[workKey] = location.pathname;
+  startStoryWatchesAgain(workKey);
+  if (!past) return;
+  window.addEventListener("scroll", function onScroll() {
+    if (storyTextPosition() !== "start") return;
+    window.removeEventListener("scroll", onScroll);
+    delete storyRereadHeldOn[workKey];
+    startStoryWatchesAgain(workKey);
+    renderQuickAddButton(workKey);
+  }, { passive: true });
+}
+
 function finishQualifyRememberDismissed(key) {
   try {
     if (!window.sessionStorage) return;
@@ -9138,6 +9290,7 @@ function waitForFinishQualifyEvidence(workKey, onReachEnd) {
 function finishQualifyDecision(view, workKey) {
   var entry = view && view.entry;
   if (!view || !view.hasAuth || !view.canMutate || !entry || !entry.entryId) return null;
+  if (storyRereadHeld(workKey)) return null;
   var candidate = finishQualifyPageCandidate(workKey);
   if (!candidate) return null;
   var status = canonicalReaderStatus(entryStatus(entry));
@@ -9246,7 +9399,7 @@ function finishQualifyPreviousStatus(decision) {
   return "READING";
 }
 
-function undoFinishQualify(decision, workKey, previousStatus, controls) {
+function undoFinishQualify(decision, workKey, previousStatus, undoneStatus, controls) {
   var entryId = decision && decision.entry && decision.entry.entryId;
   if (!entryId || getWorkKeyFromUrl() !== workKey) {
     controls.fail("This page changed. Open Trace to change the status.");
@@ -9256,7 +9409,10 @@ function undoFinishQualify(decision, workKey, previousStatus, controls) {
   sendCollectorMessage(
     {
       type: "TRACE_SET_READER_STATUS",
-      payload: { workKey: workKey, entryId: entryId, status: previousStatus },
+      payload: Object.assign(
+        { workKey: workKey, entryId: entryId, status: previousStatus },
+        undoneStatus === "FINISHED" ? { leaveFinished: "didNotFinish" } : {},
+      ),
     },
     function (response) {
       if (!response || !response.ok) {
@@ -9281,7 +9437,7 @@ function finishQualifyUndoOptions(decision, workKey, result) {
   return {
     previousLabel: readerStatusChoiceLabel(previousStatus),
     onUndo: function (controls) {
-      undoFinishQualify(decision, workKey, previousStatus, controls);
+      undoFinishQualify(decision, workKey, previousStatus, authoritativeStatus, controls);
     },
   };
 }
@@ -9411,7 +9567,35 @@ function traceReadingStoryView(view, workKey) {
     workKey: workKey,
     status: entryStatus(entry),
     chapters: chapters ? { current: chapters.current, total: chapters.total } : null,
+    readAgain: storyReadAgain(view, workKey),
   });
+}
+
+function storyReadAgain(view, workKey) {
+  var entry = view && view.entry;
+  if (
+    !entry || !entry.entryId || entryStatus(entry) !== "FINISHED" ||
+    !view.hasAuth || !view.canMutate || tracePageManualMode() || traceSavesNothingHere()
+  ) return null;
+  return function (done) {
+    sendCollectorMessage(
+      {
+        type: "TRACE_SET_READER_STATUS",
+        payload: { workKey: workKey, entryId: entry.entryId, status: "READING", leaveFinished: "readAgain" },
+      },
+      function (response) {
+        if (!response || !response.ok) {
+          done(readerStatusChoiceErrorCopy(response && response.error));
+          return;
+        }
+        updateOptimisticReaderStatus(workKey, "READING");
+        takeStoryRereadPlace(workKey, entry, response);
+        storyLeftFinished(workKey, entry.entryId, "readAgain");
+        done(null);
+        renderQuickAddButton(workKey);
+      },
+    );
+  };
 }
 
 function traceReadingDecoratePosition(position, workKey) {
@@ -9817,9 +10001,9 @@ function renderQuickAddFromSnapshot(workKey, anchor, res) {
       toggleStorySheet(sheet);
     };
 
-    var openQuestion = sheet.getAttribute("data-trace-open") === "1" ? openWhenReadQuestion(sheet) : null;
+    var openQuestion = sheet.getAttribute("data-trace-open") === "1" ? openStoryStatusQuestion(sheet) : null;
     renderStorySheet(sheet, view, workKey);
-    restoreWhenReadQuestion(sheet, openQuestion, workKey, view.entry);
+    restoreStoryStatusQuestion(sheet, openQuestion, workKey, view.entry);
     setupFinishQualify(view, workKey);
     setupChapterOneRead(view, workKey);
     traceReadingStoryView(view, workKey);

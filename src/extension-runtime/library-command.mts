@@ -38,6 +38,7 @@ function isIsoTimestamp(value: unknown): value is string {
 
 export class LibraryCommandApi implements LibraryCommandApiPort {
   readonly #readingCommands = new ReadingActivityCommands();
+  readonly #rereads = new WeakMap<LibraryMutationCommand, string>();
   readonly #fetch: typeof fetch;
   readonly #libraryEndpoint: string;
   readonly #preferenceEndpoint: string;
@@ -55,6 +56,15 @@ export class LibraryCommandApi implements LibraryCommandApiPort {
     credential: string,
     command: LibraryMutationCommand,
   ): Promise<AuthenticatedEffectResult<LibraryMutationOutcome>> {
+    if (command.kind === "entry_patch" && command.leaveFinished === "readAgain") {
+      const started = await this.#startReread(credential, command);
+      // The status only follows once the new read has started: on its own it would take the finish away.
+      if (
+        started.kind !== "success" ||
+        started.value.kind !== "accepted" ||
+        command.patch.status === "READING"
+      ) return started;
+    }
     const url = command.kind === "entry_patch"
       ? `${this.#libraryEndpoint}/${encodeURIComponent(command.entryId)}`
       : this.#preferenceEndpoint;
@@ -117,6 +127,35 @@ export class LibraryCommandApi implements LibraryCommandApiPort {
       kind: "success",
       value: confirmed ? { kind: "accepted" } : { kind: "uncertain" },
     };
+  }
+
+  async #startReread(
+    credential: string,
+    command: Extract<LibraryMutationCommand, { readonly kind: "entry_patch" }>,
+  ): Promise<AuthenticatedEffectResult<LibraryMutationOutcome>> {
+    // The same command sent again is the same reread.
+    const operationId = this.#rereads.get(command) ?? crypto.randomUUID();
+    this.#rereads.set(command, operationId);
+    const response = await this.#request(
+      `${this.#libraryEndpoint}/${encodeURIComponent(command.entryId)}/reread`,
+      credential,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operationId }),
+      },
+    );
+    if (response === null) return { kind: "success", value: { kind: "uncertain" } };
+    if (response.status === 401 || response.status === 403) return { kind: "auth_rejected" };
+    if (response.status === 429) {
+      return { kind: "success", value: { kind: "rejected", reason: "rate_limited" } };
+    }
+    if (response.status >= 400 && response.status < 500) {
+      return { kind: "success", value: { kind: "rejected", reason: "invalid_request" } };
+    }
+    const body = response.ok ? await this.#json(response) : null;
+    const confirmed = isRecord(body) && isRecord(body.data) && body.data.entry_id === command.entryId;
+    return { kind: "success", value: { kind: confirmed ? "accepted" : "uncertain" } };
   }
 
   async qualifyFinish(

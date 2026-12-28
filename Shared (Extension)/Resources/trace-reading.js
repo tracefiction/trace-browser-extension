@@ -670,7 +670,8 @@
     if (node.parentNode) node.parentNode.removeChild(node);
   }
 
-  // opts: { kind: 'place'|'continue', title, detail, progress, action, actionLabel, onAction, href }
+  var BAR_NAMES = { place: 'Trace: where you stopped', continue: 'Trace: your chapter', again: 'Trace: read it again' };
+  // opts: { kind: 'place'|'continue'|'again', title, detail, progress, action, actionLabel, onAction, href }
   function showBar(opts) {
     removeBar();
     if (!doc.body) return null;
@@ -682,7 +683,7 @@
       + (reducedMotion() ? '' : 'animation:traceFinishArrive .3s ease-out both;'));
     node.setAttribute(BAR_ATTR, opts.kind);
     node.setAttribute('role', 'group');
-    node.setAttribute('aria-label', opts.kind === 'continue' ? 'Trace: your chapter' : 'Trace: where you stopped');
+    node.setAttribute('aria-label', BAR_NAMES[opts.kind]);
     var icon = el('span', 'display:flex;align-items:center;justify-content:center;flex:0 0 auto;width:30px;height:30px;border-radius:9px;'
       + 'background:color-mix(in srgb,' + tok('teal') + ' 12%,' + tok('surface') + ');color:' + tok('teal') + ';');
     icon.appendChild(bookmarkGlyph());
@@ -708,7 +709,7 @@
     if (opts.href) action.href = opts.href;
     else action.type = 'button';
     action.appendChild(doc.createTextNode(opts.actionLabel));
-    action.appendChild(opts.kind === 'continue' ? arrowRightGlyph() : arrowDownGlyph());
+    if (opts.kind !== 'again') action.appendChild(opts.kind === 'continue' ? arrowRightGlyph() : arrowDownGlyph());
     if (opts.actionAria) action.setAttribute('aria-label', opts.actionAria);
     action.addEventListener('click', function (event) {
       if (typeof opts.onAction === 'function') {
@@ -726,6 +727,7 @@
     close.addEventListener('click', function (event) {
       event.preventDefault();
       removeBar();
+      if (typeof opts.onClose === 'function') opts.onClose();
     });
     node.appendChild(icon);
     node.appendChild(text);
@@ -737,6 +739,7 @@
     var startY = root.scrollY || root.pageYOffset || 0;
     function onScroll() {
       var y = root.scrollY || root.pageYOffset || 0;
+      if (bar && bar.busy) { startY = y; return; }
       if (Math.abs(y - startY) > BAR_HIDE_AFTER_SCROLL_PX) removeBar();
     }
     root.addEventListener('scroll', onScroll, { passive: true });
@@ -891,6 +894,56 @@
     return true;
   }
 
+  var AGAIN_CLOSED_KEY = 'traceReadAgainClosedV1';
+
+  function againClosed(workKey, close) {
+    try {
+      var closed = JSON.parse(root.sessionStorage.getItem(AGAIN_CLOSED_KEY)) || {};
+      if (close) {
+        closed[workKey] = 1;
+        root.sessionStorage.setItem(AGAIN_CLOSED_KEY, JSON.stringify(closed));
+      }
+      return !!closed[workKey];
+    } catch (_) { return false; }
+  }
+
+  // Chapter 1 of a Finished story. A new read only starts with your tap.
+  function offerReadAgain(story, readAgain) {
+    if (typeof readAgain !== 'function' || pageChapterRange(story).min !== 1 || againClosed(story.workKey)) return;
+    var pending = false;
+    var node = showBar({
+      kind: 'again',
+      title: 'Reading it again?',
+      detail: 'Your finish stays in your history.',
+      actionLabel: 'Yes',
+      actionAria: 'Yes, read it again',
+      onClose: function () { againClosed(story.workKey, true); },
+      onAction: function () {
+        if (pending) return;
+        pending = true;
+        bar.busy = true;
+        action.setAttribute('aria-disabled', 'true');
+        action.style.opacity = '.6';
+        readAgain(function (error) {
+          pending = false;
+          if (bar && bar.node === node) bar.busy = false;
+          if (!error) {
+            if (bar && bar.node === node) removeBar();
+            announce('New read started.');
+            return;
+          }
+          action.removeAttribute('aria-disabled');
+          action.style.opacity = '';
+          detail.textContent = error;
+          announce(error);
+        });
+      }
+    });
+    if (!node) return;
+    var action = node.querySelector('[data-trace-place-action]');
+    var detail = node.querySelector('[data-trace-place-detail]');
+  }
+
   // Decides once, after the page has settled, whether to offer your place.
   function considerOffer() {
     if (page.offered || !page.settled || !page.story || page.places === null) return;
@@ -923,12 +976,16 @@
       });
       return;
     }
-    if (story.entire) { page.offered = true; return; }
-    // You're further on than this chapter: offer the way back.
     var view = page.view;
     var status = view ? view.status : null;
     if (view === null) return; // wait for the Library to answer
-    if (status === 'FINISHED' || status === 'DROPPED') { page.offered = true; return; }
+    if (status === 'FINISHED') {
+      page.offered = true;
+      offerReadAgain(story, view.readAgain);
+      return;
+    }
+    if (story.entire || status === 'DROPPED') { page.offered = true; return; }
+    // You're further on than this chapter: offer the way back.
     var target = inProgress(status) ? entryChapter(view) : null;
     if (!target && !status && place) target = place.ch;
     var range = pageChapterRange(story);
@@ -1101,8 +1158,10 @@
     if (!page.story || !info || info.workKey !== page.story.workKey) return;
     page.view = {
       status: canonicalStatus(info.status),
-      chapters: info.chapters && typeof info.chapters === 'object' ? info.chapters : null
+      chapters: info.chapters && typeof info.chapters === 'object' ? info.chapters : null,
+      readAgain: info.readAgain
     };
+    if (bar && bar.kind === 'again' && page.view.status !== 'FINISHED') removeBar();
     considerOffer();
     redecorateSheets();
   }

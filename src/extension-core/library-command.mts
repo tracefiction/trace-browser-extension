@@ -30,6 +30,9 @@ export type ReadEarlier =
   | Readonly<{ year: number }>
   | Readonly<{ beforeYear: number }>;
 
+/** What the reader said when they moved a Finished story to another status. */
+export type LeaveFinished = "readAgain" | "didNotFinish";
+
 export interface LibraryEntryPatch {
   readonly status?: CanonicalReaderStatus;
   readonly readEarlier?: ReadEarlier;
@@ -54,6 +57,8 @@ export type LibraryMutationCommand =
       patch: LibraryEntryPatch;
       /** Skipped unless the story is Saved or Reading with no chapter read. */
       onlyFromStart?: true;
+      /** A Finished story only changes status with this. "readAgain" keeps the finish. */
+      leaveFinished?: LeaveFinished;
     }>
   | Readonly<{
       kind: "work_preference";
@@ -102,6 +107,7 @@ export type LibraryCommandFailure =
   | "finish_qualification_disabled"
   | "already_finished"
   | "already_dropped"
+  | "finished_elsewhere"
   | "future_year"
   | "unavailable"
   | "stale";
@@ -305,6 +311,21 @@ function pastStart(data: AccountDataV1, command: LibraryMutationCommand): boolea
   return (status !== "SAVED" && status !== "READING") || (entry?.chapters?.current ?? 0) > 0;
 }
 
+function isFinished(data: AccountDataV1, command: LibraryMutationCommand): boolean {
+  const entry = command.kind === "entry_patch" ? entryForCommand(data, command) : null;
+  return entry !== null && canonicalReaderStatus(entry) === "FINISHED";
+}
+
+/** Finished on another device since the page or popup was drawn, so the reader wasn't asked. */
+function finishedSinceAsked(data: AccountDataV1, command: LibraryMutationCommand): boolean {
+  return command.kind === "entry_patch" &&
+    command.patch.status !== undefined &&
+    command.patch.status !== "FINISHED" &&
+    command.leaveFinished === undefined &&
+    command.patch.readEarlier === undefined &&
+    isFinished(data, command);
+}
+
 function preferenceSatisfied(
   data: AccountDataV1,
   command: Extract<LibraryMutationCommand, { readonly kind: "work_preference" }>,
@@ -376,6 +397,12 @@ export class LibraryMutationService {
     if (command.kind === "entry_patch" && entryForCommand(projection.value, command) === null) {
       return failed("invalid_request");
     }
+    const readAgain = command.kind === "entry_patch" && command.leaveFinished === "readAgain";
+    // The new read has already started, so only the status is left to change.
+    if (command.kind === "entry_patch" && readAgain && !isFinished(projection.value, command)) {
+      const { leaveFinished: _answered, ...change } = command;
+      command = change;
+    }
     const answer = command.kind === "entry_patch" && command.patch.readEarlier !== undefined
       ? JSON.stringify([scope.accountId, command.entryId, command.patch])
       : null;
@@ -387,6 +414,7 @@ export class LibraryMutationService {
       resent = true;
     }
     if (pastStart(projection.value, command)) return failed("stale");
+    if (finishedSinceAsked(projection.value, command)) return failed("finished_elsewhere");
 
     this.#unconfirmedAnswer = answer === null ? null : { answer, command };
     let mutation = await this.#ports.session.executeAuthenticated((credential) =>
@@ -399,12 +427,14 @@ export class LibraryMutationService {
         return confirmedMutation(projection.value, command, "preflight");
       }
       if (pastStart(projection.value, command)) return failed("stale");
+      if (finishedSinceAsked(projection.value, command)) return failed("finished_elsewhere");
       mutation = await this.#ports.session.executeAuthenticated((credential) =>
         this.#ports.api.mutate(credential, command)
       );
     }
     if (mutation.kind !== "published") return executionFailure(mutation);
     if (mutation.value.kind === "rejected" && mutation.value.reason !== "already_set") {
+      if (readAgain) await this.#ports.projection.refreshAndRead();
       return failed(mutation.value.reason);
     }
     if (resent && mutation.value.kind === "uncertain") return failed("unavailable");

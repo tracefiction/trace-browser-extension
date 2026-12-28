@@ -3629,7 +3629,8 @@ function askingPopup(askWhenRead, statusReply = { ok: true }, askWhenReadUntil =
     earnedPermissionOnboarding: true, grantedOrigins: [...FULL_EARNED_ORIGINS],
     storageState: { traceEarnedPermissionOnboardingV1: { completedAt: Date.now() - 5000 } },
     sessionSnapshot: { state: "connected", accountId: "account-a", canExecuteAuthenticated: true },
-    tabResponse: (message) => message.type === "TRACE_POPUP_SET_READER_STATUS" ? statusReply : undefined,
+    tabResponse: (message) => message.type === "TRACE_POPUP_SET_READER_STATUS"
+      ? (typeof statusReply === "function" ? statusReply(popupState) : statusReply) : undefined,
     popupState });
   return Object.assign(h, { popupState });
 }
@@ -3676,7 +3677,7 @@ test("popup menu asks when it was read before Finished", async () => {
   h.runTimeouts();
   assert.equal(h.document.getElementById("popup-earned-result").textContent, "When did you read it?");
 
-  menu.querySelector('[data-when-read="year"]').click();
+  menu.querySelector('[data-status-answer="year"]').click();
   for (let attempt = 0; attempt < 4; attempt += 1) await flush();
   const sent = h.tabMessages.find(({ message }) => message.type === "TRACE_POPUP_SET_READER_STATUS").message;
   assert.equal(sent.status, "FINISHED");
@@ -3689,7 +3690,7 @@ test("popup menu asks when it was read before Finished", async () => {
 test("popup menu Cancel goes back to the statuses", async () => {
   const h = askingPopup(true);
   const menu = await pickPopupStatus(h, "Dropped");
-  menu.querySelector('[data-when-read="cancel"]').click();
+  menu.querySelector('[data-status-answer="cancel"]').click();
 
   assert.equal(menu.getAttribute("aria-label"), "Reading status");
   assert.equal(menu.querySelectorAll('[role="menuitemradio"]').length, 6);
@@ -3723,7 +3724,7 @@ for (const [status, error, copy] of [
     const work = h.popupState.activeWork;
     h.popupState.activeWork = { ...work, askWhenRead: undefined,
       entry: { ...work.entry, status: status.toUpperCase(), canonicalReaderStatus: status.toUpperCase(), chapters: { current: 9, total: 12 } } };
-    menu.querySelector('[data-when-read="before"]').click();
+    menu.querySelector('[data-status-answer="before"]').click();
     for (let attempt = 0; attempt < 8; attempt += 1) await flush();
 
     assert.equal(h.document.getElementById("popup-earned-status-error-text").textContent, copy);
@@ -7602,4 +7603,69 @@ test("signing out from Settings leaves Settings for the sign-in sheet", async ()
   assert.notEqual(h.document.body.dataset.traceReaderView, "settings");
   assert.equal(isDisplayed(h, h.document.getElementById("popup-earned-settings-header")), false);
   assert.equal(isDisplayed(h, h.document.getElementById("popup-sign-out")), false);
+});
+
+function finishedPopup(statusReply) {
+  const h = askingPopup(false, statusReply);
+  Object.assign(h.popupState.activeWork.entry, { status: "COMPLETED", canonicalReaderStatus: "FINISHED" });
+  return h;
+}
+
+const popupStatusSends = (h) => h.tabMessages.map(({ message }) => message)
+  .filter((message) => message.type === "TRACE_POPUP_SET_READER_STATUS");
+
+test("popup menu asks before a story leaves Finished", async () => {
+  for (const [label, status] of [["Saved", "SAVED"], ["Reading", "READING"], ["Caught up", "CAUGHT_UP"], ["Paused", "PAUSED"], ["Dropped", "DROPPED"]]) {
+    const h = finishedPopup();
+    const menu = await pickPopupStatus(h, label);
+    assert.equal(menu.getAttribute("aria-label"), `Change Finished to ${label}?`);
+    assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+      ["Read it again", "I didn’t finish it", "Cancel"]);
+    assert.match(menu.textContent, /This finish stays in your history\..*removes this finish\./);
+    assert.deepEqual(popupStatusSends(h), [], status);
+  }
+});
+
+for (const answer of ["readAgain", "didNotFinish"]) {
+  test(`popup menu sends ${answer}`, async () => {
+    // Trace may send no chapters for a new read.
+    const h = finishedPopup((state) => {
+      const { chapters, ...entry } = state.activeWork.entry;
+      state.activeWork = { status: "saved", entry: { ...entry, status: "READING", canonicalReaderStatus: "READING",
+        ...(answer === "didNotFinish" ? { chapters } : {}) } };
+      return { ok: true };
+    });
+    const menu = await pickPopupStatus(h, "Reading");
+    menu.querySelector(`[data-status-answer="${answer}"]`).click();
+    for (let attempt = 0; attempt < 12; attempt += 1) await flush();
+
+    const sent = popupStatusSends(h);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].status, "READING");
+    assert.equal(sent[0].leaveFinished, answer);
+    assert.equal(h.document.getElementById("popup-earned-status-control").getAttribute("aria-label"), "Reading status: Reading");
+    assert.equal(h.document.getElementById("popup-earned-progress").textContent.includes("12 of 12"), answer === "didNotFinish");
+  });
+}
+
+test("popup menu Cancel leaves a story Finished", async () => {
+  const h = finishedPopup();
+  const menu = await pickPopupStatus(h, "Dropped");
+  menu.querySelector('[data-status-answer="cancel"]').click();
+  assert.equal(menu.getAttribute("aria-label"), "Reading status");
+  assert.deepEqual(popupStatusSends(h), []);
+});
+
+test("popup says when a story was Finished somewhere else", async () => {
+  const h = askingPopup(false, (state) => {
+    state.activeWork = { status: "saved",
+      entry: { ...state.activeWork.entry, status: "COMPLETED", canonicalReaderStatus: "FINISHED" } };
+    return { ok: false, error: "finished_elsewhere" };
+  });
+  await pickPopupStatus(h, "Paused");
+  for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+  assert.equal(popupStatusSends(h).length, 1);
+  assert.equal(h.document.getElementById("popup-earned-status-error-text").textContent,
+    "This story is Finished now. Pick a status again to change it.");
+  assert.equal(h.document.getElementById("popup-earned-status-control").getAttribute("aria-label"), "Reading status: Finished");
 });

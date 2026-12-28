@@ -4539,6 +4539,7 @@ function popupStatusErrorCopy(error) {
   if (error === "auth_expired" || error === "not_authenticated") return "Status wasn’t changed. Reconnect Trace, then try again.";
   if (error === "already_finished") return "This story is already Finished. Open Trace to change its finish date.";
   if (error === "already_dropped") return "This story is already Dropped. Your answer wasn’t saved.";
+  if (error === "finished_elsewhere") return "This story is Finished now. Pick a status again to change it.";
   if (error === "future_year") return "That year hasn’t started yet. Check your device’s date, then try again.";
   if (error === "free_limit_reached") return "Status wasn’t changed. Your Library is full.";
   if (error === "finish_qualification_disabled") return "Trace can’t mark stories finished from here right now. Open Trace to change the status.";
@@ -4549,7 +4550,7 @@ function popupStatusErrorCopy(error) {
 // the account, the Library limit or the request itself is retried.
 function popupStatusRetryable(error) {
   return !["auth_expired", "not_authenticated", "free_limit_reached",
-    "finish_qualification_disabled", "invalid_status_request", "already_finished", "already_dropped", "future_year"].includes(error);
+    "finish_qualification_disabled", "invalid_status_request", "already_finished", "already_dropped", "finished_elsewhere", "future_year"].includes(error);
 }
 
 function setPopupStatusError(copy) {
@@ -4597,36 +4598,79 @@ function popupAsksWhenRead(state, status) {
     current !== status && current !== "FINISHED";
 }
 
+// Moving a Finished story on: a new read, or it was never finished.
+function popupLeaveFinishedQuestion(status) {
+  const label = RECORD_STATUS_LABELS[status];
+  const readAgain = status === "READING"
+    ? "Read it again starts a new read from the beginning."
+    : `Read it again starts a new read, marked ${label}.`;
+  return {
+    title: `Change Finished to ${label}?`,
+    lines: [
+      `${readAgain} This finish stays in your history.`,
+      `I didn’t finish it marks the story ${label} and removes this finish.`,
+    ],
+    choices: [
+      { key: "readAgain", label: "Read it again", answer: { leaveFinished: "readAgain" } },
+      { key: "didNotFinish", label: "I didn’t finish it", answer: { leaveFinished: "didNotFinish" } },
+    ],
+  };
+}
+
+function popupStatusQuestion(state, status) {
+  if (recordStatusKey(state.activeWork?.entry) === "FINISHED" && status !== "FINISHED") {
+    return popupLeaveFinishedQuestion(status);
+  }
+  if (!popupAsksWhenRead(state, status)) return null;
+  return {
+    title: "When did you read it?",
+    lines: [],
+    choices: popupWhenReadChoices().map(({ label, readEarlier }) => ({
+      key: readEarlier ? (readEarlier.year ? "year" : "before") : "now",
+      label,
+      answer: readEarlier ? { readEarlier } : null,
+    })),
+  };
+}
+
 async function pickPopupReaderStatus(state, status) {
   if (popupStatusPending) return;
-  if (popupAsksWhenRead(state, status)) {
-    showPopupWhenReadQuestion(state, status);
+  const question = popupStatusQuestion(state, status);
+  if (question) {
+    showPopupStatusQuestion(state, status, question);
     return;
   }
   await choosePopupReaderStatus(state, status, null);
 }
 
-function showPopupWhenReadQuestion(state, status) {
+function showPopupStatusQuestion(state, status, question) {
   const menu = document.getElementById("popup-earned-status-menu");
   if (!menu) return;
   menu.replaceChildren();
-  menu.setAttribute("aria-label", "When did you read it?");
+  menu.setAttribute("aria-label", question.title);
   const title = document.createElement("p");
   title.className = "popup-earned-menu-title";
   title.setAttribute("aria-hidden", "true");
-  title.textContent = "When did you read it?";
+  title.textContent = question.title;
   menu.appendChild(title);
-  const options = [...popupWhenReadChoices(), { label: "Cancel", cancel: true }];
+  for (const text of question.lines) {
+    const line = document.createElement("p");
+    line.className = "popup-earned-menu-line";
+    line.setAttribute("aria-hidden", "true");
+    line.textContent = text;
+    menu.appendChild(line);
+  }
+  const options = [...question.choices, { key: "cancel", label: "Cancel", cancel: true }];
   for (const option of options) {
     const item = document.createElement("button");
     item.type = "button";
     item.setAttribute("role", "menuitem");
-    item.dataset.whenRead = option.cancel ? "cancel" : option.readEarlier ? (option.readEarlier.year ? "year" : "before") : "now";
+    item.dataset.statusAnswer = option.key;
     item.textContent = option.label;
     item.tabIndex = -1;
     item.addEventListener("click", (event) => {
       if (option.cancel) { openPopupStatusMenu(state, event.detail === 0); return; }
-      void choosePopupReaderStatus(state, status, option.readEarlier);
+      void choosePopupReaderStatus(state, status, option.answer);
     });
     menu.appendChild(item);
   }
@@ -4635,7 +4679,7 @@ function showPopupWhenReadQuestion(state, status) {
     first.tabIndex = 0;
     first.focus({ preventScroll: true });
   }
-  announcePopupStatusChange("When did you read it?");
+  announcePopupStatusChange([question.title, ...question.lines].join(" "));
 }
 
 function popupStatusChangeLabel(status, readEarlier) {
@@ -4654,7 +4698,7 @@ function latestPopupWork(entryId) {
   });
 }
 
-async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
+async function choosePopupReaderStatus(state, nextStatus, answer = null) {
   if (popupStatusPending) return;
   const entry = entryToChange(state.activeWork?.entry || {});
   const control = document.getElementById("popup-earned-status-control");
@@ -4672,33 +4716,37 @@ async function choosePopupReaderStatus(state, nextStatus, readEarlier = null) {
           type: "TRACE_POPUP_SET_READER_STATUS",
           status: nextStatus,
           entry: popupStatusEntry(entry),
-          ...(readEarlier ? { readEarlier } : {}),
+          ...answer,
         })) || { ok: false, error: "update_failed" };
       } catch (failure) {
         return { ok: false, error: failure?.message || "update_failed" };
       }
     }, popupStatusRetryable);
     if (!response || !response.ok) throw new Error(response?.error || "update_failed");
-    // Finished goes to the last chapter, so show the place Trace saved.
-    const saved = nextStatus === "FINISHED" ? await latestPopupWork(entry.entryId) : null;
-    const place = saved?.entry?.chapters || entry.chapters;
+    // Finished goes to the last chapter and a new read to the start, so show the place Trace saved.
+    const readAgain = answer?.leaveFinished === "readAgain";
+    const saved = nextStatus === "FINISHED" || readAgain ? await latestPopupWork(entry.entryId) : null;
+    const place = saved?.entry?.chapters || (readAgain ? null : entry.chapters);
     const chapters = place ? { ...place } : null;
     if (nextStatus === "READING" && recordStatusKey(entry) === "SAVED" &&
         chapters && (!Number.isInteger(chapters.current) || chapters.current <= 0)) chapters.current = 1;
     const { askWhenRead: _asked, askWhenReadUntil: _until, ...work } = state.activeWork;
     state.activeWork = { ...work, entry: { ...entry,
       canonicalReaderStatus: nextStatus, readerStatus: nextStatus, status: nextStatus,
-      ...(chapters ? { chapters } : {}) } };
+      ...(chapters || readAgain ? { chapters } : {}) } };
     closePopupStatusMenu();
     await renderReaderView(state);
-    announcePopupStatusChange(`Status changed to ${popupStatusChangeLabel(nextStatus, readEarlier)}.`);
+    announcePopupStatusChange(`Status changed to ${popupStatusChangeLabel(nextStatus, answer?.readEarlier)}.`);
   } catch (failure) {
-    const alreadySet = failure?.message === "already_finished" ? "FINISHED"
+    const alreadySet = ["already_finished", "finished_elsewhere"].includes(failure?.message) ? "FINISHED"
       : failure?.message === "already_dropped" ? "DROPPED" : null;
     if (alreadySet) {
       const latest = await latestPopupWork(entry.entryId);
       state.activeWork = latest || { ...state.activeWork, entry: { ...entry,
         canonicalReaderStatus: alreadySet, readerStatus: alreadySet, status: alreadySet } };
+      await renderReaderView(state);
+    } else if (answer?.leaveFinished === "readAgain") {
+      state.activeWork = await latestPopupWork(entry.entryId) || state.activeWork;
       await renderReaderView(state);
     }
     closePopupStatusMenu(true);

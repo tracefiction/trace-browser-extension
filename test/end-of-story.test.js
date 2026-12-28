@@ -375,7 +375,7 @@ test("AO3 Undo restores status and doesn't re-finish", () => {
   undo.click();
 
   assert.deepEqual(plainJson(statusRequests), [
-    { workKey: "ao3:99055501", entryId, status: "READING" },
+    { workKey: "ao3:99055501", entryId, status: "READING", leaveFinished: "didNotFinish" },
   ]);
   assert.match(note.textContent, /Undone/);
   assert.match(note.textContent, /Your status is\s*Reading/);
@@ -971,7 +971,9 @@ test("the answered question offers the same Undo as the automatic note", () => {
   assert.equal(undo.getAttribute("aria-label"), "Undo, keep this story as Paused");
   assert.ok(band.querySelector("[data-trace-finish-open]"), "Open in Trace stays");
   undo.click();
-  assert.deepEqual(plainJson(statusRequests), [{ workKey: "ffn:99135002", entryId, status: "PAUSED" }]);
+  assert.deepEqual(plainJson(statusRequests), [
+    { workKey: "ffn:99135002", entryId, status: "PAUSED", leaveFinished: "didNotFinish" },
+  ]);
   assert.match(band.textContent, /Undone/);
   assert.match(band.textContent, /Your status is\s*Paused/);
   assert.equal(band.querySelector("[data-trace-finish-undo]"), null);
@@ -1062,4 +1064,203 @@ test("the finish toast is centred on phones and shows the status dot", () => {
   assert.match(css, /@media \(max-width:600px\)\{\[data-trace-finish-toast\]\{left:12px!important;right:12px!important;margin:0 auto!important;max-width:420px!important/);
   dom.window.TraceFinishQualify.toast({ kind: "caughtup", autoDismissMs: 1 });
   assert.equal(dom.window.document.querySelectorAll("[data-trace-finish-toast-dot='caughtup']").length, 1);
+});
+
+// The story as Trace has it: Finished until the reader's answer is saved.
+function finishedStory(options) {
+  const { entryId, total } = options;
+  const statusRequests = [];
+  const background = { binding: "1.first", syncVersion: "2026-10-09T12:00:00.000Z",
+    entry: entryFor(entryId, "FINISHED", { current: total, total }) };
+  const page = openStory(Object.assign({
+    entry: null,
+    background,
+    finishResponder: () => ({ ok: false }),
+    statusResponder(payload) {
+      statusRequests.push(plainJson(payload));
+      background.syncVersion = "2026-10-09T12:01:00.000Z";
+      background.entry = entryFor(entryId, payload.status, { current: payload.leaveFinished === "readAgain" ? 0 : total, total });
+      return { ok: true };
+    },
+  }, options));
+  return { page, background, statusRequests };
+}
+
+for (const answer of ["readAgain", "didNotFinish"]) {
+  test(`${answer} on the last chapter isn't finished again straight away`, async () => {
+    const { page, statusRequests } = finishedStory({
+      fixture: "ao3_last_chapter.html",
+      url: "https://archiveofourown.org/works/99055501/chapters/990777003",
+      workKey: "ao3:99055501",
+      entryId: "00000000-0000-4000-8000-00000000e003",
+      total: 3,
+      bodySelector: "[data-fixture-final-text]",
+      initialRect: END_IN_VIEW,
+    });
+    page.wheel();
+    page.advance(DWELL_MS);
+    page.document.querySelector("[data-trace-story-handle]").click();
+    page.document.querySelector("[data-trace-status-choice='READING']").click();
+    page.document.querySelector(`[data-trace-status-answer='${answer}']`).click();
+    assert.equal(statusRequests[0].leaveFinished, answer);
+    assert.match(page.document.querySelector("[data-trace-story-handle]").textContent, /Reading/);
+    page.wheel();
+    page.advance(DWELL_MS * 3);
+    assert.deepEqual(page.finishSignals(), []);
+    const kept = Object.keys(JSON.parse(page.window.sessionStorage.getItem("trace:finish-qualify:dismissed") || "{}"));
+    assert.equal(kept.length, answer === "didNotFinish" ? 1 : 0, "and not after a reload either");
+    page.window.close();
+  });
+}
+
+const markFinishedInThisTab = (entryId) => (document) => document.defaultView.sessionStorage.setItem(
+  "trace:finish-qualify:dismissed", JSON.stringify({ [`ao3:99055502:${entryId}:1:1`]: 1 }));
+
+function finishedOneShot(options) {
+  return finishedStory(Object.assign({
+    fixture: "ao3_oneshot.html",
+    url: "https://archiveofourown.org/works/99055502",
+    workKey: "ao3:99055502",
+    total: 1,
+    bodySelector: "#chapters",
+    prepare: markFinishedInThisTab(options.entryId),
+  }, options));
+}
+
+for (const way of ["sheet", "popup"]) {
+  test(`a new read from the ${way} can be finished on the same page, in the same tab`, () => {
+    const { page, background } = finishedOneShot({
+      entryId: "00000000-0000-4000-8000-00000000e0a3",
+      initialRect: { top: 300, bottom: 1_500 },
+    });
+    if (way === "popup") {
+      page.fromBackground({ type: "TRACE_POPUP_SET_READER_STATUS", status: "READING", leaveFinished: "readAgain", entry: background.entry });
+    } else {
+      page.document.querySelector("[data-trace-story-handle]").click();
+      page.document.querySelector("[data-trace-status-choice='READING']").click();
+      page.document.querySelector("[data-trace-status-answer='readAgain']").click();
+    }
+    page.wheel();
+    page.advance(DWELL_MS);
+    assert.equal(page.finishSignals().length, 0);
+    page.scrollTo({ top: -200, bottom: 700 });
+    page.wheel();
+    page.advance(DWELL_MS);
+    assert.equal(page.finishSignals().length, 1);
+    page.window.close();
+  });
+}
+
+test("a new read picked at the end counts once the reader goes back to the start", () => {
+  const { page } = finishedOneShot({
+    entryId: "00000000-0000-4000-8000-00000000e0a4",
+    initialRect: { top: -200, bottom: 700 },
+  });
+  page.document.querySelector("[data-trace-story-handle]").click();
+  page.document.querySelector("[data-trace-status-choice='READING']").click();
+  page.document.querySelector("[data-trace-status-answer='readAgain']").click();
+  page.wheel();
+  page.advance(DWELL_MS * 3);
+  assert.equal(page.finishSignals().length, 0);
+  page.scrollTo({ top: -20, bottom: 880 });
+  page.scrollTo({ top: -200, bottom: 700 });
+  page.wheel();
+  page.advance(DWELL_MS * 3);
+  assert.equal(page.finishSignals().length, 0, "a small scroll isn't reading it");
+  page.scrollTo({ top: 300, bottom: 1_500 });
+  page.scrollTo({ top: -200, bottom: 700 });
+  page.wheel();
+  page.advance(DWELL_MS);
+  assert.equal(page.finishSignals().length, 1);
+  page.window.close();
+});
+
+test("a new read of a story that fits on one screen can be finished", () => {
+  const { page } = finishedOneShot({
+    entryId: "00000000-0000-4000-8000-00000000e0a5",
+    initialRect: { top: 200, bottom: 700 },
+  });
+  page.document.querySelector("[data-trace-story-handle]").click();
+  page.document.querySelector("[data-trace-status-choice='READING']").click();
+  page.document.querySelector("[data-trace-status-answer='readAgain']").click();
+  page.advance(DWELL_MS * 3);
+  assert.equal(page.finishSignals().length, 0);
+  page.wheel();
+  page.advance(DWELL_MS);
+  assert.equal(page.finishSignals().length, 1);
+  page.window.close();
+});
+
+test("Undo of a Caught up says nothing about a finish", () => {
+  const entryId = "00000000-0000-4000-8000-00000000e007";
+  const statusRequests = [];
+  const page = openStory({
+    fixture: "ao3_wip_last_posted.html",
+    url: "https://archiveofourown.org/works/99055503/chapters/990999004",
+    workKey: "ao3:99055503",
+    entry: entryFor(entryId, "READING", { current: 4, total: 7 }),
+    bodySelector: "[data-fixture-final-text]",
+    initialRect: BELOW,
+    finishResponder: resolvedResponder(entryId, "ao3:99055503", "CAUGHT_UP", { current: 4, total: 7 }),
+    statusResponder(payload) { statusRequests.push(plainJson(payload)); return { ok: true }; },
+  });
+  page.wheel();
+  page.scrollTo(END_IN_VIEW);
+  page.advance(DWELL_MS);
+  page.document.querySelector("[data-trace-finish-undo]").click();
+  assert.deepEqual(statusRequests, [{ workKey: "ao3:99055503", entryId, status: "READING" }]);
+  page.window.close();
+});
+
+test("Yes on a Finished story's first chapter starts a new read", async () => {
+  const entryId = "00000000-0000-4000-8000-00000000e0a2";
+  const { page, statusRequests } = finishedStory({
+    fixture: "ao3_oneshot.html",
+    url: "https://archiveofourown.org/works/99055502",
+    workKey: "ao3:99055502",
+    entryId,
+    total: 1,
+    bodySelector: "#chapters",
+    initialRect: { top: 300, bottom: 1_500 },
+    prepare: markFinishedInThisTab(entryId),
+    reading: true,
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const bar = page.document.querySelector("[data-trace-place-bar='again']");
+    assert.ok(bar);
+    assert.deepEqual(statusRequests, []);
+    bar.querySelector("[data-trace-place-action]").click();
+    assert.deepEqual(statusRequests, [
+      { workKey: "ao3:99055502", entryId, status: "READING", leaveFinished: "readAgain" },
+    ]);
+    assert.equal(page.document.querySelector("[data-trace-place-bar]"), null);
+    assert.match(page.document.querySelector("[data-trace-story-handle]").textContent, /Reading/);
+    page.wheel();
+    page.scrollTo({ top: -200, bottom: 700 });
+    page.advance(DWELL_MS);
+    assert.equal(page.finishSignals().length, 1, "reading it to the end counts again");
+  } finally {
+    page.window.close();
+  }
+});
+
+test("Read it again in the popup clears the chapter this page was showing", async () => {
+  const entryId = "00000000-0000-4000-8000-00000000e003";
+  const { page, background } = finishedStory({
+    fixture: "ao3_last_chapter.html",
+    url: "https://archiveofourown.org/works/99055501/chapters/990777003",
+    workKey: "ao3:99055501",
+    entryId,
+    total: 3,
+    bodySelector: "[data-fixture-final-text]",
+    initialRect: BELOW,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(page.sent.some((message) => message.type === "TRACE_AUTO_TRACK"));
+  page.fromBackground({ type: "TRACE_POPUP_SET_READER_STATUS", status: "READING", leaveFinished: "readAgain", entry: background.entry });
+  const handle = page.document.querySelector("[data-trace-story-handle]").textContent;
+  assert.match(handle, /Reading/);
+  assert.doesNotMatch(handle, /3\/3/);
+  page.window.close();
 });

@@ -954,3 +954,27 @@ test("the list sheet claims no place for a story at chapter 0", async () => {
     assert.equal(read.querySelector("[data-trace-action-position]")?.textContent, "Last read today", status);
   }
 });
+
+test("a new read on an Entire Work page counts its chapters again", () => {
+  const page = openStory({
+    url: `https://archiveofourown.org/works/${WORK_ID}?view_full_work=true`,
+    html: ao3Html({ posted: 5, rendered: [1, 2, 3, 4, 5] }),
+    entry: entryFor("FINISHED", { current: 5, total: 5 }),
+    entryAfterPick: () => entryFor("READING", { current: 0, total: 5 }),
+  });
+  page.scrollIntoChapter(2);
+  page.advance(10_000);
+  assert.deepEqual(page.tracked(), [1]);
+  page.scrollIntoChapter(5);
+  page.handle().click();
+  page.document.querySelector("[data-trace-status-choice='READING']").click();
+  page.document.querySelector("[data-trace-status-answer='readAgain']").click();
+  page.advance(60_000);
+  assert.deepEqual(page.tracked(), [1], "the chapter it was picked in isn't read again");
+  page.scrollTo(0);
+  page.scrollIntoChapter(2);
+  page.advance(10_000);
+  page.scrollIntoChapter(3);
+  page.advance(10_000);
+  assert.deepEqual(page.tracked(), [1, 2, 3]);
+});
