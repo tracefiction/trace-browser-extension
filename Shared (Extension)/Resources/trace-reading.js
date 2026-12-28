@@ -1,6 +1,6 @@
 // Reading extras that stay on this device: your exact place in a chapter,
-// your reading pace, hiding stories you've read on lists, and the card under
-// the last line of a story. Nothing here is sent anywhere, and no story text
+// your reading pace, hiding stories you've read or with tags you've chosen on
+// lists, and the card under the last line of a story. Nothing here is sent anywhere, and no story text
 // is kept: a place is a chapter, a paragraph number and fractions, and pace is
 // word counts and times.
 //
@@ -19,7 +19,9 @@
   var KEYS = {
     places: 'traceReadingPlacesV1',
     pace: 'traceReadingPaceV1',
-    endCard: 'traceEndCardV1'
+    endCard: 'traceEndCardV1',
+    // The tags whose stories the reader hides, set in the popup: { on, tags: [{ tag, loose }] }.
+    hiddenTags: 'traceHiddenTagsV1'
   };
 
   function storageGet(key) {
@@ -321,11 +323,86 @@
     return (rows || []).filter(function (row) { return isRead(row) && !row.hidden && !row.kept; });
   }
 
-  function readLineCopy(count, showing) {
-    var stories = count + (count === 1 ? ' story' : ' stories') + ' you’ve read';
-    return showing
-      ? { text: 'Showing ' + stories, action: 'Hide' }
-      : { text: stories + (count === 1 ? ' is hidden' : ' are hidden'), action: 'Show' };
+  // How many of a page's stories are hidden, for being read and for their tags.
+  // all: the tags hide every story on the page.
+  function hiddenLineCopy(read, tagged, showing, all) {
+    var action = showing ? 'Hide' : 'Show';
+    var total = read + tagged;
+    var stories = total + (total === 1 ? ' story' : ' stories');
+    var are = total === 1 ? ' is hidden' : ' are hidden';
+    if (!tagged) {
+      return { text: showing ? 'Showing ' + stories + ' you’ve read' : stories + ' you’ve read' + are, action: action, label: action + ' stories you’ve read' };
+    }
+    if (!read) {
+      return {
+        text: showing ? 'Showing ' + stories + ' your tags hide' : (all && total > 1 ? 'All ' : '') + stories + (all && total > 1 ? ' here' : '') + are + ' by your tags',
+        action: action, label: action + ' stories your tags hide'
+      };
+    }
+    return {
+      text: (showing ? 'Showing ' + stories : stories + are) + ': ' + read + ' you’ve read, ' + tagged + (showing ? ' your tags hide' : ' by your tags'),
+      action: action, label: action + ' hidden stories'
+    };
+  }
+
+  // ---------------------------------------------------------------------
+  // Hide stories by tag: pure rules
+  // ---------------------------------------------------------------------
+
+  var HIDDEN_TAG_CAP = 500;
+  // AO3 allows a tag 150 characters.
+  var TAG_LENGTH_CAP = 150;
+  // AO3 shows a warning under one name and files it under another, or used to.
+  var SAME_TAG = {
+    'choose not to use archive warnings': 'creator chose not to use archive warnings',
+    'underage': 'underage sex'
+  };
+
+  // Capitals, accents, curly quotes and extra spaces don't make another tag.
+  function tagKey(tag) {
+    var key = String(tag == null ? '' : tag).normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"')
+      .toLowerCase().replace(/\s+/g, ' ').trim();
+    return Object.prototype.hasOwnProperty.call(SAME_TAG, key) ? SAME_TAG[key] : key;
+  }
+
+  // What's stored, with anything that isn't a tag dropped and each tag once.
+  function cleanHiddenTags(raw) {
+    var seen = {};
+    var tags = (raw && Array.isArray(raw.tags) ? raw.tags : []).filter(function (item) {
+      var key = item && typeof item.tag === 'string' && item.tag.length <= TAG_LENGTH_CAP ? tagKey(item.tag) : '';
+      if (!key || seen['=' + key]) return false;
+      seen['=' + key] = true;
+      return true;
+    }).slice(0, HIDDEN_TAG_CAP).map(function (item) { return { tag: item.tag, loose: item.loose === true }; });
+    return { on: !!raw && raw.on === true, tags: tags };
+  }
+
+  // Whether `words` stand in `key` as words of their own: "death" is in
+  // "minor character death" and not in "deathly hallows". Writing that puts no
+  // spaces between words can only be looked for as it is.
+  function hasWords(key, words) {
+    if (/[^\u0000-\u024f]/.test(words)) return key.indexOf(words) >= 0;
+    var letter = /[a-z0-9\u00c0-\u024f]/;
+    for (var at = key.indexOf(words); at >= 0; at = key.indexOf(words, at + 1)) {
+      if (!letter.test(key.charAt(at - 1)) && !letter.test(key.charAt(at + words.length))) return true;
+    }
+    return false;
+  }
+
+  // Why a story with these tags is hidden: each of the reader's tags it has, and
+  // the story's own tag that matched. A tag matches a whole tag, unless the
+  // reader asked for any tag with its words in it.
+  function hiddenFor(storyTags, hidden) {
+    var story = (storyTags || []).map(function (tag) { return { tag: tag, key: tagKey(tag) }; });
+    var reasons = [];
+    (hidden || []).forEach(function (item) {
+      var key = tagKey(item.tag);
+      var found = story.filter(function (own) { return own.key === key; })[0]
+        || (item.loose ? story.filter(function (own) { return hasWords(own.key, key); })[0] : null);
+      if (found) reasons.push({ tag: item.tag, found: found.tag, exact: found.key === key });
+    });
+    return reasons;
   }
 
   // ---------------------------------------------------------------------
@@ -1262,14 +1339,16 @@
   }
 
   // ---------------------------------------------------------------------
-  // Lists: hide stories you've read, and time at your pace
+  // Lists: hide stories you've read or by their tags, and time at your pace
   // ---------------------------------------------------------------------
 
   var READ_ROW_ATTR = 'data-trace-read-hidden';
   var READ_LINE_ATTR = 'data-trace-read-line';
   // showing: the reader pressed Show, until the page is loaded again.
   // unread: stories this page has already shown with an unread status.
-  var listState = { generation: 0, showing: false, unread: {} };
+  // read: the rows hidden for being read. hiddenTags: the reader's setting.
+  var listState = { generation: 0, showing: false, unread: {}, read: [], hiddenTags: cleanHiddenTags(null) };
+  var REASON_ATTR = 'data-trace-tag-reason';
 
   // A rule instead of an inline style, so it never mixes with the styles Hide
   // saves and puts back on the same row.
@@ -1281,7 +1360,8 @@
     // lower than the word to stay clear of the links in AO3's heading.
     style.textContent = '[' + READ_ROW_ATTR + ']{display:none!important}'
       + '[' + READ_LINE_ATTR + '] button::after{content:"";position:absolute;inset:-9px -8px -18px}'
-      + '[' + READ_LINE_ATTR + '] :focus-visible{outline:3px solid ' + tok('teal') + '!important;outline-offset:2px!important}';
+      + '[' + REASON_ATTR + '] button::after{content:"";position:absolute;inset:-6px -8px}'
+      + '[' + READ_LINE_ATTR + '] :focus-visible,[' + REASON_ATTR + '] :focus-visible{outline:3px solid ' + tok('teal') + '!important;outline-offset:2px!important}';
     (doc.head || doc.documentElement).appendChild(style);
   }
 
@@ -1313,26 +1393,84 @@
     line.setAttribute(READ_LINE_ATTR, '1');
     line.appendChild(el('span', 'font:inherit;color:inherit;'));
     line.appendChild(doc.createTextNode(' · '));
-    var button = el('button', 'position:relative;background:transparent;cursor:pointer;color:' + tok('teal') + ';font:500 ' + px(14) + '/1.4 ' + FONT + ';');
+    line.appendChild(quietButton('', onToggle));
+    return line;
+  }
+
+  function quietButton(label, onClick) {
+    var button = el('button', 'position:relative;background:transparent;cursor:pointer;color:' + tok('teal') + ';font:500 ' + px(14) + '/1.4 ' + FONT + ';', label);
     button.type = 'button';
     button.addEventListener('click', function (event) {
       event.preventDefault();
       event.stopPropagation();
-      onToggle();
+      onClick();
     });
-    line.appendChild(button);
-    return line;
+    return button;
   }
 
-  // Hides or shows this page's read stories and keeps the line about them. The
-  // line is changed in place, so a redraw doesn't take the keyboard's focus.
-  function drawReadRows(read) {
+  // The stories on this page with one of the reader's tags, and why. AO3's own
+  // lists only: FanFiction.net has no tags. Read from the page, with no need
+  // for an account or an answer from Trace.
+  function taggedRows() {
+    if (!listState.hiddenTags.on || !listState.hiddenTags.tags.length) return [];
+    if (!/(?:^|\.)archiveofourown\.(?:org|gay)$|^archive\.transformativeworks\.org$/.test(root.location.hostname)) return [];
+    if (!hidesReadHere('ao3', root.location)) return [];
+    var tagged = [];
+    Array.prototype.forEach.call(doc.querySelectorAll('li.work.blurb'), function (row) {
+      var tags = Array.prototype.map.call(row.querySelectorAll('.fandoms a.tag, ul.tags a.tag'), function (tag) { return tag.textContent; });
+      var reasons = hiddenFor(tags, listState.hiddenTags.tags);
+      if (reasons.length) tagged.push({ row: row, platform: 'ao3', reasons: reasons });
+    });
+    return tagged;
+  }
+
+  function stopHiding(tag) {
+    storageUpdate(KEYS.hiddenTags, function (raw) {
+      var current = cleanHiddenTags(raw);
+      return { on: current.on, tags: current.tags.filter(function (item) { return tagKey(item.tag) !== tagKey(tag); }) };
+    }).then(function (value) {
+      listState.hiddenTags = cleanHiddenTags(value);
+      drawHiddenRows();
+      announce('Stories with ' + tag + ' aren’t hidden any more.');
+      var line = doc.querySelector('[' + READ_LINE_ATTR + '] button');
+      if (line) line.focus();
+    });
+  }
+
+  // At the top of a story the reader has asked to see again: which tag hides it.
+  function reasonEl(reasons) {
+    var box = el('div', 'margin:0 0 6px;font:400 ' + px(14) + '/1.4 ' + FONT + ';color:' + tok('secondary') + ';');
+    box.setAttribute(REASON_ATTR, '1');
+    reasons.forEach(function (reason) {
+      var line = el('div', 'font:inherit;color:inherit;padding:2px 0;');
+      line.appendChild(el('span', 'font:inherit;color:inherit;overflow-wrap:anywhere;', 'Hidden for '));
+      line.firstChild.appendChild(el('strong', 'font:inherit;font-weight:600;color:' + tok('ink') + ';', reason.found));
+      if (!reason.exact) line.firstChild.appendChild(doc.createTextNode(', from your “' + reason.tag + '”'));
+      line.appendChild(doc.createTextNode(' · '));
+      var button = quietButton('Stop hiding this tag', function () { stopHiding(reason.tag); });
+      button.setAttribute('aria-label', 'Stop hiding ' + reason.tag);
+      line.appendChild(button);
+      box.appendChild(line);
+    });
+    return box;
+  }
+
+  // Hides or shows this page's read stories and those with the reader's tags,
+  // and keeps one line about them. The line is changed in place, so a redraw
+  // doesn't take the keyboard's focus.
+  function drawHiddenRows() {
     var line = doc.querySelector('[' + READ_LINE_ATTR + ']');
-    var hide = listState.showing ? [] : read.map(function (info) { return info.row; });
+    var tagged = taggedRows();
+    var taggedOnly = tagged.map(function (info) { return info.row; });
+    var read = listState.read.filter(function (info) { return taggedOnly.indexOf(info.row) < 0; });
+    var all = tagged.concat(read);
+    if (!all.length) listState.showing = false;
+    var hide = listState.showing ? [] : all.map(function (info) { return info.row; });
     Array.prototype.forEach.call(doc.querySelectorAll('[' + READ_ROW_ATTR + ']'), function (row) {
       if (hide.indexOf(row) < 0) row.removeAttribute(READ_ROW_ATTR);
     });
-    if (!read.length) {
+    drawReasons(listState.showing ? tagged : []);
+    if (!all.length) {
       if (line && line.parentNode) line.parentNode.removeChild(line);
       return;
     }
@@ -1341,16 +1479,32 @@
     if (!line) {
       line = readLineEl(function () {
         listState.showing = !listState.showing;
-        drawReadRows(line.traceRead);
+        drawHiddenRows();
         announce(line.textContent.split(' · ')[0] + '.');
       });
-      placeReadLine(line, read[0].row, read[0].platform);
+      // The first of them down the page, whichever setting hid it.
+      var first = all.reduce(function (top, info) { return top.row.compareDocumentPosition(info.row) & 2 ? info : top; });
+      placeReadLine(line, first.row, first.platform);
     }
-    line.traceRead = read;
-    var copy = readLineCopy(read.length, listState.showing);
+    var copy = hiddenLineCopy(read.length, tagged.length, listState.showing, tagged.length === doc.querySelectorAll('li.work.blurb').length);
     line.firstChild.textContent = copy.text;
     line.lastChild.textContent = copy.action;
-    line.lastChild.setAttribute('aria-label', copy.action + ' stories you’ve read');
+    line.lastChild.setAttribute('aria-label', copy.label);
+  }
+
+  // Left alone where they already say the same, so a redraw keeps the focus.
+  function drawReasons(tagged) {
+    var rows = tagged.map(function (info) { return info.row; });
+    Array.prototype.forEach.call(doc.querySelectorAll('[' + REASON_ATTR + ']'), function (box) {
+      if (rows.indexOf(box.parentNode) < 0) box.parentNode.removeChild(box);
+    });
+    tagged.forEach(function (info) {
+      var box = reasonEl(info.reasons);
+      var old = info.row.querySelector('[' + REASON_ATTR + ']');
+      if (old && old.textContent === box.textContent) return;
+      if (old) old.parentNode.removeChild(old);
+      info.row.insertBefore(box, info.row.firstChild);
+    });
   }
 
   function rowWords(row, platform) {
@@ -1410,10 +1564,10 @@
       info.kept = r.changedHere === true || listState.unread[r.workKey] === true;
       return info;
     });
-    if (opts.hideRead !== true) listState.showing = false;
-    drawReadRows(opts.hideRead === true
+    listState.read = opts.hideRead === true
       ? readRows(infos).filter(function (info) { return hidesReadHere(info.platform, root.location); })
-      : []);
+      : [];
+    drawHiddenRows();
     if (opts.estimates === false) return;
     (cachedPace ? Promise.resolve(cachedPace) : loadPace()).then(function (pace) {
       if (generation === listState.generation) addPaceEstimates(infos, paceWordsPerMinute(pace));
@@ -1424,8 +1578,25 @@
   // Start
   // ---------------------------------------------------------------------
 
+  // Tags don't wait for Trace to answer, as read stories have to: a story the
+  // reader doesn't want to see goes as soon as the page is there.
+  function startHiddenTags() {
+    if (!hidesReadHere('ao3', root.location)) return;
+    var use = function (raw) {
+      listState.hiddenTags = cleanHiddenTags(raw);
+      drawHiddenRows();
+    };
+    storageGet(KEYS.hiddenTags).then(use);
+    try {
+      ext.storage.onChanged.addListener(function (changes, area) {
+        if (area === 'local' && changes[KEYS.hiddenTags]) use(changes[KEYS.hiddenTags].newValue);
+      });
+    } catch (_) {}
+  }
+
   function start() {
     if (root.top !== root) return;
+    startHiddenTags();
     var story = detectStory(root.location);
     if (story) startStory(story);
   }
@@ -1454,7 +1625,10 @@
       parseCount: parseCount,
       hidesReadHere: hidesReadHere,
       readRows: readRows,
-      readLineCopy: readLineCopy,
+      hiddenLineCopy: hiddenLineCopy,
+      tagKey: tagKey,
+      cleanHiddenTags: cleanHiddenTags,
+      hiddenFor: hiddenFor,
       endCardAsksRating: endCardAsksRating,
       seriesNextFrom: seriesNextFrom,
       seriesNextStatusLine: seriesNextStatusLine,

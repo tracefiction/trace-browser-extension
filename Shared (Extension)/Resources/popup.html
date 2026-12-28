@@ -150,6 +150,28 @@
                         </span>
                         <input type="checkbox" id="pref-ao3-saved-filters" />
                     </label>
+                    <label class="popup-switch-row" for="pref-hide-tags">
+                        <span class="popup-switch-copy">
+                            <strong>Hide stories by tag</strong>
+                            <small>Leaves stories with the tags you choose out of AO3’s lists</small>
+                        </span>
+                        <input type="checkbox" id="pref-hide-tags" />
+                    </label>
+                    <div id="popup-hide-tags" class="popup-hide-tags" hidden>
+                        <p id="popup-hide-tags-warnings-label" class="popup-hide-tags-label">AO3’s warnings</p>
+                        <div id="popup-hide-tags-warnings" class="popup-hide-tags-warnings" role="group" aria-labelledby="popup-hide-tags-warnings-label"></div>
+                        <form id="popup-hide-tags-form">
+                            <label class="popup-hide-tags-label" for="popup-hide-tags-input">Other tags</label>
+                            <div class="popup-hide-tags-add">
+                                <input type="text" id="popup-hide-tags-input" placeholder="Time Travel, Slow Burn" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="popup-hide-tags-note" />
+                                <button type="submit">Add</button>
+                            </div>
+                        </form>
+                        <p id="popup-hide-tags-note" class="popup-hide-tags-note">Put commas between them, and write each one the way it looks on AO3. Add a tag’s other names too: “ABO” won’t catch “Alpha/Beta/Omega Dynamics”.</p>
+                        <ul id="popup-hide-tags-list" class="popup-hide-tags-list" aria-label="Tags you hide"></ul>
+                        <p id="popup-hide-tags-said" class="popup-hide-tags-note" role="status"></p>
+                        <p class="popup-hide-tags-note">Your list stays in this browser and isn’t sent anywhere.</p>
+                    </div>
                 </section>
                 <section
                     id="popup-pro-settings"

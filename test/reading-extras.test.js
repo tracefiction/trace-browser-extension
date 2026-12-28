@@ -183,12 +183,48 @@ test("stories are hidden only on lists people look for stories in", () => {
   assert.equal(r.hidesReadHere("other", new URL("https://archiveofourown.org/works")), false);
 });
 
-test("the line says how many, and what the button does next", () => {
-  const copy = (...args) => ({ ...rules().readLineCopy(...args) });
-  assert.deepEqual(copy(5, false), { text: "5 stories you’ve read are hidden", action: "Show" });
-  assert.deepEqual(copy(1, false), { text: "1 story you’ve read is hidden", action: "Show" });
-  assert.deepEqual(copy(5, true), { text: "Showing 5 stories you’ve read", action: "Hide" });
-  assert.deepEqual(copy(1, true), { text: "Showing 1 story you’ve read", action: "Hide" });
+test("the line says how many, why, and what the button does next", () => {
+  const copy = (...args) => { const { text, action, label } = rules().hiddenLineCopy(...args); return `${text} · ${action} (${label})`; };
+  assert.equal(copy(5, 0, false), "5 stories you’ve read are hidden · Show (Show stories you’ve read)");
+  assert.equal(copy(1, 0, false), "1 story you’ve read is hidden · Show (Show stories you’ve read)");
+  assert.equal(copy(5, 0, true), "Showing 5 stories you’ve read · Hide (Hide stories you’ve read)");
+  assert.equal(copy(0, 3, false), "3 stories are hidden by your tags · Show (Show stories your tags hide)");
+  assert.equal(copy(0, 1, false), "1 story is hidden by your tags · Show (Show stories your tags hide)");
+  assert.equal(copy(0, 20, false, true), "All 20 stories here are hidden by your tags · Show (Show stories your tags hide)");
+  assert.equal(copy(0, 3, true), "Showing 3 stories your tags hide · Hide (Hide stories your tags hide)");
+  assert.equal(copy(2, 3, false), "5 stories are hidden: 2 you’ve read, 3 by your tags · Show (Show hidden stories)");
+  assert.equal(copy(2, 3, true), "Showing 5 stories: 2 you’ve read, 3 your tags hide · Hide (Hide hidden stories)");
+});
+
+test("a tag hides that tag, however it's typed, and not longer ones", () => {
+  const hidden = (tag, story, loose) => rules().hiddenFor([].concat(story), [{ tag, loose: loose === true }]).length > 0;
+  assert.equal(hidden("major character death", "Major Character Death"), true);
+  assert.equal(hidden("  Hurt/Comfort ", "Hurt/Comfort"), true);
+  assert.equal(hidden("Eomer", "Éomer"), true);
+  assert.equal(hidden("Lydia’s reputation", "Lydia's  reputation"), true);
+  assert.equal(hidden("Character Death", ["Minor Character Death", "No Major Character Death"]), false);
+  assert.equal(hidden("ABO", "Alpha/Beta/Omega Dynamics"), false);
+  assert.equal(hidden("Choose Not To Use Archive Warnings", "Creator Chose Not To Use Archive Warnings"), true, "AO3 has two names for it");
+  assert.equal(hidden("", "Fluff"), false);
+  assert.equal(rules().hiddenFor(null, null).length, 0);
+});
+
+test("loosened, a tag hides longer ones with its words in them", () => {
+  const reasons = (tag, story) => JSON.parse(JSON.stringify(rules().hiddenFor([].concat(story), [{ tag, loose: true }])));
+  assert.deepEqual(reasons("death", ["Fluff", "Minor Character Death"]), [{ tag: "death", found: "Minor Character Death", exact: false }]);
+  assert.deepEqual(reasons("death", ["Minor Character Death", "Death"]), [{ tag: "death", found: "Death", exact: true }], "the tag itself is the better reason");
+  assert.deepEqual(reasons("death", "Deathly Hallows"), []);
+  assert.deepEqual(reasons("a/b", "A/B/O"), [{ tag: "a/b", found: "A/B/O", exact: false }]);
+  assert.deepEqual(reasons("転生", "異世界転生もの"), [{ tag: "転生", found: "異世界転生もの", exact: false }], "no spaces to go by");
+});
+
+test("a stored list that isn't one is dropped", () => {
+  const clean = (raw) => JSON.parse(JSON.stringify(rules().cleanHiddenTags(raw)));
+  assert.deepEqual(clean(undefined), { on: false, tags: [] });
+  assert.deepEqual(clean({ on: "yes", tags: "Fluff" }), { on: false, tags: [] });
+  assert.deepEqual(clean({ on: true, tags: [{ tag: "Fluff" }, { tag: "fluff" }, { tag: " " }, null, { tag: 5 }, { tag: "constructor", loose: 1 }] }),
+    { on: true, tags: [{ tag: "Fluff", loose: false }, { tag: "constructor", loose: false }] });
+  assert.equal(clean({ on: true, tags: Array.from({ length: 600 }, (_, i) => ({ tag: "t" + i })) }).tags.length, 500);
 });
 
 // ---------------------------------------------------------------------------
@@ -759,6 +795,117 @@ test("changing the setting changes an open page, and a story finished there stay
     await set({ traceAuthState: { state: "signed_out" }, authToken: null, libraryOverlayCache: null });
     assert.deepEqual(hiddenRows(page), [], "signed out, every story is back");
     assert.equal(readLine(page), null);
+  } finally {
+    page.window.close();
+  }
+});
+
+const hideTags = (...tags) => ({ traceHiddenTagsV1: { on: true, tags: tags.map((tag) => (typeof tag === "string" ? { tag } : tag)) } });
+const reasonOn = (page, id) => page.document.querySelector(`#${id} [data-trace-tag-reason]`)?.textContent ?? null;
+const rowsWith = (page, tag) => Array.from(page.document.querySelectorAll("li.work.blurb"))
+  .filter((row) => Array.from(row.querySelectorAll("a.tag")).some((link) => link.textContent === tag)).map((row) => row.id).sort();
+
+test("stories with a hidden tag go, signed out and before Trace answers, and Show says why", async () => {
+  const page = await ao3Page({ entries: {}, extra: Object.assign({ authToken: null, traceAuthState: { state: "signed_out" } }, hideTags("time travel")) });
+  try {
+    const tagged = rowsWith(page, "Time Travel");
+    assert.ok(tagged.includes("work_99100013"));
+    assert.deepEqual(hiddenRows(page), tagged);
+    assert.equal(page.window.getComputedStyle(page.document.getElementById("work_99100013")).display, "none");
+    const line = readLine(page);
+    assert.match(line.textContent, new RegExp(`^${tagged.length} stor(y is|ies are) hidden by your tags · Show$`));
+    assert.match(line.previousElementSibling.textContent, /Works in/);
+    assert.equal(page.document.querySelector("[data-trace-tag-reason]"), null);
+    line.querySelector("button").click();
+    assert.deepEqual(hiddenRows(page), []);
+    assert.equal(reasonOn(page, "work_99100013"), "Hidden for Time Travel · Stop hiding this tag");
+    line.querySelector("button").click();
+    assert.deepEqual(hiddenRows(page), tagged);
+    assert.equal(page.document.querySelector("[data-trace-tag-reason]"), null);
+    assert.deepEqual(page.storage.writes, []);
+    assert.equal(page.sent.filter((message) => /time travel/i.test(JSON.stringify(message))).length, 0, "the list isn't sent");
+  } finally {
+    page.window.close();
+  }
+});
+
+test("a tag can be let go from the story it hid, and the others stay", async () => {
+  const page = await ao3Page({ extra: hideTags("Time Travel", { tag: "comfort", loose: true }) });
+  try {
+    readLine(page).querySelector("button").click();
+    assert.equal(reasonOn(page, "work_99100013"),
+      "Hidden for Time Travel · Stop hiding this tagHidden for Hurt/Comfort, from your “comfort” · Stop hiding this tag");
+    const button = page.document.querySelector("#work_99100013 [data-trace-tag-reason] button");
+    assert.equal(button.getAttribute("aria-label"), "Stop hiding Time Travel");
+    button.click();
+    await sleep(50);
+    assert.deepEqual(page.storage.state.traceHiddenTagsV1, { on: true, tags: [{ tag: "comfort", loose: true }] });
+    assert.equal(reasonOn(page, "work_99100013"), "Hidden for Hurt/Comfort, from your “comfort” · Stop hiding this tag");
+    page.document.querySelector("#work_99100013 [data-trace-tag-reason] button").click();
+    await sleep(50);
+    assert.equal(readLine(page), null, "nothing is left to say");
+    assert.deepEqual(hiddenRows(page), []);
+  } finally {
+    page.window.close();
+  }
+});
+
+test("read stories and hidden tags share one line, and each story is counted once", async () => {
+  const page = await ao3Page({ extra: Object.assign({}, HIDE_READ, hideTags("Time Travel")) });
+  try {
+    const tagged = rowsWith(page, "Time Travel");
+    const read = AO3_READ.filter((id) => !tagged.includes(id));
+    assert.ok(read.length > 0 && tagged.length > 0 && AO3_READ.some((id) => tagged.includes(id)));
+    assert.deepEqual(hiddenRows(page), [...new Set([...tagged, ...read])].sort());
+    assert.equal(page.document.querySelectorAll("[data-trace-read-line]").length, 1);
+    assert.equal(readLine(page).textContent, `${read.length + tagged.length} stories are hidden: ${read.length} you’ve read, ${tagged.length} by your tags · Show`);
+    readLine(page).querySelector("button").click();
+    page.change({ prefHideReadEnabled: {} });
+    await sleep(100);
+    assert.deepEqual(hiddenRows(page), [], "Trace drawing the list again doesn't undo Show");
+  } finally {
+    page.window.close();
+  }
+});
+
+test("changing the list in the popup changes an open page, and off shows everything", async () => {
+  const page = await ao3Page();
+  const set = (value) => page.change({ traceHiddenTagsV1: { newValue: value } });
+  try {
+    set(hideTags("Time Travel").traceHiddenTagsV1);
+    assert.deepEqual(hiddenRows(page), rowsWith(page, "Time Travel"));
+    set({ on: false, tags: [{ tag: "Time Travel" }] });
+    assert.deepEqual(hiddenRows(page), []);
+    assert.equal(readLine(page), null);
+    set(hideTags({ tag: "a", loose: true }, "Harry Potter - J. K. Rowling", { tag: "bennet", loose: true }, "No Archive Warnings Apply").traceHiddenTagsV1);
+    assert.ok(hiddenRows(page).length > 0);
+    set(undefined);
+    assert.deepEqual(hiddenRows(page), []);
+  } finally {
+    page.window.close();
+  }
+});
+
+test("tags hide nothing on someone's own page, in AO3 History or in a series", async () => {
+  for (const path of ["/users/someone/works", "/users/someone/readings", "/series/12", "/works?user_id=someone", "/users/someone/bookmarks"]) {
+    const page = await ao3Page({ url: "https://archiveofourown.org" + path, extra: hideTags("Time Travel") });
+    try {
+      assert.deepEqual(hiddenRows(page), [], path);
+      assert.equal(readLine(page), null, path);
+    } finally {
+      page.window.close();
+    }
+  }
+});
+
+test("it works with Trace's badges turned off, and a long list stays quick", async () => {
+  const many = Array.from({ length: 499 }, (_, i) => ({ tag: "Some tag nobody uses " + i, loose: true }));
+  const page = await ao3Page({ extra: Object.assign({ prefLibraryInlayEnabled: false }, hideTags("Time Travel", ...many)) });
+  try {
+    assert.deepEqual(hiddenRows(page), rowsWith(page, "Time Travel"));
+    const from = Date.now();
+    page.change({ traceHiddenTagsV1: { newValue: page.storage.state.traceHiddenTagsV1 } });
+    assert.ok(Date.now() - from < 500, "500 tags on a page of 20 stories");
   } finally {
     page.window.close();
   }

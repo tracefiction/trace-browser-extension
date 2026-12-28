@@ -747,8 +747,9 @@ async function renderPopupScreenshot(browser, definition, assets, manifest) {
       hidden: element.hidden,
       display: getComputedStyle(element).display,
     }));
+    // Saved filters and hiding by tag need no account.
     const projectedSettingsExpected =
-      definition.sessionSnapshot.state === "connected";
+      ["connected", "signed_out", "reconnect_required", "degraded"].includes(definition.sessionSnapshot.state);
     const projectedSettingsVisible =
       !localSettings.hidden && localSettings.display !== "none";
     if (projectedSettingsVisible !== projectedSettingsExpected) {

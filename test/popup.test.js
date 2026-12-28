@@ -1491,8 +1491,11 @@ test("opening the popup just reads the session", async () => {
   assert.equal(h.document.getElementById("popup-cta").textContent, "Connect");
   assert.equal(h.document.getElementById("popup-import").hidden, true);
   const localSettings = h.document.getElementById("popup-local-settings");
-  assert.equal(localSettings.hidden, true);
-  assert.equal(h.window.getComputedStyle(localSettings).display, "none");
+  assert.equal(localSettings.hidden, false, "saved filters and hiding by tag need no account");
+  assert.equal(h.document.getElementById("popup-preferences").hidden, false);
+  assert.equal(h.document.getElementById("popup-preferences").open, false);
+  assert.equal(h.window.getComputedStyle(h.document.getElementById("popup-pro-settings")).display, "none");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "1 of 2 on");
 
   h.document.getElementById("popup-cta").dispatchEvent(
     new h.window.MouseEvent("click", { bubbles: true, cancelable: true }),
@@ -1703,7 +1706,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   const without = createPopupHarness(KEEP_A_COPY_CONNECTED);
   await flush();
   assert.equal(without.document.getElementById("popup-keep-a-copy-row").hidden, true);
-  assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+  assert.equal(without.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
 
   const h = createPopupHarness({
     ...KEEP_A_COPY_CONNECTED,
@@ -1716,7 +1719,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(row.querySelector("strong").textContent, "Keep a Copy");
   assert.equal(input.checked, false);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "Keep AO3’s EPUB of your Library stories, in Downloads › Trace");
-  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 7 on");
   assert.equal(h.messages.some((message) => message.type === "KEEP_A_COPY_VIEW"), false);
   assert.equal(h.permissionRequests.length, 0, "opening the popup asks for nothing");
 
@@ -1725,7 +1728,7 @@ test("Keep a Copy switch needs its build flag and starts off", async () => {
   assert.equal(h.store.prefKeepACopyEnabled, true);
   assert.equal(h.store.keepACopyWantedAt, null);
   assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent, "3 of 4 stories · last copy 14:02");
-  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 6 on");
+  assert.equal(h.document.getElementById("popup-preferences-count").textContent, "5 of 7 on");
 });
 
 test("Keep a Copy asks Firefox only for downloads", async () => {
@@ -1757,7 +1760,7 @@ test("Keep a Copy stays off when the browser's question is declined", async () =
     assert.equal(h.store.keepACopyWantedAt, null);
     assert.equal(h.document.getElementById("popup-keep-a-copy-detail").textContent,
       "Keep a Copy needs your browser’s permission to save downloads. Turn it on again to allow it.");
-    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
+    assert.equal(h.document.getElementById("popup-preferences-count").textContent, "4 of 7 on");
   }
 });
 
@@ -1881,7 +1884,7 @@ test("Keep a Copy is hidden until the server turns it on, and on Firefox for And
   });
   await flush();
   assert.equal(serverOff.document.getElementById("popup-keep-a-copy-row").hidden, true);
-  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 5 on");
+  assert.equal(serverOff.document.getElementById("popup-preferences-count").textContent, "4 of 6 on");
 
   const android = createPopupHarness({ ...KEEP_A_COPY_CONNECTED, platformOs: "android", keepACopy: view });
   await flush();
@@ -1952,7 +1955,7 @@ test("connected popup shows summary, preferences and import", async () => {
   assert.equal(preferences.open, false);
   assert.equal(
     h.document.getElementById("popup-preferences-count").textContent,
-    "2 of 5 on",
+    "2 of 6 on",
   );
   assert.equal(h.document.getElementById("pref-auto-track").checked, false);
   assert.equal(h.document.getElementById("pref-library-inlay").checked, true);
@@ -3248,6 +3251,65 @@ test("popup shows controls and saves toggle changes", async () => {
   assert.equal(h.store.prefHideReadEnabled, true);
   assert.equal(h.store.prefAo3SavedFiltersEnabled, true);
   assert.equal(h.store.prefMetadataImproveEnabled, false);
+});
+
+const hiddenTagsPopup = async (traceHiddenTagsV1, options = {}) => {
+  const h = createPopupHarness({ sessionMode: "kernel", storageState: traceHiddenTagsV1 ? { traceHiddenTagsV1 } : {}, ...options });
+  await flush();
+  const at = (id) => h.document.getElementById(id);
+  return {
+    h,
+    at,
+    kept: () => JSON.parse(JSON.stringify(h.store.traceHiddenTagsV1 ?? null)),
+    listed: () => [...h.document.querySelectorAll("#popup-hide-tags-list li > span")].map((name) => name.textContent),
+    add(typed) {
+      at("popup-hide-tags-input").value = typed;
+      at("popup-hide-tags-form").dispatchEvent(new h.window.Event("submit", { bubbles: true, cancelable: true }));
+    },
+    turn(on) {
+      at("pref-hide-tags").checked = on;
+      at("pref-hide-tags").dispatchEvent(new h.window.Event("change", { bubbles: true }));
+    },
+  };
+};
+
+test("signed out, hiding by tag is off until it's turned on, and keeps what's typed", async () => {
+  const p = await hiddenTagsPopup();
+  assert.equal(p.at("pref-hide-tags").checked, false);
+  assert.equal(p.at("popup-hide-tags").hidden, true);
+  p.turn(true);
+  assert.equal(p.at("popup-hide-tags").hidden, false);
+  p.add("  Time   Travel, Slow Burn,, time travel、転生");
+  assert.deepEqual(p.kept(), { on: true, tags: ["Time Travel", "Slow Burn", "転生"].map((tag) => ({ tag, loose: false })) });
+  assert.deepEqual(p.listed(), ["Time Travel", "Slow Burn", "転生"]);
+  assert.equal(p.at("popup-hide-tags-said").textContent, "3 tags added.");
+  assert.equal(p.at("popup-hide-tags-input").value, "");
+  p.add("TIME TRAVEL");
+  assert.equal(p.at("popup-hide-tags-said").textContent, "That’s already on your list.");
+  assert.equal(p.at("popup-hide-tags-input").value, "TIME TRAVEL", "what couldn't be added stays in the box");
+  p.add("x".repeat(151));
+  assert.match(p.at("popup-hide-tags-said").textContent, /no tags longer than 150 characters/);
+  p.turn(false);
+  assert.equal(p.kept().on, false);
+  assert.equal(p.kept().tags.length, 3, "turning it off keeps the list");
+  assert.deepEqual(p.h.messages.map(({ type }) => type), ["TRACE_SESSION_GET_SNAPSHOT"], "nothing about it is sent");
+});
+
+test("a hidden tag can be loosened and removed, and a warning is a button", async () => {
+  const p = await hiddenTagsPopup({ on: true, tags: [{ tag: "Time Travel" }, { tag: "Major Character Death" }] });
+  assert.deepEqual(p.listed(), ["Time Travel"], "a warning isn't listed twice");
+  const warning = [...p.at("popup-hide-tags-warnings").children].find((button) => button.textContent === "Major character death");
+  assert.equal(warning.getAttribute("aria-pressed"), "true");
+  warning.click();
+  assert.equal(warning.getAttribute("aria-pressed"), "false");
+  assert.deepEqual(p.kept().tags, [{ tag: "Time Travel", loose: false }]);
+  const loose = p.h.document.querySelector("#popup-hide-tags-list input");
+  loose.checked = true;
+  loose.dispatchEvent(new p.h.window.Event("change", { bubbles: true }));
+  assert.deepEqual(p.kept().tags, [{ tag: "Time Travel", loose: true }]);
+  p.h.document.querySelector("#popup-hide-tags-list button").click();
+  assert.deepEqual(p.kept(), { on: true, tags: [] });
+  assert.equal(p.at("popup-hide-tags-said").textContent, "Time Travel removed.");
 });
 
 test("failed import re-enables the button and shows why", async () => {

@@ -6,6 +6,8 @@ const PREF_LIBRARY_INLAY_KEY = "prefLibraryInlayEnabled";
 const PREF_HIDE_READ_KEY = "prefHideReadEnabled";
 // "Fold what I've read", which Hide stories I've read replaced.
 const OLD_FOLD_KEY = "traceListFoldV1";
+// The page reads the same list (trace-reading.js): { on, tags: [{ tag, loose }] }.
+const HIDDEN_TAGS_KEY = "traceHiddenTagsV1";
 const PREF_AO3_SAVED_FILTERS_KEY = "prefAo3SavedFiltersEnabled";
 const PREF_METADATA_IMPROVE_KEY = "prefMetadataImproveEnabled";
 const PREF_KEEP_A_COPY_KEY = "prefKeepACopyEnabled";
@@ -634,8 +636,8 @@ function updatePreferenceSummary() {
   const countEl = document.getElementById("popup-preferences-count");
   if (!countEl) return;
   const inputs = Array.from(
-    document.querySelectorAll("#popup-preferences input[type='checkbox']"),
-  ).filter((input) => !input.closest(".popup-switch-row")?.hidden);
+    document.querySelectorAll("#popup-preferences .popup-switch-row input[type='checkbox']"),
+  ).filter((input) => !input.closest(".popup-switch-row").hidden && !input.closest("section[hidden], section.hidden"));
   const enabled = inputs.filter((input) => input.checked).length;
   countEl.textContent = `${enabled} of ${inputs.length} on`;
 }
@@ -665,6 +667,143 @@ function applyProUi(pro, autoTrack, libraryInlay, hideRead, metadataImprove) {
   metadataEl.checked = metadataImprove !== false;
   updatePreferenceSummary();
   renderKeepACopy();
+}
+
+// --- Hide stories by tag ---------------------------------------------------
+
+// AO3's warnings, by the names it shows on a story.
+const AO3_WARNING_TAGS = [
+  ["Major Character Death", "Major character death"],
+  ["Graphic Depictions Of Violence", "Graphic violence"],
+  ["Rape/Non-Con", "Rape/non-con"],
+  ["Underage Sex", "Underage sex"],
+  ["Creator Chose Not To Use Archive Warnings", "Writer chose not to warn"],
+];
+const HIDDEN_TAG_CAP = 500;
+const TAG_LENGTH_CAP = 150;
+let hiddenTags = { on: false, tags: [] };
+
+function hiddenTagKey(tag) {
+  return String(tag).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2018\u2019]/g, "'").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function hasHiddenTag(tag) {
+  return hiddenTags.tags.some((item) => hiddenTagKey(item.tag) === hiddenTagKey(tag));
+}
+
+function readHiddenTags(raw) {
+  hiddenTags = {
+    on: raw?.on === true,
+    tags: (Array.isArray(raw?.tags) ? raw.tags : [])
+      .filter((item) => typeof item?.tag === "string" && hiddenTagKey(item.tag))
+      .map((item) => ({ tag: item.tag, loose: item.loose === true })),
+  };
+  renderHiddenTags();
+}
+
+function keepHiddenTags(next, said) {
+  hiddenTags = next;
+  ext.storage.local.set({ [HIDDEN_TAGS_KEY]: next });
+  renderHiddenTags(said);
+}
+
+function renderHiddenTags(said = "") {
+  const input = document.getElementById("pref-hide-tags");
+  const panel = document.getElementById("popup-hide-tags");
+  const warnings = document.getElementById("popup-hide-tags-warnings");
+  const list = document.getElementById("popup-hide-tags-list");
+  if (!input || !panel || !warnings || !list) return;
+  input.checked = hiddenTags.on;
+  panel.hidden = !hiddenTags.on;
+  if (!warnings.childElementCount) {
+    for (const [tag, label] of AO3_WARNING_TAGS) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.dataset.tag = tag;
+      button.addEventListener("click", () => (hasHiddenTag(tag) ? removeHiddenTag(tag) : addHiddenTags([tag])));
+      warnings.appendChild(button);
+    }
+  }
+  for (const button of warnings.children) button.setAttribute("aria-pressed", String(hasHiddenTag(button.dataset.tag)));
+  const isWarning = ({ tag }) => AO3_WARNING_TAGS.some(([warning]) => hiddenTagKey(warning) === hiddenTagKey(tag));
+  list.replaceChildren(...hiddenTags.tags.filter((item) => !isWarning(item)).map(hiddenTagRow));
+  document.getElementById("popup-hide-tags-said").textContent = said;
+  updatePreferenceSummary();
+}
+
+function hiddenTagRow(item) {
+  const row = document.createElement("li");
+  const name = document.createElement("span");
+  name.textContent = item.tag;
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove";
+  remove.setAttribute("aria-label", `Remove ${item.tag}`);
+  remove.addEventListener("click", () => {
+    removeHiddenTag(item.tag);
+    document.getElementById("popup-hide-tags-input")?.focus();
+  });
+  const label = document.createElement("label");
+  const loose = document.createElement("input");
+  loose.type = "checkbox";
+  loose.checked = item.loose;
+  loose.setAttribute("aria-label", `Also hide longer tags with “${item.tag}” in them`);
+  loose.addEventListener("change", () => {
+    // Kept without drawing the list again, which would take the keyboard's place.
+    item.loose = loose.checked;
+    ext.storage.local.set({ [HIDDEN_TAGS_KEY]: hiddenTags });
+  });
+  label.append(loose, "Also longer tags with these words in them");
+  row.append(name, remove, label);
+  return row;
+}
+
+function removeHiddenTag(tag) {
+  keepHiddenTags(
+    { on: hiddenTags.on, tags: hiddenTags.tags.filter((item) => hiddenTagKey(item.tag) !== hiddenTagKey(tag)) },
+    `${tag} removed.`,
+  );
+}
+
+function addHiddenTags(typed) {
+  const tags = [...hiddenTags.tags];
+  const keys = new Set(tags.map((item) => hiddenTagKey(item.tag)));
+  let added = 0;
+  let tooLong = false;
+  let full = false;
+  for (const part of typed) {
+    const tag = part.replace(/\s+/g, " ").trim();
+    if (!hiddenTagKey(tag) || keys.has(hiddenTagKey(tag))) continue;
+    if (tag.length > TAG_LENGTH_CAP) { tooLong = true; continue; }
+    if (tags.length >= HIDDEN_TAG_CAP) { full = true; break; }
+    keys.add(hiddenTagKey(tag));
+    tags.push({ tag, loose: false });
+    added += 1;
+  }
+  let said = added === 1 ? `${tags.at(-1).tag} added.` : added ? `${added} tags added.` : "";
+  if (full) said = `${said} Your list is full: it holds ${HIDDEN_TAG_CAP} tags.`.trim();
+  else if (tooLong) said = `${said} AO3 has no tags longer than ${TAG_LENGTH_CAP} characters. Put commas between tags.`.trim();
+  else if (!added) said = typed.some((part) => hiddenTagKey(part)) ? "That’s already on your list." : "";
+  if (added) keepHiddenTags({ on: hiddenTags.on, tags }, said);
+  else renderHiddenTags(said);
+  return added > 0;
+}
+
+function bindHiddenTags() {
+  const input = document.getElementById("pref-hide-tags");
+  const form = document.getElementById("popup-hide-tags-form");
+  const box = document.getElementById("popup-hide-tags-input");
+  if (!input || !form || !box) return;
+  input.addEventListener("change", () => keepHiddenTags({ on: input.checked, tags: hiddenTags.tags }));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (addHiddenTags(box.value.split(/[,，、\n]/))) box.value = "";
+    box.focus();
+  });
+  ext.storage.local.get([HIDDEN_TAGS_KEY], (result) => {
+    if (!ext.runtime.lastError) readHiddenTags(result?.[HIDDEN_TAGS_KEY]);
+  });
 }
 
 const KEEP_A_COPY_OFF_LINE = "Keep AO3’s EPUB of your Library stories, in Downloads › Trace";
@@ -4263,9 +4402,13 @@ function renderKernelSnapshot(snapshot) {
       ? "Open Trace app"
       : "Open Trace to sign in";
   }
-  if (localSettingsEl) localSettingsEl.hidden = true;
+  // Saved filters and hiding by tag work without an account, so their
+  // settings are there whenever Trace has finished checking for one.
+  const settled = !SESSION_DISABLED && ["signed_out", "reconnect_required", "degraded"].includes(state);
+  if (localSettingsEl) localSettingsEl.hidden = !settled;
   if (proSettingsEl) proSettingsEl.hidden = true;
-  if (preferencesEl) preferencesEl.hidden = true;
+  if (preferencesEl) preferencesEl.hidden = !settled;
+  if (settled) applyProUiFromStorage();
   if (importEl) importEl.hidden = true;
   if (archiveLinksEl) archiveLinksEl.hidden = true;
   renderNativeImportContinuation(snapshot);
@@ -5169,6 +5312,7 @@ function bindPreferenceControls() {
       updatePreferenceSummary();
     });
   }
+  bindHiddenTags();
   bindKeepACopyControls();
 }
 
@@ -5483,6 +5627,10 @@ ext.storage.onChanged.addListener((changes, area) => {
     changes[PREF_METADATA_IMPROVE_KEY]
   ) {
     applyProUiFromStorage();
+  }
+  // Changed on a page, or in another window. The popup's own change is already drawn.
+  if (changes[HIDDEN_TAGS_KEY] && JSON.stringify(changes[HIDDEN_TAGS_KEY].newValue) !== JSON.stringify(hiddenTags)) {
+    readHiddenTags(changes[HIDDEN_TAGS_KEY].newValue);
   }
   if (changes[PREF_KEEP_A_COPY_KEY]) renderKeepACopy();
 });
