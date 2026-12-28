@@ -65,6 +65,8 @@
   var STAY = "Stay on this AO3 tab. If you switch tabs or apps, Trace waits and carries on when you’re back.";
   var CANT_READ = "Trace can’t read AO3’s History right now. Nothing was added to your Library.";
   var KEEP_TAB = "Keep this tab in front of you. If you switch to another, Trace waits, then carries on when you come back.";
+  var CLOSE_THIS = "Close this to carry on. Trace reads while the AO3 page is on your screen.";
+  var CANT_OPEN_SAVED = "Trace can’t open what it saved of your AO3 History right now. It’ll keep trying.";
   var FINISH_LATER = " You can also pause and finish another day.";
   var KEEP_INSIDE = "Nothing in your Library or on AO3 changes.";
   var WEB_COPY_KEPT_MS = 7 * 86400000;
@@ -98,10 +100,13 @@
   };
 
   var agent = (globalThis.navigator && globalThis.navigator.userAgent) || "";
+  // On Android the popup covers the AO3 tab, and Trace only reads while that tab shows.
+  var coversPage = /Android/.test(agent);
   var DEVICE = /iPhone/.test(agent) ? "this iPhone" : /iPad/.test(agent) ? "this iPad" : "this device";
 
   var lastView = null;
   var startable = false;
+  var unread = false;
   // On a computer the History goes to Trace's website, where the reader adds it
   // to their Library; on iPhone and iPad it goes to the app.
   var web = false;
@@ -271,6 +276,7 @@
       if (reply && reply.view) lastView = reply.view;
       if (reply && typeof reply.startable === "boolean") startable = reply.startable;
       render();
+      if (coversPage && reply && reply.ok === true && reply.reading === true) globalThis.close();
     }, function () {
       busy = false;
       note = web ? "Trace didn’t answer. Close and reopen this popup." : "Trace didn’t answer. Close and reopen this sheet.";
@@ -286,8 +292,11 @@
     }
     if (handoff.url) {
       try {
-        if (extension.tabs && typeof extension.tabs.create === "function") extension.tabs.create({ url: handoff.url });
-        else globalThis.open(handoff.url, "_blank", "noopener");
+        if (extension.tabs && typeof extension.tabs.create === "function") {
+          Promise.resolve(extension.tabs.create({ url: handoff.url })).then(function () {
+            if (coversPage) globalThis.close();
+          }, function () {});
+        } else globalThis.open(handoff.url, "_blank", "noopener");
       } catch (_) {}
       return;
     }
@@ -372,10 +381,10 @@
     var works = view.works || 0;
     var showCard = status !== "idle" || mode === "confirm-start";
     place(showCard);
-    root.hidden = !showCard && !startable;
-    entry.hidden = showCard;
+    root.hidden = !showCard && !startable && !unread;
+    entry.hidden = showCard || unread;
     entryHelp.hidden = showCard;
-    entryHelp.textContent = web
+    entryHelp.textContent = unread ? CANT_OPEN_SAVED : web
       ? "Trace reads every page of your AO3 History, then you add the stories to your Library."
       : "Trace reads every page of your AO3 History, then you pick what to add in Trace.";
     entry.disabled = busy;
@@ -464,7 +473,7 @@
         : progressLine(view);
       lineTwo.textContent = waitingLine || (hasTimeLeft ? timeLeft(view.remainingMs) : "");
       lineTwo.hidden = !lineTwo.textContent;
-      lineThree.textContent = KEEP_TAB + (total > LONG_HISTORY_PAGES ? FINISH_LATER : "");
+      lineThree.textContent = (coversPage ? CLOSE_THIS : KEEP_TAB) + (total > LONG_HISTORY_PAGES ? FINISH_LATER : "");
       lineThree.hidden = false;
       setButton(primary, "", "");
       setButton(secondary, "Pause", "pause");
@@ -591,9 +600,11 @@
       var waited = !flowKnown;
       flowKnown = true;
       if (!reply || reply.ok !== true) {
-        if (waited) render();
+        unread = Boolean(reply) && reply.error === "storage_read_failed" && reply.startable === true && lastView === null;
+        if (waited || unread) render();
         return;
       }
+      unread = false;
       lastView = reply.view || null;
       startable = reply.startable === true;
       web = reply.web === true;

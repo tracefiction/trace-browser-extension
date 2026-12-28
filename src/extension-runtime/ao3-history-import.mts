@@ -229,6 +229,7 @@ export class Ao3HistoryImport {
   readonly #ports: HistoryImportPorts;
   #run: HistoryRun | null = null;
   #loaded = false;
+  #reading = false;
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(ports: HistoryImportPorts) {
@@ -243,7 +244,8 @@ export class Ao3HistoryImport {
 
   async #load(): Promise<HistoryRun | null> {
     if (!this.#loaded) {
-      const value = await this.#ports.store.readRun().catch(() => null);
+      // A failed read isn't an empty store: starting over would clear what's there.
+      const value = await this.#ports.store.readRun();
       this.#run = isRun(value) ? clone(value) : null;
       this.#loaded = true;
     }
@@ -286,11 +288,19 @@ export class Ao3HistoryImport {
   }
 
   async #ensureLoop(tabId: number | null): Promise<void> {
-    if (tabId === null || this.#ports.ensureLoop === undefined) return;
-    try {
-      await this.#ports.ensureLoop(tabId);
-    } catch {
+    let reading = false;
+    if (tabId !== null && this.#ports.ensureLoop !== undefined) {
+      try {
+        reading = (await this.#ports.ensureLoop(tabId)) !== "failed";
+      } catch {
+      }
     }
+    this.#reading = reading;
+  }
+
+  // Whether the AO3 tab took the reader the last time it was asked to.
+  get reading(): boolean {
+    return this.#reading;
   }
 
   #saving(now: number): boolean {
@@ -349,7 +359,7 @@ export class Ao3HistoryImport {
       next.status = "paused";
       next.reason = "paused_by_you";
       next.timing.pausedAt = this.#ports.clock.now();
-      await this.#write(next);
+      if (!(await this.#write(next))) this.#run = next;
     });
     await this.#alarm(false);
     return this.view();
@@ -416,6 +426,13 @@ export class Ao3HistoryImport {
   }
 
   async wake(tabId: number | null = null): Promise<void> {
+    try {
+      await this.#wake(tabId);
+    } catch {
+    }
+  }
+
+  async #wake(tabId: number | null): Promise<void> {
     const loopTab = await this.#serial(async () => {
       const run = await this.#load();
       if (run === null || run.status !== "running") return null;

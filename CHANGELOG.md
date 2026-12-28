@@ -15,6 +15,10 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - The AO3 History import now passes on how many times AO3 says you've opened a story that's Marked for Later. It leaves out the date, because AO3 changes that when you mark the story.
 - **+ Add to Trace** on a FanFiction.net list now saves the story's word count, chapters, genre and characters, and whether it's complete. Before, it saved only the title, author and summary, and on a computer the summary ended with the list's stats and the words on Trace's own buttons. A story with a single chapter is saved as **1/1** when it's complete, as it is from its own page.
 - On FanFiction.net, Trace takes **Complete** only from the site's own line about a story (rating, words, dates). A summary or chapter title that says "Status: Complete" no longer marks the story complete.
+- In Firefox on Android, Trace's popup covers the whole browser, so it now closes when you press **Start** or **Carry on** in the AO3 History import, or when it opens a page in a new tab. Before, **Open AO3** loaded AO3 inside the popup, and **Continue in Trace** opened behind it.
+- On Android, your screen stays on while Trace reads your AO3 History on the page, so a long one doesn't stop when the phone locks. The popup also fills the screen and scrolls.
+- If the browser can't open your saved AO3 History import for a moment, Trace tries again. Before, it could look as if you hadn't started one, and pressing **Start** cleared what it had read.
+- **Carry on** now says if Trace isn't allowed on AO3 any more, and **Pause** says if it didn't work. Before, both looked as if they had.
 
 ## 1.0.14
 
