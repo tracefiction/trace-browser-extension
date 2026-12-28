@@ -18,6 +18,7 @@ This file lists the changes that matter to people using the Chrome, Edge and Fir
 - In Firefox on Android, Trace's popup covers the whole browser, so it now closes when you press **Start** or **Carry on** in the AO3 History import, or when it opens a page in a new tab. Before, **Open AO3** loaded AO3 inside the popup, and **Continue in Trace** opened behind it.
 - On Android, your screen stays on while Trace reads your AO3 History on the page, so a long one doesn't stop when the phone locks. The popup also fills the screen and scrolls.
 - If the browser can't open your saved AO3 History import for a moment, Trace tries again. Before, it could look as if you hadn't started one, and pressing **Start** cleared what it had read.
+- **Carry on** now says if Trace isn't allowed on AO3 any more, and **Pause** says if it didn't work. Before, both looked as if they had.
 
 ## 1.0.14
 

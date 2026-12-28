@@ -721,21 +721,21 @@ test("an unknown account keeps the run", async () => {
   assert.equal((await h.history.view()).status, "running");
 });
 
-function wiring({ tabUrl = "https://archiveofourown.org/works/99800001", scriptResult = () => "started", permitted = true, handOff, webHistory, reviewOnWeb, update } = {}) {
+function wiring({ os = null, store = new MemoryHistoryStore(), tabUrl = "https://archiveofourown.org/works/99800001", scriptResult = () => "started", permitted = true, handOff, webHistory, reviewOnWeb, update } = {}) {
   const listeners = [];
   const opened = [];
   const scripts = [];
   const cleanups = [];
-  const store = new MemoryHistoryStore();
   const history = installAo3HistoryImport({
-    runtime: { id: "trace-test", onMessage: { addListener: (listener) => listeners.push(listener) }, getURL: (p) => `safari-web-extension://trace-test/${p}` },
+    runtime: { id: "trace-test", onMessage: { addListener: (listener) => listeners.push(listener) }, getURL: (p) => `safari-web-extension://trace-test/${p}`,
+      ...(os ? { getPlatformInfo: async () => ({ os }) } : {}) },
     tabs: {
       async get(tabId) { return { id: tabId, url: tabUrl }; }, async query() { return []; }, async sendMessage() {},
       async create(details) { opened.push(["create", details.url]); },
       async update(tabId, details) { if (update) await update(); opened.push(["update", tabId, details.url]); },
     },
     scripting: { async executeScript(details) { scripts.push(details); return [{ result: scriptResult(details) }]; } },
-    permissions: { async contains() { return permitted; } },
+    permissions: { async contains() { return typeof permitted === "function" ? permitted() : permitted; } },
     alarms: { async clear() {}, async create() {}, onAlarm: { addListener() {} } },
     storageMode: "promise",
     databaseFactory: null,
@@ -1016,6 +1016,58 @@ test("the loop is told whether it runs for Trace's website", async () => {
     await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "start", tabId: TAB }, POPUP);
     const loop = w.scripts.find((details) => details.args?.[0] === AO3_HISTORY_IMPORT_MESSAGE);
     assert.equal(loop.args[3], web);
+  }
+});
+
+test("a saved History that can't be read stops nothing for good", async () => {
+  const w = wiring({ scriptResult: (details) => (details.args?.length ? "started" : [USER]) });
+  const send = (action, sender) => w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action, tabId: TAB }, sender);
+  assert.equal((await send("start", POPUP)).reading, true);
+  const again = wiring({ store: w.store });
+  const ask = (action, sender) => again.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action, tabId: TAB }, sender);
+  w.store.readRun = async () => { throw new Error("history database transaction timed out"); };
+  assert.deepEqual(await ask("tab_tick", AO3_TAB), { wait: 10_000, reading: false });
+  assert.deepEqual(await again.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_answer", token: "t", answer: null }, AO3_TAB),
+    { wait: 10_000, reading: false });
+  assert.deepEqual(await ask("tab_pause", AO3_TAB), { ok: false });
+  assert.deepEqual(await ask("status", POPUP), { ok: false, error: "storage_read_failed", startable: true, web: false });
+  delete w.store.readRun;
+  assert.equal((await ask("status", POPUP)).view.status, "running");
+});
+
+test("the popup hears whether the AO3 page took up reading", async () => {
+  let permitted = true;
+  let answers = "started";
+  const w = wiring({ scriptResult: (details) => (details.args?.length ? answers : [USER]), permitted: () => permitted });
+  const send = (action) => w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action, tabId: TAB }, POPUP);
+  assert.equal((await send("start")).reading, true);
+  await send("pause");
+  permitted = false;
+  const refused = await send("resume");
+  assert.deepEqual([refused.ok, refused.error, refused.view.status], [false, "no_site_access", "paused"]);
+  permitted = true;
+  w.store.failWrites = "full";
+  const unsaved = await send("resume");
+  assert.deepEqual([unsaved.view.status, unsaved.reading], ["paused", false]);
+  w.store.failWrites = null;
+  answers = null;
+  assert.equal((await send("resume")).reading, false);
+});
+
+test("Pause works when the device can't save it", async () => {
+  const w = wiring({ scriptResult: (details) => (details.args?.length ? "started" : [USER]) });
+  await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "start", tabId: TAB }, POPUP);
+  w.store.failWrites = "full";
+  const reply = await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "tab_pause" }, AO3_TAB);
+  assert.deepEqual([reply.stop, reply.view.status, reply.view.reason], [true, "paused", "paused_by_you"]);
+  assert.equal((await w.history.tick(TAB)).stop, true);
+});
+
+test("the page is told when it's on Android", async () => {
+  for (const os of ["android", "mac"]) {
+    const w = wiring({ os, scriptResult: (details) => (details.args?.length ? "started" : [USER]) });
+    await w.send({ type: AO3_HISTORY_IMPORT_MESSAGE, action: "start", tabId: TAB }, POPUP);
+    assert.equal(w.scripts.find((details) => details.args?.[0] === AO3_HISTORY_IMPORT_MESSAGE).args[4], os === "android");
   }
 });
 

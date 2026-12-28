@@ -804,7 +804,7 @@ test("on Android, the bar points at the browser's menu", async (t) => {
 const ANDROID = "Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0";
 
 test("on Android, the popup closes once reading starts", async () => {
-  const start = { ok: true, view: view({ pagesRead: 0, works: 0, totalPages: null, remainingMs: null }) };
+  const start = { ok: true, reading: true, view: view({ pagesRead: 0, works: 0, totalPages: null, remainingMs: null }) };
   for (const [userAgent, opened] of [[ANDROID, ["closed"]], [null, []]]) {
     const s = sheet({ userAgent, replies: { status: onComputer({ status: "idle" }), start } });
     await flush(s.window);
@@ -813,7 +813,7 @@ test("on Android, the popup closes once reading starts", async () => {
     assert.deepEqual(s.opened, opened);
   }
   const resumed = sheet({ userAgent: ANDROID, replies: {
-    status: onComputer(view({ status: "paused", reason: "paused_by_you" })), resume: { ok: true, view: view() } } });
+    status: onComputer(view({ status: "paused", reason: "paused_by_you" })), resume: { ok: true, reading: true, view: view() } } });
   await flush(resumed.window);
   await resumed.click("Carry on");
   assert.deepEqual(resumed.opened, ["closed"]);
@@ -829,10 +829,10 @@ test("on Android, the popup stays when reading can't start", async () => {
   assert.match(refused.text().join(" "), /Sign in to AO3/);
 
   const away = sheet({ userAgent: ANDROID, replies: {
-    status: onComputer(view({ status: "paused", reason: "paused_by_you" }), { startable: false }), resume: { ok: true, view: view() } } });
+    status: onComputer(view({ status: "paused", reason: "paused_by_you" })), resume: { ok: true, reading: false, view: view() } } });
   await flush(away.window);
   await away.click("Carry on");
-  assert.deepEqual(away.opened, [], "not on AO3");
+  assert.deepEqual(away.opened, [], "the page didn't take it up");
 });
 
 test("on Android, the popup says to close it while reading", async () => {
@@ -889,6 +889,72 @@ test("on Android, the screen stays on only while Trace reads", async (t) => {
     bar(page.window).button.click();
     await settle();
     assert.deepEqual(locks.map((lock) => lock.released), [true, true]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("the popup says when it can't open a saved History", async () => {
+  let failing = true;
+  const s = sheet({ replies: { status: () => failing
+    ? { ok: false, error: "storage_read_failed", startable: true, web: true } : onComputer({ status: "idle" }) } });
+  await flush(s.window);
+  assert.deepEqual(s.buttons(), []);
+  assert.match(s.text().join(" "), /can’t open what it saved of your AO3 History right now/);
+  failing = false;
+  s.window.__traceAo3HistoryImportPanel.refresh();
+  await flush(s.window);
+  assert.deepEqual(s.buttons(), ["Import your whole History"]);
+});
+
+test("a Pause that fails says so and keeps reading", async () => {
+  const page = ao3Page([{ wait: 600_000, view: view() }, { ok: false }, { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    bar(page.window).button.click();
+    await settle();
+    assert.equal(bar(page.window).line, "Trace couldn’t pause. Try again.");
+    assert.equal(bar(page.window).button.disabled, false);
+    assert.ok(globalThis.__traceAo3HistoryImportLoopV1);
+    bar(page.window).button.click();
+    await settle();
+    assert.equal(bar(page.window).title, "Paused");
+    assert.equal(globalThis.__traceAo3HistoryImportLoopV1, undefined);
+  } finally {
+    page.restore();
+  }
+});
+
+test("on Android, a tab showing the desktop site stays on, and sleeps when nothing is read", async (t) => {
+  const locks = wakeLocks(t, "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0");
+  const page = ao3Page([{ wait: 600_000, view: view() }, { wait: 600_000, reading: false }, { stop: true }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true, true);
+    await settle();
+    assert.deepEqual(locks.map((lock) => lock.released), [false]);
+    await nextTick();
+    assert.deepEqual(locks.map((lock) => lock.released), [true]);
+    await nextTick();
+  } finally {
+    page.restore();
+  }
+});
+
+test("on Android, a screen lock granted after Pause is let go", async (t) => {
+  const locks = wakeLocks(t, ANDROID);
+  const request = navigator.wakeLock.request;
+  let grant;
+  navigator.wakeLock.request = () => new Promise((resolve) => { grant = async () => resolve(await request()); });
+  const page = ao3Page([{ wait: 600_000, view: view() }, { stop: true, view: view({ status: "paused", reason: "paused_by_you" }) }]);
+  try {
+    ao3HistoryLoopInTab(MESSAGE, 2_097_152, 20_000, true);
+    await settle();
+    bar(page.window).button.click();
+    await settle();
+    await grant();
+    await settle();
+    assert.deepEqual(locks.map((lock) => lock.released), [true]);
   } finally {
     page.restore();
   }

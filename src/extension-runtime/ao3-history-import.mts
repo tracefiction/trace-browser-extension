@@ -229,6 +229,7 @@ export class Ao3HistoryImport {
   readonly #ports: HistoryImportPorts;
   #run: HistoryRun | null = null;
   #loaded = false;
+  #reading = false;
   #tail: Promise<unknown> = Promise.resolve();
 
   constructor(ports: HistoryImportPorts) {
@@ -287,11 +288,19 @@ export class Ao3HistoryImport {
   }
 
   async #ensureLoop(tabId: number | null): Promise<void> {
-    if (tabId === null || this.#ports.ensureLoop === undefined) return;
-    try {
-      await this.#ports.ensureLoop(tabId);
-    } catch {
+    let reading = false;
+    if (tabId !== null && this.#ports.ensureLoop !== undefined) {
+      try {
+        reading = (await this.#ports.ensureLoop(tabId)) !== "failed";
+      } catch {
+      }
     }
+    this.#reading = reading;
+  }
+
+  // Whether the AO3 tab took the reader the last time it was asked to.
+  get reading(): boolean {
+    return this.#reading;
   }
 
   #saving(now: number): boolean {
@@ -350,7 +359,7 @@ export class Ao3HistoryImport {
       next.status = "paused";
       next.reason = "paused_by_you";
       next.timing.pausedAt = this.#ports.clock.now();
-      await this.#write(next);
+      if (!(await this.#write(next))) this.#run = next;
     });
     await this.#alarm(false);
     return this.view();

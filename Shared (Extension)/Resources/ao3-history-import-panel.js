@@ -66,6 +66,7 @@
   var CANT_READ = "Trace can’t read AO3’s History right now. Nothing was added to your Library.";
   var KEEP_TAB = "Keep this tab in front of you. If you switch to another, Trace waits, then carries on when you come back.";
   var CLOSE_THIS = "Close this to carry on. Trace reads while the AO3 page is on your screen.";
+  var CANT_OPEN_SAVED = "Trace can’t open what it saved of your AO3 History right now. It’ll keep trying.";
   var FINISH_LATER = " You can also pause and finish another day.";
   var KEEP_INSIDE = "Nothing in your Library or on AO3 changes.";
   var WEB_COPY_KEPT_MS = 7 * 86400000;
@@ -105,6 +106,7 @@
 
   var lastView = null;
   var startable = false;
+  var unread = false;
   // On a computer the History goes to Trace's website, where the reader adds it
   // to their Library; on iPhone and iPad it goes to the app.
   var web = false;
@@ -274,8 +276,7 @@
       if (reply && reply.view) lastView = reply.view;
       if (reply && typeof reply.startable === "boolean") startable = reply.startable;
       render();
-      if (coversPage && startable && (action === "start" || action === "resume") &&
-          reply && reply.ok === true && reply.view && reply.view.status === "running") globalThis.close();
+      if (coversPage && reply && reply.ok === true && reply.reading === true) globalThis.close();
     }, function () {
       busy = false;
       note = web ? "Trace didn’t answer. Close and reopen this popup." : "Trace didn’t answer. Close and reopen this sheet.";
@@ -380,10 +381,10 @@
     var works = view.works || 0;
     var showCard = status !== "idle" || mode === "confirm-start";
     place(showCard);
-    root.hidden = !showCard && !startable;
-    entry.hidden = showCard;
+    root.hidden = !showCard && !startable && !unread;
+    entry.hidden = showCard || unread;
     entryHelp.hidden = showCard;
-    entryHelp.textContent = web
+    entryHelp.textContent = unread ? CANT_OPEN_SAVED : web
       ? "Trace reads every page of your AO3 History, then you add the stories to your Library."
       : "Trace reads every page of your AO3 History, then you pick what to add in Trace.";
     entry.disabled = busy;
@@ -599,9 +600,11 @@
       var waited = !flowKnown;
       flowKnown = true;
       if (!reply || reply.ok !== true) {
-        if (waited) render();
+        unread = Boolean(reply) && reply.error === "storage_read_failed" && reply.startable === true && lastView === null;
+        if (waited || unread) render();
         return;
       }
+      unread = false;
       lastView = reply.view || null;
       startable = reply.startable === true;
       web = reply.web === true;
