@@ -1954,6 +1954,7 @@ test("popup state is a sanitised summary plus preferences", async () => {
   assert.equal(popup.autoTrackEnabled, false);
   assert.equal(popup.ao3SavedFiltersEnabled, false);
   assert.equal(popup.hideReadEnabled, false);
+  assert.equal(popup.readingTimeEnabled, false);
   assert.deepEqual(popup.activeTab, {
     kind: "supported_story",
     site: "ffn",

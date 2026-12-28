@@ -32,7 +32,7 @@ That's how Trace saves a story, keeps your place, and shows on AO3 whether a sto
 
 While you read a story, it notes where you are: the chapter, which paragraph and how far into it, and when. That's kept in the extension on your device, for your last 300 stories, and isn't sent anywhere. It doesn't keep any of the text.
 
-It counts the words in each chapter you read, and times how long you spend reading it with the page in front and moving (not idle), to learn your reading pace. Only the counts and times are kept, on your device, and nothing is sent.
+If you turn on **Show reading time** (off to begin with), it counts the words in each chapter you read, and times how long you spend reading it with the page in front and moving (not idle), to learn your reading pace. Only the counts and times are kept, on your device, and nothing is sent.
 
 If you turn on **Hide stories I've read**, it hides the stories you've finished or dropped on AO3 and FanFiction.net lists. That happens in your browser, on the page you're looking at. Nothing is sent, and AO3 and FanFiction.net aren't asked for anything extra.
 

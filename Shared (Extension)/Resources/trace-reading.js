@@ -19,7 +19,8 @@
   var KEYS = {
     places: 'traceReadingPlacesV1',
     pace: 'traceReadingPaceV1',
-    endCard: 'traceEndCardV1'
+    endCard: 'traceEndCardV1',
+    readingTime: 'prefReadingTimeEnabled'
   };
 
   function storageGet(key) {
@@ -954,8 +955,31 @@
     considerOffer();
   }
 
+  // "Show reading time" in the popup, off until the reader turns it on.
+  // While it's off nothing is timed or shown.
+  var showsTime = false;
+  function setShowsTime(value) {
+    var on = value === true;
+    if (on === showsTime) return;
+    showsTime = on;
+    // A chapter part read while this was off would look read too fast.
+    page.paceState = [];
+    if (on && page.story && now() - page.lastInteraction <= IDLE_MS) startPace();
+    if (!on && page.paceTimer) { clearInterval(page.paceTimer); page.paceTimer = null; }
+    redecorateSheets();
+  }
+
+  function watchShowsTime() {
+    storageGet(KEYS.readingTime).then(setShowsTime);
+    try {
+      ext.storage.onChanged.addListener(function (changes, area) {
+        if (area === 'local' && changes && changes[KEYS.readingTime]) setShowsTime(changes[KEYS.readingTime].newValue);
+      });
+    } catch (_) {}
+  }
+
   function startPace() {
-    if (page.paceTimer) return;
+    if (page.paceTimer || !showsTime) return;
     page.paceTimer = setInterval(paceTick, 1000);
   }
 
@@ -1013,6 +1037,7 @@
       redecorateSheets();
     });
     loadPace().then(redecorateSheets);
+    watchShowsTime();
     var wait = function () { setTimeout(settle, SETTLE_MS); };
     if (doc.readyState === 'complete') wait();
     else root.addEventListener('load', wait, { once: true });
@@ -1077,7 +1102,7 @@
       }
     }
 
-    var wpm = paceWordsPerMinute(cachedPace);
+    var wpm = showsTime ? paceWordsPerMinute(cachedPace) : null;
     if (!wpm || status === 'FINISHED' || status === 'DROPPED' || status === 'CAUGHT_UP') return;
     var started = !!(shown && status && status !== 'SAVED');
     var chapter = started ? shown : 1;
@@ -1393,7 +1418,7 @@
 
   // From the list overlay each time it draws a page. rows: [{ row, entry,
   // workKey, platform, newChapters, changedHere }]. options: hideRead, the
-  // reader's setting; estimates, whether to add time at your pace; and status,
+  // reader's setting; estimates, the reader's setting for time at your pace; and status,
   // how the overlay reads an entry's status.
   function applyList(rows, options) {
     if (!Array.isArray(rows)) return;
@@ -1414,7 +1439,7 @@
     drawReadRows(opts.hideRead === true
       ? readRows(infos).filter(function (info) { return hidesReadHere(info.platform, root.location); })
       : []);
-    if (opts.estimates === false) return;
+    if (opts.estimates !== true) return;
     (cachedPace ? Promise.resolve(cachedPace) : loadPace()).then(function (pace) {
       if (generation === listState.generation) addPaceEstimates(infos, paceWordsPerMinute(pace));
     });

@@ -280,6 +280,7 @@ function extensionMockSource(storageData, sessionSnapshot = null) {
         autoTrackEnabled: storageData.prefAutoTrackEnabled !== false,
         libraryInlayEnabled: storageData.prefLibraryInlayEnabled !== false,
         hideReadEnabled: storageData.prefHideReadEnabled === true,
+        readingTimeEnabled: storageData.prefReadingTimeEnabled === true,
         ao3SavedFiltersEnabled: storageData.prefAo3SavedFiltersEnabled !== false,
         metadataImproveEnabled: storageData.prefMetadataImproveEnabled !== false,
       };

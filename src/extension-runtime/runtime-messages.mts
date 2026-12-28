@@ -174,6 +174,7 @@ export interface PopupStateResponse {
   readonly autoTrackEnabled: boolean;
   readonly libraryInlayEnabled: boolean;
   readonly hideReadEnabled: boolean;
+  readonly readingTimeEnabled: boolean;
   readonly ao3SavedFiltersEnabled: boolean;
   readonly metadataImproveEnabled: boolean;
   readonly activeWork: PublicWorkState | null;
@@ -204,6 +205,7 @@ export const POPUP_PREFERENCE_KEYS = Object.freeze([
   "prefLibraryInlayEnabled",
   "prefHideReadEnabled",
   "traceListFoldV1",
+  "prefReadingTimeEnabled",
   "prefAo3SavedFiltersEnabled",
   "prefMetadataImproveEnabled",
 ] as const);

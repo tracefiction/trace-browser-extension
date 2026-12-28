@@ -478,7 +478,7 @@ test("the story sheet adds how far into the chapter, and time left once calibrat
   const samples = Array.from({ length: 5 }, (_, i) => ({ w: 3000, ms: 600_000, t: 1 + i }));
   const page = await openChapter({
     places: { [WORK]: { ch: 1, p: 20, f: 0.5, n: 34, cf: 0.46, t: Date.now() } },
-    extra: { traceReadingPaceV1: { samples } },
+    extra: { traceReadingPaceV1: { samples }, prefReadingTimeEnabled: true },
   });
   try {
     const position = page.document.createElement("section");
@@ -499,7 +499,7 @@ test("the story sheet adds how far into the chapter, and time left once calibrat
 });
 
 test("before five chapters the sheet says nothing about pace", async () => {
-  const page = await openChapter({ extra: { traceReadingPaceV1: { samples: [{ w: 3000, ms: 600_000, t: 1 }] } } });
+  const page = await openChapter({ extra: { prefReadingTimeEnabled: true, traceReadingPaceV1: { samples: [{ w: 3000, ms: 600_000, t: 1 }] } } });
   try {
     const position = page.document.createElement("section");
     position.innerHTML = '<span class="big">Chapter 1</span> <span class="sm">of 22</span>';
@@ -771,7 +771,7 @@ test("FanFiction.net lists hide read stories too, and show time at your pace bes
   const samples = Array.from({ length: 6 }, (_, i) => ({ w: 3000, ms: 600_000, t: 1 + i }));
   const page = await openListing({
     html, url: "https://www.fanfiction.net/book/Pride-and-Prejudice/", entries,
-    extra: Object.assign({ traceReadingPaceV1: { samples } }, HIDE_READ),
+    extra: Object.assign({ traceReadingPaceV1: { samples }, prefReadingTimeEnabled: true }, HIDE_READ),
   });
   try {
     const hidden = page.document.querySelectorAll("[data-trace-read-hidden]");
@@ -792,7 +792,7 @@ test("AO3 rows show ≈ time for you after Words, without touching AO3's word co
   const samples = Array.from({ length: 5 }, (_, i) => ({ w: 3000, ms: 600_000, t: 1 + i }));
   const page = await openListing({
     html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: {},
-    extra: { traceReadingPaceV1: { samples } },
+    extra: { traceReadingPaceV1: { samples }, prefReadingTimeEnabled: true },
   });
   try {
     const row = page.document.querySelector("#work_99100013");
@@ -807,7 +807,7 @@ test("AO3 rows show ≈ time for you after Words, without touching AO3's word co
   } finally {
     page.window.close();
   }
-  const quiet = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: {} });
+  const quiet = await openListing({ html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: {}, extra: { prefReadingTimeEnabled: true } });
   try {
     assert.equal(quiet.document.querySelector("[data-trace-pace-estimate]"), null, "silent until calibrated");
   } finally {
@@ -977,6 +977,69 @@ test("Undo takes the card away with the note", async () => {
     done.node.querySelector("[data-trace-finish-undo]").click();
     await sleep(10);
     assert.equal(done.node.querySelector("[data-trace-end-card]"), null);
+  } finally {
+    page.window.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Show reading time: off until the reader turns it on
+
+const KNOWN_PACE = { samples: Array.from({ length: 5 }, (_, i) => ({ w: 3000, ms: 600_000, t: 1 + i })) };
+
+test("lists show no reading time until the setting is on, and lose it when it's off again", async () => {
+  const page = await openListing({
+    html: fixture("ao3_listing.html"), url: "https://archiveofourown.org/works?tag_id=x", entries: {},
+    extra: { traceReadingPaceV1: KNOWN_PACE },
+  });
+  const estimates = () => page.document.querySelectorAll("[data-trace-pace-estimate]").length;
+  const set = async (value) => {
+    page.storage.state.prefReadingTimeEnabled = value;
+    page.change({ prefReadingTimeEnabled: { newValue: value } });
+    await sleep(100);
+  };
+  try {
+    assert.equal(estimates(), 0, "off to begin with, though the pace is known");
+    await set(true);
+    assert.ok(estimates() > 0);
+    await set(false);
+    assert.equal(estimates(), 0);
+  } finally {
+    page.window.close();
+  }
+});
+
+test("a story shows no reading time, and times nothing, until the setting is on", async () => {
+  const listeners = [];
+  const ticks = [];
+  const page = await openChapter({
+    extra: { traceReadingPaceV1: KNOWN_PACE },
+    prepare(window) {
+      window.chrome.storage.onChanged = { addListener: (listener) => listeners.push(listener) };
+      const every = window.setInterval.bind(window);
+      window.setInterval = (run, ms) => { ticks.push(ms); return every(run, ms); };
+    },
+  });
+  const change = (newValue) => listeners.forEach((listener) => listener({ prefReadingTimeEnabled: { newValue } }, "local"));
+  try {
+    const position = page.document.createElement("section");
+    position.innerHTML = '<span class="big">Chapter 1</span> <span class="sm">of 22</span>';
+    page.document.body.appendChild(position);
+    page.window.TraceReading.storyView({ workKey: WORK, status: "READING", chapters: { current: 1, total: null } });
+    page.window.TraceReading.decorateSheetPosition(position, WORK);
+    const left = () => position.querySelector("[data-trace-pace-left]");
+    const read = () => page.document.dispatchEvent(new page.window.Event("wheel"));
+    read();
+    assert.equal(left(), null);
+    assert.deepEqual(ticks, [], "no clock runs");
+    change(true);
+    read();
+    assert.match(left().textContent, /left at your pace$/);
+    assert.deepEqual(ticks, [1000]);
+    change(false);
+    assert.equal(left(), null);
+    read();
+    assert.deepEqual(ticks, [1000], "and none starts again");
   } finally {
     page.window.close();
   }

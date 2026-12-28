@@ -51,7 +51,7 @@ async function openList(t, { html, url, pace }) {
     prefLibraryInlayEnabled: true,
     traceAuthState: { state: "connected" },
     libraryOverlayCache: cache,
-    ...(pace ? { traceReadingPaceV1: pace } : {}),
+    ...(pace ? { traceReadingPaceV1: pace, prefReadingTimeEnabled: true } : {}),
   };
   const chrome = {
     storage: {

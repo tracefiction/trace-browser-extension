@@ -2793,6 +2793,7 @@ export class SessionRuntimeController {
       autoTrackEnabled: preferences.prefAutoTrackEnabled !== false,
       libraryInlayEnabled: preferences.prefLibraryInlayEnabled !== false,
       hideReadEnabled: hideReadEnabled(preferences),
+      readingTimeEnabled: preferences.prefReadingTimeEnabled === true,
       ao3SavedFiltersEnabled: preferences.prefAo3SavedFiltersEnabled !== false,
       metadataImproveEnabled: preferences.prefMetadataImproveEnabled !== false,
       activeWork,

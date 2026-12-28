@@ -30,6 +30,7 @@
   const ACCOUNT_PROJECTION_REVISION_KEY = "traceAccountProjectionRevisionV1";
   const MAX_PROJECTION_WORK_KEYS = 250;
   const HIDE_READ_KEYS = ["prefHideReadEnabled", "traceListFoldV1"];
+  const READING_TIME_KEY = "prefReadingTimeEnabled";
   const TRACE_ACCOUNT_ID_KEY = "traceAccountId";
   const TRACE_API_BASE_STORAGE_KEY = "traceApiBase";
   var currentTraceAuthState = null;
@@ -4970,7 +4971,7 @@ function traceRefreshPageTokens() {
     try {
       reading.applyList(rows, {
         hideRead: hideRead === true,
-        estimates: estimates !== false,
+        estimates: estimates === true,
         status: entryDisplayStatusValue,
       });
     } catch {
@@ -5029,7 +5030,7 @@ function traceRefreshPageTokens() {
     });
   }
 
-  function decorate(entries, workPreferences, showQuickAdd, hideRead) {
+  function decorate(entries, workPreferences, showQuickAdd, hideRead, readingTime) {
     const readingRows = [];
     for (const work of listedWorks()) {
       const a = work.anchor;
@@ -5084,7 +5085,7 @@ function traceRefreshPageTokens() {
       }
       if (listingRow) readingRows.push(readingRow(work, entry));
     }
-    applyReadingListExtras(readingRows, hideRead);
+    applyReadingListExtras(readingRows, hideRead, readingTime);
   }
 
   function visibleWorkKeys() {
@@ -5214,7 +5215,7 @@ function traceRefreshPageTokens() {
       applyReadingListExtras([], false, false);
       return;
     }
-    decorate(entries, workPreferences, showQuickAdd, hideRead);
+    decorate(entries, workPreferences, showQuickAdd, hideRead, res[READING_TIME_KEY] === true);
     if (openSurfaceKey && !reopenActionSurface(openSurfaceKey, true)) {
       closeListingActionSurface();
     }
@@ -5273,7 +5274,7 @@ function traceRefreshPageTokens() {
     renderPageOnlyAccess();
     try {
       if (KERNEL_SESSION_ACTIVE) {
-        ext.storage.local.get(["prefLibraryInlayEnabled", ...HIDE_READ_KEYS], function (preferences) {
+        ext.storage.local.get(["prefLibraryInlayEnabled", ...HIDE_READ_KEYS, READING_TIME_KEY], function (preferences) {
           if (ext.runtime.lastError) return;
           ext.runtime.sendMessage(
             {
@@ -5311,6 +5312,7 @@ function traceRefreshPageTokens() {
           "libraryOverlayCache",
           "prefLibraryInlayEnabled",
           ...HIDE_READ_KEYS,
+          READING_TIME_KEY,
           "authToken",
           "traceAuthState",
           TRACE_ACCOUNT_ID_KEY,
@@ -5373,6 +5375,7 @@ function traceRefreshPageTokens() {
             !changes[ACCOUNT_PROJECTION_REVISION_KEY] &&
             !changes.prefLibraryInlayEnabled &&
             !changes.prefHideReadEnabled &&
+            !changes[READING_TIME_KEY] &&
             !changes.traceAuthState &&
             !changes.authToken &&
             !changes[TRACE_ACCOUNT_ID_KEY] &&
