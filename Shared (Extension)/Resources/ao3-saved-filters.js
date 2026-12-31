@@ -1491,7 +1491,10 @@
       return "[data-trace-sf-action='" + action + "']" + (id ? "[data-id='" + cssEscape(id) + "']" : "");
     }
     if (element.id) return "#" + cssEscape(element.id);
-    return element.classList && element.classList.contains("trace-sf-sheet-title") ? ".trace-sf-sheet-title" : "";
+    var kept = ["trace-sf-sheet-title", "trace-sf-sheet-confirm"].find(function (name) {
+      return element.classList && element.classList.contains(name);
+    });
+    return kept ? "." + kept : "";
   }
 
   function replaceKeepingFocus(container, html) {
