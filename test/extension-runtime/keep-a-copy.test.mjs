@@ -4038,6 +4038,7 @@ test("the toolbar icon is marked while copies are swapped", async () => {
   };
   const install = (options) => installKeepACopy(extension, options);
   install();
+  const unmarked = onMessage;
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(badges, [], "only where it is asked for");
   install({ badge: true });
@@ -4052,6 +4053,8 @@ test("the toolbar icon is marked while copies are swapped", async () => {
   await send(KEEP_A_COPY_MESSAGE.resume);
   assert.deepEqual(badges, ["EPUB", "", "EPUB"]);
   await send(KEEP_A_COPY_MESSAGE.pause);
+  // the first one keeps a timer going until it is paused too
+  await new Promise((respond) => unmarked({ type: KEEP_A_COPY_MESSAGE.pause }, { id: "keep" }, respond));
 });
 
 test("the background installs before downloads are allowed", () => {
